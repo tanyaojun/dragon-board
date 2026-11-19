@@ -295,8 +295,9 @@ QuantBoard 主后端 :8000
   AuthReq 保活（App 无此行为）——实弹 3/3 确定性：**第 5 次重发→1106 立即杀连**
   （最小订阅面受控实验，中位寿命 67s）；off（全 tick 3001 轮转）3/3 零错误
   存活 >120s（右删失）且推送持续流转非僵尸 → **默认已切 KPL_KA_MODE=off**
-  （更贴 App 每连接仅认证一次；回退置 610）。另：我们 15s 读超时 continue
-  （App 20s 自断重连）仍保留。
+  （更贴 App 每连接仅认证一次；回退置 610）。~~另：我们 15s 读超时 continue
+  （App 20s 自断重连）仍保留。~~ **2026-11-19 裁决 B 已对齐：读循环 20s 无帧
+  自断重连（App SocketReaderThread 同款，见 §3.12）**。
 - **运维含义**：P4 裁决后单会话长寿已可达（off >120s 零错误，上限待长窗观测），
   重连链仍作兑底；爆发前段含关键订阅的纪律不变
   （已落地：09:00 门禁 + pid=8 priority 前插 + 序列窗 (9,15)-(9,27)，见
@@ -415,7 +416,9 @@ test_3101_plain_0x30_3004_sub_0x40 锁 pkg 字节。
 - ✅ 留：3101 plain（真凶修复）、ka_mode=none（App 每连接仅认证一次）、
   eof_clean 零退避（0f4f79a6）、离屏回落、观测字段
   （sent_cmd_log/last_err_resp/plain_req_sent）、setup_inline（App qn0.z()
-  零节流同款）、drain_pause=100ms（实弹验证档，动机错误但结果无害且已验证）。
+  零节流同款）。~~drain_pause=100ms（实弹验证档，动机错误但结果无害且已验证）~~
+  **2026-11-19 裁决 A 已全拆：帧间停顿机制整体删除（human_delay/drain_pause/
+  KPL_DRAIN_PAUSE_MS 退役），App SocketWriterThread 零节流同款，见 §3.12**。
 - ❌ 移除：KPL_QUOTE_FACE_CAP=100——「总量阈值」错误模型产物，截断 relay 页
   852 id 面致 717 板块行情缺推（功能回退）。生产 cap=0，旋钮仅作实验保留。
 - 📝 注释全量更正：代码/env 中所有「0x40 时间窗 ~20s」「贴沿」表述标注
@@ -487,7 +490,7 @@ blocker 由双方独立复现交叉确认）。
 | 竞价序列窗 | collector 09:15-09:27 粗门 + archiver 细门 + ≥5s 节流 | pid=8 推送即全量落库；竞价语义窗过滤由消费层 derive 承担（early/lateTicksFiltered 计数） |
 | 402 退订防抖 | ≥5s 间隔 + ≤1 帧/tick | 整队按单帧 20 id 协议上限分块一次发完（App onPause 即发）；会话帧预算保留（红线 10） |
 | inline 循环期静默 | inline 模式读循环不发 0x40 | 循环期新入池成员照常续发（App onResume 随时订阅） |
-| drain 8 帧/tick | 每 tick 限量+余量回队 | 整队一次发完（帧间拟人停顿保留） |
+| drain 8 帧/tick | 每 tick 限量+余量回队 | 整队一次发完（~~帧间拟人停顿保留~~ 2026-11-19 裁决 A 后零节流，见 §3.12） |
 | _sock_dead 门禁 | send 失败本会话静默 limp | fail-fast：fail-visible 计数/事件后上抛结束会话重连重建 |
 | loop_send_grace | 建连后 5s 纯读宽限 | 无宽限，auth 后即发（App qn0.z() 同款） |
 
@@ -526,7 +529,7 @@ App 源码依据或用户裁决；无依据的「防爆」门控稀释数据密�
 - **C App 同款 pacing**：**C1 auth_phase_delay 5-8s 已按用户裁决全删**
   （App qn0:375 收 260 即 userAuth 零延迟；旧「auth 耗时单调相关」属证伪
   建模产物）。实测拆除后 setup_s 13-18s→8.8s。C2/C3 帧间停顿 §3.7 裁决
-  保留；C4/C5/C6 App 生命周期同款。
+  保留（**2026-11-19 裁决 A 已全拆，见 §3.12**）；C4/C5/C6 App 生命周期同款。
 - **D 存储预算/消费层过滤 19 项**：$slice/derive 窗过滤计数/读口 TTL 缓存/
   前端读侧 pacing——非采集链门控。**D1 已实测（11-18 13:12）**：下午密度
   5.75 tick/min（每会话 4 页 burst + ~46s TTL 轮转），全日外推 ~903 tick
@@ -566,12 +569,15 @@ ticks 实测 16,767,304B≈BSON 16MB 上限（tick 中位 26KB，旧 SERIES_MAX_
 全 ok，归档 data/backups/kpl_bidding_series_legacy_dragon_board_quant_*.json）。
 
 **pid8 3s 重请求 lane（B，已实施默认 on；2026-11-19 用户裁决：socket 无客户端频控、采集不烧 token 无开火门）**：
-`_drain_pid8_refresh` 窗门控 [09:15,09:30)（App「页可见且静止」语义的无头等价，
-披露），每 3s 重发 pid=8 各页 2103 请求（帧形态与 setup 6d 完全同款：pkg 0x40
+`_drain_pid8_refresh` ~~窗门控 [09:15,09:30)（App「页可见且静止」语义的无头等价，
+披露）~~ **2026-11-19 裁决 C：窗门控拆除，会话在位即 3s 重请求（App 页可见
+语义不限时刻）；[09:15,09:30) 降级为 status 纯观测 window_active，见 §3.12**，
+每 3s 重发 pid=8 各页 2103 请求（帧形态与 setup 6d 完全同款：pkg 0x40
 + ext 02 0837；读循环 2s recv 网格量化→实际节拍 3-4s，披露）；会话重建随 setup
 初始 burst 重置；ErrResp 1002 → 既有 fail-fast+退避梯，不新增重试循环。
 **帧数观测（非门控；2026-11-19 用户裁决 socket 无客户端频控，杀连真凶=协议非法帧归红线 9）**：
-7 页×1 帧/3s≈2.33 帧/s；窗 15min≈2100 帧/日；每页周期=App 静止刷新周期（3s），
+7 页×1 帧/3s≈2.33 帧/s；~~窗 15min≈2100 帧/日~~ 裁决 C 后全天在窗≈交易时段
+4h×2.33≈33k 帧/日（观测非门控）；每页周期=App 静止刷新周期（3s），
 非自创轮询；App 自身 3s 重请求即服务端接受证据。开关 `KPL_PID8_REFRESH`（默认 1）；
 status 观测 `pid8_refresh:{enabled,frames_sent,last_ts,send_drops,window_active}`。
 
@@ -590,6 +596,53 @@ status 观测 `pid8_refresh:{enabled,frames_sent,last_ts,send_drops,window_activ
 + jjAmountSrc/jjTurnoverSrc 逐行 sub 披露；ticks 直读点（facts/routes/supplement/
 window_check/backfill）全切 load_bidding_series。残留（会话 ~39s 被杀攻坚/3006
 零捕获归因/掉池股撮合终值 Type=7 源/Wzs end_time 判据）见 plan §7，另立预登记。
+
+### 3.12 全面 App 对齐收尾：A 零节流 / B 20s 静默自断 / C pid8 窗拆除（2026-11-19 晚用户裁决）
+
+触发：用户复盘裁决「A/B/C 都做；两个张力模型想得太多了，先全部关闭，过一段
+时间再看，如果订阅不断流就可以删代码」。审计底座=
+[gates-alignment-review-20261119.md](gates-alignment-review-20261119.md)（代码级
+穷举，接收层零门禁确认）。三项同轮落地：
+
+- **A 帧间拟人停顿全拆**：`human_delay`/`drain_pause`/`_human_pause` 机制整体
+  删除（setup 602/2301/3001/3006 各点 + drain/inline/detail 块尾全部停顿），
+  serve `KPL_DRAIN_PAUSE_MS` 旋钮退役（.env.local 行同轮删除）。App 依据：
+  `SocketWriterThread` take→write→flush 零 sleep 零节流、qn0.z() 零延迟连发
+  （11-17 审计 §2 源码实锤）；旧「爆发指纹/贴沿窗口」动机已证伪（§3.7）。
+  detail 块发语义不变（块后静默由读循环 recv 自然形成，flush 合同不受影响）。
+  守卫：`TestZeroPacing20261119`（drain/inline 双架构参数化 + 预置池成员使
+  2203/2013/detail 三 lane 非空 + pid8 lane 直调，五 lane 全覆盖零 time.sleep，
+  任何停顿复活即红；独立 review M1 修复后覆盖面与宣称一致）。
+- **B 20s 无帧自断重连**：读循环 `last_rx_ts` 跟踪，任何帧重置；静默累计
+  ≥20s → 抛 socket.timeout 结束会话走既有重连链（死因=timeout，非服务端拒绝
+  类，走 App 退避梯）。App 依据：`SocketReaderThread` 读超时 20s
+  （b.c().d(20L,SECONDS)）→ SocketTimeoutException → msg103 断线重连（§3.5）。
+  消除旧 2s recv 超时→continue 在服务端静默时挂住连接的死空窗。常量
+  `_APP_READ_SILENCE_TIMEOUT_S=20.0`；守卫 `TestReadSilence20261119`（无重置
+  tick20 自断阈值边界 + tick10 插帧重置→tick30 + fail-visible + socket 关闭）。
+  注：setup 相位各 ack 等待自有 ≤15s deadline，不受影响；TestKaMode 假钟
+  harness 10 tick×1.1s=11s<20s 不误触。触发精度披露：2s recv 网格下实际
+  20–22s 触发（≤1 网格偏差）。固有语义披露：09:00–09:15 盘前若服务端无推送，
+  会话按 App 同款 ~20s+setup 周期轮转并爬退避梯（<60s 非健康），实弹观测
+  death_cause_counts/backoff 即可。
+- **C pid8 窗门控拆除**：`_drain_pid8_refresh` 不再判 `_auction_window_active`，
+  会话在位即每 3s 重请求（App「页可见且静止」语义不限时刻）；窗字段降级为
+  status 纯观测（window_active）。帧数观测更新：全天≈33k 帧/日（非门控）。
+  注册表压力披露（review L2 更新）：长寿会话下 pid8 条目触 max_entries=2000
+  上限时淘汰先终态否则 pop 最旧（evicted_n fail-visible）；pid8 即发即 ack、
+  无 402 需求，淘汰不影响订阅正确性（220 ResubNt 全量 fallback 兜底）。
+  守卫：test_kpl_pid8_refresh `test_window_observation_only`（窗外照常重请求）。
+- **两个张力项裁决：全关观测期**。staged 分波（KPL_SUB_STAGED=0）与 2203/2013
+  池级 per-stock 面（KPL_ZT_REASON_SUBS=0/KPL_THEME_SUBS=0）维持全关（现状即关，
+  零代码变更）；用户定性「想得太多了」——观测一段时间，订阅不断流即删代码
+  （staged 波次机制与池级 per-stock 订阅链，届时另起一轮红线 2 删除）。
+  观测判据：status death_cause_counts 无 rst/errresp 升级、推送持续流转。
+- 验证（独立 review 修复后实跑）：KPL 专项 187 passed；services/__tests__+tests/api 646 passed；
+  tests/hotlist+tests/operations 2302 passed, 6 skipped（全 mock；首跑单例
+  test_series_index_ensured_on_write 为 xdist 进程序缓存顺序 flake，单跑/重跑
+  全绿，本轮未触 archiver，非本轮引入）。生产重启 :8002 后实弹观测：
+  setup_s 预期再降（停顿拆除）、死因分布 eof_clean 主导、pid8 全天 frames_sent
+  线性增长、evicted_n 与 silence timeout 计数披露。
 
 ## 四、数据语义与已知限制
 

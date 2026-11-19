@@ -6,8 +6,10 @@ MVPTimerTaskFragment→BaseTimerTaskFragment 默认周期 3000ms，定时回调
 Xf(666)→Pg()→p.j0(firstVisible,count)→a0(i,i2,true)→y(2103,true)
 （0x40 订阅通道重发请求）。服务端按「请求-快照」回整页 burst，会话内无
 周期更新——App 靠 3s 定时重请求取密度。
-锁定：窗门控 [09:15,09:30)、3s 节拍、帧形态与 setup 6d 同款（pkg 0x40 +
-ext 02 0837）、会话重置、send 失败 fail-visible+fail-fast、默认 on
+锁定：会话在位即 3s 重请求（2026-11-19 用户裁决 C：窗门控拆除，App「页可见
+且静止」语义不限时刻；[09:15,09:30) 降级为 status 纯观测）、3s 节拍、帧形态
+与 setup 6d 同款（pkg 0x40 + ext 02 0837）、会话重置、send 失败 fail-visible+
+fail-fast、默认 on、零节流（裁决 A，App SocketWriterThread 同款）
 （2026-11-19 用户裁决：socket 无客户端频控，采集不烧 token 无开火门）。
 """
 import struct
@@ -40,9 +42,7 @@ class FakeSock:
 
 @pytest.fixture
 def svc(monkeypatch):
-    s = K(Codec(), pid8_refresh=True, daban_list_pages=7)
-    monkeypatch.setattr(s, "_human_pause", lambda *a, **k: None)
-    return s
+    return K(Codec(), pid8_refresh=True, daban_list_pages=7)
 
 
 @pytest.fixture
@@ -67,17 +67,18 @@ def test_default_on(monkeypatch):
 
 def test_explicit_off_zero_frames(monkeypatch, in_window):
     s = K(Codec(), pid8_refresh=False)   # env KPL_PID8_REFRESH=0 可关
-    monkeypatch.setattr(s, "_human_pause", lambda *a, **k: None)
     sock = FakeSock()
     s._drain_pid8_refresh(sock, _seq(), now=1000.0)
     assert sock.frames == []
     assert s._pid8_refresh_status()["enabled"] is False
 
 
-def test_window_gate(svc, out_window):
+def test_window_observation_only(svc, out_window):
+    """2026-11-19 裁决 C：窗门控拆除——窗外（竞价语义窗之外）会话在位照常
+    3s 重请求（App 页可见语义不限时刻）；window_active 仅作 status 观测披露。"""
     sock = FakeSock()
     svc._drain_pid8_refresh(sock, _seq(), now=1000.0)
-    assert sock.frames == [], "窗外零帧（App 页可见语义的无头等价）"
+    assert len(sock.frames) == 7, "窗外照常重请求（窗门控已拆，裁决 C）"
     assert svc._pid8_refresh_status()["window_active"] is False
 
 
@@ -130,7 +131,6 @@ def test_send_fail_fail_visible_fail_fast(svc, in_window):
 
 def test_pid8_not_in_pids_no_send(monkeypatch, in_window):
     s = K(Codec(), pid8_refresh=True, daban_list_pids=(1, 2, 3))
-    monkeypatch.setattr(s, "_human_pause", lambda *a, **k: None)
     sock = FakeSock()
     s._drain_pid8_refresh(sock, _seq(), now=1000.0)
     assert sock.frames == []

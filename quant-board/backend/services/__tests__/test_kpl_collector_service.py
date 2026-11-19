@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import queue
 import io
+import socket
 import sys
 import threading
 import time
@@ -146,7 +147,7 @@ def svc() -> KplCollectorService:
     # daban_list_pages=7：保留旧页数做页循环数学的显式覆盖（P1 默认已收敛 1 页）
     return KplCollectorService(
         FakeCodec(), device_id="test-dev", user_id="0", token="",
-        stock_ids=["801044"], host="127.0.0.1", port=1, human_delay=False,
+        stock_ids=["801044"], host="127.0.0.1", port=1,
         daban_list_pages=7,
     )
 
@@ -170,7 +171,7 @@ class TestSessionStateMachine:
         ]
         svc = KplCollectorService(
             FakeCodec(), device_id="test-dev", user_id="0", token="",
-            stock_ids=["801044"], host="127.0.0.1", port=1, human_delay=False,
+            stock_ids=["801044"], host="127.0.0.1", port=1,
             daban_list_pages=7,
         )
         fake = FakeSocket(responses)
@@ -301,7 +302,7 @@ class TestSubscriberSemantics:
         vr_payload = b"\xaa" + proto.pb_varint_field(1, 1793033481) + proto.pb_bytes(7, b"https://x/1.data")
         svc = KplCollectorService(
             FakeCodec(), device_id="test-dev", user_id="0", token="",
-            stock_ids=[f"{i:06d}" for i in range(450)], host="127.0.0.1", port=1, human_delay=False,
+            stock_ids=[f"{i:06d}" for i in range(450)], host="127.0.0.1", port=1,
         )
         responses = [
             _make_260(),
@@ -595,7 +596,7 @@ class TestForecastLHB2112:
         ]
         svc = KplCollectorService(
             FakeCodec(), device_id="test-dev", user_id="0", token="",
-            stock_ids=["801044"], host="127.0.0.1", port=1, human_delay=False,
+            stock_ids=["801044"], host="127.0.0.1", port=1,
             daban_subs=False, daban_lhb=True, daban_list_pages=7,
         )
         fake = FakeSocket(responses)
@@ -646,7 +647,7 @@ class TestRealtimeLHB3004:
         ]
         svc = KplCollectorService(
             FakeCodec(), device_id="test-dev", user_id="0", token="",
-            stock_ids=["801044"], host="127.0.0.1", port=1, human_delay=False,
+            stock_ids=["801044"], host="127.0.0.1", port=1,
             daban_subs=False, lhb_realtime=True, lhb_realtime_count=120,
             daban_list_pages=7,
         )
@@ -695,7 +696,7 @@ class TestRealtimeLHB3004:
         monkeypatch.setattr(cc.time, "strftime", lambda fmt: "1035")
         svc2 = KplCollectorService(
             FakeCodec(), device_id="t", user_id="0", token="",
-            stock_ids=["801044"], host="127.0.0.1", port=1, human_delay=False,
+            stock_ids=["801044"], host="127.0.0.1", port=1,
             daban_subs=False, lhb_realtime=True, lhb_realtime_count=120,
             daban_list_pages=7)
         fake = FakeSocket([])
@@ -735,7 +736,7 @@ class TestRealtimeLHB3004:
         ]
         svc2 = KplCollectorService(
             FakeCodec(), device_id="test-dev", user_id="0", token="",
-            stock_ids=["801044"], host="127.0.0.1", port=1, human_delay=False,
+            stock_ids=["801044"], host="127.0.0.1", port=1,
             daban_subs=False, lhb_realtime=True, lhb_realtime_count=120,
             daban_list_pages=7, setup_inline_subs=True)
         fake = FakeSocket(responses)
@@ -755,7 +756,7 @@ class TestRealtimeLHB3004:
         import struct as _struct
         svc2 = KplCollectorService(
             FakeCodec(), device_id="t", user_id="0", token="",
-            stock_ids=["801044"], host="127.0.0.1", port=1, human_delay=False,
+            stock_ids=["801044"], host="127.0.0.1", port=1,
             daban_subs=False, lhb_realtime=True, daban_list_pages=7)
         ext = bytes([0x02]) + _struct.pack(">H", 3101)
         svc2._pending_setup_frames = [
@@ -784,7 +785,7 @@ class TestLhbSnapshots:
     def test_no_snapshot_degraded(self):
         svc = KplCollectorService(
             FakeCodec(), device_id="d", user_id="0", token="",
-            stock_ids=["801044"], host="127.0.0.1", port=1, human_delay=False,
+            stock_ids=["801044"], host="127.0.0.1", port=1,
             daban_subs=False, daban_lhb=True, lhb_realtime=True, daban_list_pages=7,
         )
         fc = svc.get_lhb_forecast()
@@ -871,8 +872,7 @@ class TestZtReasons2203:
 
     def test_dispatch_2203_decode_fail_visible(self):
         bad = KplCollectorService(FakeCodec(fail_dec=True), device_id="t", user_id="0",
-                                  token="", stock_ids=["801044"], host="127.0.0.1", port=1,
-                                  human_delay=False)
+                                  token="", stock_ids=["801044"], host="127.0.0.1", port=1)
         q = bad.subscribe()
         bad._dispatch(proto.parse_incoming(_push(proto.CMD_HQ_REASONS, b"test/", b"\xaapayload")))
         evs = _drain_q(q)
@@ -927,7 +927,7 @@ class TestZtReasons2203:
     def test_zt_reason_subs_disabled_no_queue(self):
         off = KplCollectorService(FakeCodec(), device_id="t", user_id="0", token="",
                                   stock_ids=["801044"], host="127.0.0.1", port=1,
-                                  human_delay=False, zt_reason_subs=False)
+                                  zt_reason_subs=False)
         assert off._queue_zt_reason_new(["301697"]) == 0
         assert off._pending_zt_reason == []
         assert off.get_zt_reasons()["reason"] == "no_zt_reason_snapshot"
@@ -955,7 +955,7 @@ class TestZtReasons2203:
         ]
         svc = KplCollectorService(
             FakeCodec(), device_id="test-dev", user_id="0", token="",
-            stock_ids=["801044"], host="127.0.0.1", port=1, human_delay=False,
+            stock_ids=["801044"], host="127.0.0.1", port=1,
         )
         # 预置涨停池（2103 pid=1）快照：两个成员已"订阅过"（模拟首会话状态）
         svc._daban_lists[1] = {0: {"pid_type": 1, "index": 0, "items": [{"stock_id": "301697"}, {"stock_id": "002614"}], "ts": 1.0}}
@@ -1138,8 +1138,7 @@ class TestThemeHeat2013:
 
     def test_dispatch_2013_decode_fail_visible(self):
         bad = KplCollectorService(FakeCodec(fail_dec=True), device_id="t", user_id="0",
-                                  token="", stock_ids=["801044"], host="127.0.0.1", port=1,
-                                  human_delay=False)
+                                  token="", stock_ids=["801044"], host="127.0.0.1", port=1)
         bad.subscribe()
         bad._dispatch(proto.parse_incoming(_push(proto.CMD_STOCK_RELATED_THEME, b"test/",
                                                  b"\xaapayload")))
@@ -1181,7 +1180,7 @@ class TestThemeHeat2013:
     def test_theme_subs_disabled_no_queue(self):
         off = KplCollectorService(FakeCodec(), device_id="t", user_id="0", token="",
                                   stock_ids=["801044"], host="127.0.0.1", port=1,
-                                  human_delay=False, theme_subs=False)
+                                  theme_subs=False)
         assert off._queue_theme_new(["301697"]) == 0
         assert off._pending_theme == []
         assert off.get_theme_heat()["reason"] == "no_theme_snapshot"
@@ -1259,7 +1258,7 @@ class TestStagedSubs:
     def _svc(self, **kw) -> KplCollectorService:
         return KplCollectorService(
             FakeCodec(), device_id="t", user_id="0", token="",
-            stock_ids=["801044"], host="127.0.0.1", port=1, human_delay=False,
+            stock_ids=["801044"], host="127.0.0.1", port=1,
             sub_staged=True, zt_reason_subs=True, theme_subs=True, **kw)
 
     def _auth_responses(self):
@@ -1372,7 +1371,7 @@ class TestStagedSubs:
         """默认关：全量入队（现有字节级会话用例已证帧序不变），无 staged 状态。"""
         svc = KplCollectorService(FakeCodec(), device_id="t", user_id="0", token="",
                                   stock_ids=["801044"], host="127.0.0.1", port=1,
-                                  human_delay=False, daban_list_pages=7)
+                                  daban_list_pages=7)
         assert svc._sub_staged is False
         assert svc._staged_waves == []
         assert svc.status()["sub_staged"] is False
@@ -1796,51 +1795,42 @@ class TestTradingHoursGate:
                    for e in svc._history)
 
 
-class TestHumanPausePacing:
-    """帧间拟人停顿机制（_human_pause）。2026-11-18 用户裁决拆 auth_phase_delay：
-    App qn0:375 收 260 即 userAuth 零延迟；旧「auth 耗时单调相关」属证伪建模
-    时代产物（§3.7）。本类保留通用停顿机制守卫 + auth 零延迟回归守卫。"""
+class TestZeroPacing20261119:
+    """2026-11-19 用户裁决 A：帧间拟人停顿全拆（human_delay/drain_pause 机制
+    整体删除）——App SocketWriterThread take→write→flush 零 sleep 零节流，
+    qn0.z() 连接后一次性全发 b 队列。旧「爆发指纹/贴沿窗口」动机已证伪
+    （README §3.7）；11-18 auth 零延迟裁决被本守卫包含。任何停顿复活即红。"""
 
-    def test_human_pause_jitter_range(self):
-        svc = KplCollectorService(FakeCodec(), device_id="d", human_delay=True)
-        seen: list[float] = []
-        monkeypatch = pytest.MonkeyPatch()
-        monkeypatch.setattr("backend.services.kpl_collector_service.time.sleep",
-                            lambda s: seen.append(s))
-        try:
-            for _ in range(50):
-                svc._human_pause(5.0, 3.0)
-                svc._human_pause(0.3, 0.15)
-        finally:
-            monkeypatch.undo()
-        auth = seen[0::2]
-        sub = seen[1::2]
-        assert all(5.0 <= v <= 8.0 for v in auth)          # adb 档 5-8s
-        assert max(auth) > min(auth)                       # 抖动非固定节拍
-        assert all(0.3 <= v <= 0.45 for v in sub)
-        assert any(v != 0.3 for v in sub)
+    class _TickSocket(FakeSocket):
+        """setup 响应耗尽后先 N 次 recv 超时（读循环跑 tick 走 drain），再 EOF。"""
 
-    def test_human_pause_off_in_pytest(self):
-        svc = KplCollectorService(FakeCodec(), device_id="d", human_delay=False)
-        seen: list[float] = []
-        monkeypatch = pytest.MonkeyPatch()
-        monkeypatch.setattr("backend.services.kpl_collector_service.time.sleep",
-                            lambda s: seen.append(s))
-        try:
-            svc._human_pause(5.0, 3.0)
-        finally:
-            monkeypatch.undo()
-        assert seen == []   # pytest 零停顿（既有合同不变）
+        def __init__(self, responses, ticks):
+            super().__init__(responses)
+            self._ticks_left = ticks
 
-    def test_auth_no_phase_delay(self, monkeypatch):
-        """2026-11-18 拆除守卫：发 610 前零 auth 相位延迟（App 同款）。
-        直接判据：每条 _human_pause 调用记录发出帧数，断言全部发生在 610
-        auth 帧已发出之后（610 前插任意停顿——无论基数多少——即红）。"""
+        def recv(self, n):
+            if not self._stream:
+                if self._ticks_left > 0:
+                    self._ticks_left -= 1
+                    raise socket.timeout("recv timeout")
+                return b""
+            return super().recv(n)
+
+    @pytest.mark.parametrize("inline", [False, True], ids=["drain", "inline"])
+    def test_zero_sleep_full_session(self, monkeypatch, inline):
+        """review M1 修复：覆盖 drain（读循环续发）与 inline（生产
+        KPL_SETUP_INLINE_SUBS=1 主路径）两架构；预置池成员使 2203/2013/detail
+        三 per-stock lane 非空，setup/zt/theme/detail 四 lane 均在 sleep 记录下
+        真实发送（pid8 lane 见下个用例）。任何停顿复活即红。"""
         svc = KplCollectorService(
             FakeCodec(), device_id="d", user_id="0", token="",
-            stock_ids=["801044"], host="127.0.0.1", port=1, human_delay=True)
-        pauses: list[float] = []
-        monkeypatch.setattr(svc, "_human_pause", lambda b, s=0.0: pauses.append((b, s)))
+            stock_ids=["801044"], host="127.0.0.1", port=1,
+            setup_inline_subs=inline, stock_detail_subs=True)
+        # 预置涨停池成员 → 6g pool_ids 非空 → 2203/2013/detail 队列非空
+        svc._daban_lists[1] = {0: {"items": [{"stock_id": "000001"}], "ts": 0.0}}
+        sleeps: list[float] = []
+        monkeypatch.setattr("backend.services.kpl_collector_service.time.sleep",
+                            lambda s: sleeps.append(s))
         auth_resp_payload = b"\xaa" + proto.pb_bytes(1, b"10.0.0.1:1234")
         responses = [
             _make_260(),
@@ -1850,17 +1840,31 @@ class TestHumanPausePacing:
             _echo(4, 2303, 0x01, b"\xaa\x08\x00"),
             _echo(5, 2304, 0x01, b"\xaa\x08\x00"),
         ]
-        fake = FakeSocket(responses)
-        monkeypatch.setattr(svc, "_human_pause",
-                            lambda b, s=0.0: pauses.append((b, s, len(fake.sent))))
+        # drain 变体：读循环再跑 3 tick（setup/zt/theme/detail 队列续发）；
+        # inline 变体：setup 内联全发（ticks=0 直接 EOF）
+        fake = self._TickSocket(responses, ticks=0 if inline else 3)
         monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
         svc._session()
-        six10 = next((i for i, f in enumerate(fake.sent)
-                      if len(f) >= 9 and int.from_bytes(f[7:9], "big") == 610), None)
-        assert six10 is not None, "会话未发出 610 auth 帧"
-        assert all(p[2] > six10 for p in pauses), \
-            "610 发送前出现 _human_pause（auth 相位延迟复活，任意基数都算）"
-        assert pauses and pauses[0][0] in (0.3, 0.6, 0.8), "首停顿=订阅帧 pacing"
+        assert sleeps == [], "帧间停顿复活（裁决 A：App SocketWriterThread 零节流同款）"
+        sent_cmds = {int.from_bytes(f[7:9], "big") for f in fake.sent if len(f) >= 9}
+        assert 610 in sent_cmds, "会话未发出 610 auth 帧"
+        # 覆盖面证明：daban 页 + per-stock 三 lane 确在 sleep 记录下发出
+        assert daban.CMD_DABAN_STOCK_LIST in sent_cmds, "2103 页帧未发（setup 队列路径未覆盖）"
+        assert proto.CMD_HQ_REASONS in sent_cmds, "2203 lane 未覆盖"
+        assert proto.CMD_STOCK_RELATED_THEME in sent_cmds, "2013 lane 未覆盖"
+        assert proto.CMD_STOCK_ZT_BIG_ORDER in sent_cmds, "detail lane 未覆盖"
+
+    def test_zero_sleep_pid8_refresh_lane(self, monkeypatch):
+        """pid8 3s 重请求 lane 经 _drain_send（第五 lane），同样零 sleep。"""
+        svc = KplCollectorService(FakeCodec(), device_id="d", daban_list_pages=7)
+        sleeps: list[float] = []
+        monkeypatch.setattr("backend.services.kpl_collector_service.time.sleep",
+                            lambda s: sleeps.append(s))
+        fake = FakeSocket([])
+        svc._pid8_last_refresh = 0.0
+        svc._drain_pid8_refresh(fake, iter(range(1, 100)).__next__, now=1000.0)
+        assert len(fake.sent) == 7, "7 页×1 帧"
+        assert sleeps == []
 
     def test_status_exposes_session_observability(self, svc):
         svc._stats["last_setup_s"] = 7.3
@@ -1891,13 +1895,93 @@ class TestHumanPausePacing:
         assert "network" in (svc._last_error or "")
 
 
+class TestReadSilence20261119:
+    """2026-11-19 用户裁决 B：20s 无帧自断重连（App SocketReaderThread
+    b.c().d(20L,SECONDS) → SocketTimeoutException → msg103 断线重连）。
+    旧 2s recv 超时→continue 在服务端静默时挂住连接成死空窗；现对齐 App
+    活性模型。死因=timeout 走既有退避梯（非服务端拒绝类）。全 mock。"""
+
+    @staticmethod
+    def _setup_responses():
+        auth_resp_payload = b"\xaa" + proto.pb_bytes(1, b"10.0.0.1:1234")
+        return [
+            _make_260(),
+            _echo(1, 610, 0x11, auth_resp_payload),
+            _echo(2, 602, 0x01, b"\xaa\x02\x03"),
+            _echo(3, 2301, 0x09, b"\xaa\x02\x03"),
+            _echo(4, 2303, 0x01, b"\xaa\x08\x00"),
+            _echo(5, 2304, 0x01, b"\xaa\x08\x00"),
+        ]
+
+    class _SilenceSocket(FakeSocket):
+        """setup 响应耗尽后 recv 恒超时（服务端静默不断连）。"""
+
+        def recv(self, n):
+            if not self._stream:
+                raise socket.timeout("recv timeout")
+            return super().recv(n)
+
+    def test_silence_self_disconnect_fail_visible(self, monkeypatch):
+        svc = _mk_svc(daban_subs=False, daban_lhb=False, lhb_realtime=False,
+                      zt_reason_subs=False, theme_subs=False, stock_detail_subs=False)
+        svc._APP_READ_SILENCE_TIMEOUT_S = 0.0   # 实例级覆盖：首个 timeout tick 即触发
+        fake = self._SilenceSocket(self._setup_responses())
+        monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
+        with pytest.raises(socket.timeout, match="read silence"):
+            svc._session()
+        assert fake.closed, "自断后 socket 必须关闭（finally 合同）"
+        assert "read silence" in svc._last_error   # fail-visible 不静默
+
+    def _silence_session(self, monkeypatch, reset_at=None):
+        """假钟 harness：setup 相位不动钟，读循环每 tick +1s 恒 timeout；
+        reset_at 指定 tick 插入一帧推送（任何帧重置静默计时）。返回 (tick 数, svc)。"""
+        import backend.services.kpl_collector_service as mod
+        svc = _mk_svc(daban_subs=False, daban_lhb=False, lhb_realtime=False,
+                      zt_reason_subs=False, theme_subs=False, stock_detail_subs=False)
+        fake = FakeSocket(self._setup_responses())
+        monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
+        clock = [1000.0]
+        monkeypatch.setattr(mod.time, "time", lambda: clock[0])
+        orig_read = svc._read_frame
+        ticks = [0]
+
+        def fake_read(sock):
+            if fake._stream or svc._rx:   # setup 相位真实读，时钟不动
+                return orig_read(sock)
+            ticks[0] += 1
+            clock[0] += 1.0
+            if reset_at is not None and ticks[0] == reset_at:
+                # 中途一帧（空载荷 3001 推送，dispatch 走 decode-failed 分支，
+                # 但帧到达本身即活动）→ 静默计时重置
+                return {"cmd": proto.CMD_GROUP_QUOTAS, "fmt": "push",
+                        "payload": b"", "flags": 0}
+            return "timeout"
+
+        monkeypatch.setattr(svc, "_read_frame", fake_read)
+        with pytest.raises(socket.timeout, match="read silence"):
+            svc._session()
+        return ticks[0], svc
+
+    def test_20s_threshold_no_reset(self, monkeypatch):
+        """无重置帧：静默累计 20s 自断（tick20，阈值边界；改 30→tick40 红、
+        改 >= 为 >→tick21 红）。"""
+        ticks, svc = self._silence_session(monkeypatch)
+        assert ticks == 20
+        assert svc._APP_READ_SILENCE_TIMEOUT_S == 20.0   # 默认值=App 20s 同款
+
+    def test_any_frame_resets_silence(self, monkeypatch):
+        """tick10 插入一帧 → 重置后 tick30 才自断（丢重置→tick20 红）。"""
+        ticks, _ = self._silence_session(monkeypatch, reset_at=10)
+        assert ticks == 30, "tick10 帧重置静默计时：10+20=30 才自断（非 20）"
+
+
 class TestCorpusPersist20261111:
     """2026-11-11 ③④：2112/3004 推送即落库 + 个股详情四通道 dispatch（mock 全绿）。"""
 
     def _svc(self, db: "_FakePersistDb | None" = None, **kw) -> KplCollectorService:
         db = db or _FakePersistDb()
         return KplCollectorService(FakeCodec(), corpus_db_factory=lambda: db,
-                                   human_delay=False, **kw)
+                                   **kw)
 
     def _fc_payload(self, sid: str = "601188") -> bytes:
         item = (proto.pb_bytes(1, sid.encode())
@@ -1994,8 +2078,7 @@ class TestCorpusPersist20261111:
 
     def test_detail_push_decode_fail_visible(self):
         bad = KplCollectorService(FakeCodec(fail_dec=True), device_id="t", user_id="0",
-                                  token="", stock_ids=["801044"], host="127.0.0.1", port=1,
-                                  human_delay=False)
+                                  token="", stock_ids=["801044"], host="127.0.0.1", port=1)
         q = bad.subscribe()
         bad._dispatch(proto.parse_incoming(
             _push(proto.CMD_BF_REASON, b"detail/", b"\xaapayload")))
@@ -2047,8 +2130,7 @@ class TestReviewFixes20261111:
 
     def test_bdo_aggregate_guard_fail_visible(self):
         """major-1：异形帧字段透传 bytes 时聚合失败只 emit 错误事件，不杀会话、不落库炸。"""
-        svc = KplCollectorService(FakeCodec(), corpus_db_factory=lambda: _FakePersistDb(),
-                                  human_delay=False)
+        svc = KplCollectorService(FakeCodec(), corpus_db_factory=lambda: _FakePersistDb())
         q = svc.subscribe()
         svc._daban_lists[1] = {0: {"index": 0, "date": "2026-11-10", "ts": 1.0,
                                    "items": [{"stock_id": "601188"}]}}
@@ -2096,8 +2178,7 @@ class TestReviewFixes20261111:
 
     def test_detail_missing_stock_id_fail_visible(self):
         """minor-5：sid 缺位 → stock_detail_error(missing_stock_id)，无 snap/落库。"""
-        svc = KplCollectorService(FakeCodec(), corpus_db_factory=lambda: _FakePersistDb(),
-                                  human_delay=False)
+        svc = KplCollectorService(FakeCodec(), corpus_db_factory=lambda: _FakePersistDb())
         q = svc.subscribe()
         body = proto.pb_bytes(2, "订单放量".encode())   # 2202 无 f1 stockId
         svc._dispatch(proto.parse_incoming(_push(proto.CMD_BF_REASON, b"detail/", body)))
@@ -2111,7 +2192,7 @@ class TestReviewFixes20261111:
         四通道订阅帧（此前永久静默零订阅）。"""
         sock = self._FlushSock()
         seq = iter(range(1, 10 ** 6))
-        svc = KplCollectorService(FakeCodec(), human_delay=False)
+        svc = KplCollectorService(FakeCodec())
         svc._stock_detail_subs = True
         for lane, sid in [("bdo", "601188"), ("bf", "601188")]:
             with svc._detail_locks[lane]:
@@ -2124,8 +2205,7 @@ class TestReviewFixes20261111:
 
     def test_unknown_lane_persist_fail_visible(self):
         """nit-6：拼错 lane 走 fail 计数 + corpus_persist_error 事件，不抛异常杀会话。"""
-        svc = KplCollectorService(FakeCodec(), corpus_db_factory=lambda: _FakePersistDb(),
-                                  human_delay=False)
+        svc = KplCollectorService(FakeCodec(), corpus_db_factory=lambda: _FakePersistDb())
         q = svc.subscribe()
         svc._persist_corpus("bogus", {"items": []})   # 不应 raise
         evs = _drain_q(q)
@@ -2145,7 +2225,7 @@ class TestDetailBlockSend20261111:
 
     def test_drain_sends_whole_queue_in_one_call(self):
         """块发语义：一次 drain 发完整个 pending 队列，随后队列空（读循环静默）。"""
-        svc = KplCollectorService(FakeCodec(), human_delay=False)
+        svc = KplCollectorService(FakeCodec())
         svc._stock_detail_subs = True
         sids = ["60%04d" % i for i in range(10)]
         for lane in svc._detail_lane_cmds:
@@ -2158,7 +2238,7 @@ class TestDetailBlockSend20261111:
 
     def test_drain_empty_pending_noop(self):
         """pending 空 → 零发送（块后静默不被破坏）。"""
-        svc = KplCollectorService(FakeCodec(), human_delay=False)
+        svc = KplCollectorService(FakeCodec())
         svc._stock_detail_subs = True
         sock = type("S", (), {"sent": [], "sendall": lambda self, b: self.sent.append(b)})()
         svc._drain_detail_subs(sock, iter(range(1, 10 ** 6)).__next__)
@@ -2167,7 +2247,7 @@ class TestDetailBlockSend20261111:
     def test_queue_all_members_no_cap(self):
         """2026-11-18 用户裁决删 detail cap：全量池成员入队（旧 15/lane 硬帽
         致第 16+ 名永不采集=数据拒绝，§4.0）。"""
-        svc = KplCollectorService(FakeCodec(), human_delay=False)
+        svc = KplCollectorService(FakeCodec())
         svc._stock_detail_subs = True
         pool = ["60%04d" % i for i in range(25)]
         n = svc._queue_detail_new(pool)
@@ -2178,7 +2258,7 @@ class TestDetailBlockSend20261111:
     def test_mid_session_new_member_also_queued(self):
         """2026-11-18 删 cap：会话中盘新成员照常入队（旧「超 cap 跳过」判据
         作废——跳过=该成员详情数据永不采集）。去重仍生效。"""
-        svc = KplCollectorService(FakeCodec(), human_delay=False)
+        svc = KplCollectorService(FakeCodec())
         svc._stock_detail_subs = True
         svc._queue_detail_new(["600001", "600002"])
         n = svc._queue_detail_new(["600003", "600004"])
@@ -2226,7 +2306,7 @@ class TestDabanIndexesJson20261111:
 
     def test_get_daban_list_bytes_never_500(self):
         """读口兜底：页快照混入 bytes 也能 JSON 序列化（fail-visible 不炸 500）。"""
-        svc = KplCollectorService(FakeCodec(), human_delay=False)
+        svc = KplCollectorService(FakeCodec())
         svc._daban_lists[0] = {0: {"items": [{"stock_id": "600001", "x": b""}],
                                    "index": 0, "count": 1, "max_size": 1,
                                    "date": "2026-11-11", "raw_len": 10, "ts": 1.0,
@@ -2257,7 +2337,7 @@ def _seq_gen(start: int = 10):
 
 def _mk_svc(**kw) -> KplCollectorService:
     base = dict(device_id="test-dev", user_id="0", token="",
-                stock_ids=["801044"], host="127.0.0.1", port=1, human_delay=False)
+                stock_ids=["801044"], host="127.0.0.1", port=1)
     base.update(kw)
     return KplCollectorService(FakeCodec(), **base)
 
@@ -2655,7 +2735,7 @@ class TestSubUniqueId:
 
     def test_session_resets_hint_counter(self, monkeypatch):
         # _session 会话级复位 hint 分配器（§12，复位在 auth 之前，即使 auth 早退亦生效）
-        svc = _mk_svc(sub_unique_id=True, human_delay=False)
+        svc = _mk_svc(sub_unique_id=True)
         svc._sub_id_hint_next = 0x5000   # 模拟上会话已消费
         monkeypatch.setattr(svc, "_tls_connect", lambda: FakeSocket([]))
         monkeypatch.setattr(svc, "_read_frame", lambda sock: (_ for _ in ()).throw(OSError("eof")))

@@ -116,8 +116,9 @@ _SUB_UNIQUE_ID = os.environ.get("KPL_SUB_UNIQUE_ID", "0").strip().lower() in (
 # 修复，auction-trial-density-storage-fix-plan §3；源码：BaseTimerTaskFragment 3000ms
 # 定时重发 2103 pid=8 各页请求）。socket 无客户端频控（2026-11-19 用户裁决）：App
 # 自身 3s 重请求即服务端接受证据；约束=协议正确(红线9)+订阅面预算+重连退避，非频率
-# 门控；采集不烧 token 无「开火」一说。帧数（7 页×1/3s≈2.33 帧/s，窗≈2100 帧/日）
-# 仅作 status 观测；1002/rst 走既有 fail-fast+退避；env=0 可关+重启回退。
+# 门控；采集不烧 token 无「开火」一说。帧数（7 页×1/3s≈2.33 帧/s，全天≈33k 帧/日，
+# 裁决 C 窗门控已拆、window_active 纯观测）仅作 status 观测；1002/rst 走既有
+# fail-fast+退避；env=0 可关+重启回退。
 _PID8_REFRESH = os.environ.get("KPL_PID8_REFRESH", "1").strip().lower() in (
     "1", "true", "on", "yes")
 # 3004 单帧拉取条数（2026-10-30 用户裁决 30→120，覆盖实际上榜全名单 ~83 只；
@@ -151,10 +152,8 @@ _service = KplCollectorService(
     # 2026-11-18：订阅 setup 内联连发（App qn0.z() 同款）。历史注：「0x40 时间窗」
     # 动机已证伪（真凶=3101 错用 0x40 通道，README §3.7），inline 保留纯因 App 同款。
     setup_inline_subs=_env_flag("KPL_SETUP_INLINE_SUBS"),
-    # KPL_DRAIN_PAUSE_MS=100 → (0.1, 0.05)：实弹验证保守档（App 实际零节流连发）
-    **({"drain_pause": (float(os.environ["KPL_DRAIN_PAUSE_MS"]) / 1000,
-                        float(os.environ["KPL_DRAIN_PAUSE_MS"]) / 2000)}
-        if os.environ.get("KPL_DRAIN_PAUSE_MS") else {}),
+    # 2026-11-19 用户裁决 A：帧间停顿机制全拆（App SocketWriterThread 零节流同款），
+    # KPL_DRAIN_PAUSE_MS 旋钮退役（.env.local 残留行无效，已同步删除）。
     # 交易时段门控（2026-11-11）：非交易时段不建连（防风控打标累积），默认开；
     # 显式关闭 KPL_ENFORCE_TRADING_HOURS=0（切换需重启进程）
     enforce_trading_hours=_env_flag("KPL_ENFORCE_TRADING_HOURS"),

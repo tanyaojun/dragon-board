@@ -45,7 +45,7 @@ class _FakeDb:
 
 def _collector(db: _FakeDb, pool_date: str = "2026-11-10") -> KplCollectorService:
     svc = KplCollectorService(_FakeCodec(), corpus_db_factory=lambda: db,
-                              human_delay=False)
+                              )
     # 预置涨停池页快照（2103 pid=1），提供语料日档日期
     svc._daban_lists[1] = {0: {"index": 0, "date": pool_date, "ts": 1.0,
                                "items": [{"stock_id": "601188"}]}}
@@ -98,7 +98,7 @@ def test_persist_failure_does_not_raise_and_is_visible():
             raise RuntimeError("db down")
 
     svc = KplCollectorService(_FakeCodec(), corpus_db_factory=lambda: _BoomDb(),
-                              human_delay=False)
+                              )
     svc._daban_lists[1] = {0: {"index": 0, "date": "2026-11-10", "ts": 1.0,
                                "items": [{"stock_id": "601188"}]}}
     svc._persist_corpus("theme", {"items": [{"stock_id": "601188", "themes": []}]})
@@ -132,7 +132,7 @@ def test_persist_union_merge_keeps_existing_members():
 
 def test_pytest_process_without_factory_skips_real_db():
     """pytest 进程内未注入假库 → 不落库（测试绝不碰真库）。"""
-    svc = KplCollectorService(_FakeCodec(), human_delay=False)
+    svc = KplCollectorService(_FakeCodec())
     assert svc._corpus_db() is None
     svc._daban_lists[1] = {0: {"index": 0, "date": "2026-11-10", "ts": 1.0,
                                "items": [{"stock_id": "601188"}]}}

@@ -33,7 +33,7 @@ class _Codec:
 
 def _mk(variant, pool=None, **kw):
     base = dict(device_id="t", user_id="0", token="", stock_ids=["801044"],
-                host="127.0.0.1", port=1, human_delay=False)
+                host="127.0.0.1", port=1)
     base.update(kw)
     return probe.ProbeSurfaceCollector(_Codec(), variant, pool=pool, **base)
 

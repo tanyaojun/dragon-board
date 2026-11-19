@@ -78,7 +78,6 @@ class ProbeSurfaceCollector(KplCollectorService):
         kw.setdefault("daban_lhb", False)
         kw.setdefault("lhb_realtime", False)
         kw.setdefault("stock_detail_subs", False)
-        kw.setdefault("human_delay", True)
         kw.setdefault("enforce_trading_hours", False)
         super().__init__(codec, daban_list_pages=7, **surface, **kw)
         self._variant = variant

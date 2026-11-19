@@ -254,7 +254,6 @@ class KplCollectorService:
         api_version: str = "w48",
         stock_ids: Optional[List[str]] = None,
         history: int = 200,
-        human_delay: bool = True,
         daban_subs: bool = True,
         daban_market_type: int = 1,
         daban_list_pids: Optional[Tuple[int, ...]] = (8, 0, 6, 1, 2, 3),
@@ -307,10 +306,6 @@ class KplCollectorService:
         ka_mode: str = "none",   # 2026-11-18 定案默认：App 无周期保活（源码 C2）；off=3001 轮转跑步机（根因①）
         sub_unique_id: bool = False,
         sub_staged: bool = False,
-        # 2026-11-18 复盘更正：停顿覆盖旋钮。生产 100ms=实弹验证保守档；App 实际
-        # 零节流连发（qn0.z()），0.3s 旧档无源码依据。当初「贴沿 20s 窗口」动机
-        # 已证伪（真凶=3101 错通道），留值纯因实弹稳定。
-        drain_pause: Optional[tuple] = None,
         # App 同款 pid8 3s 重请求 lane（2026-11-19 密度根因修复，
         # auction-trial-density-storage-fix-plan §3；源码依据：盯盘竞价页
         # BiddingZTQuotaFragment 继承 MVPTimerTaskFragment→BaseTimerTaskFragment
@@ -336,14 +331,13 @@ class KplCollectorService:
         self._channel_id = channel_id
         self._conn_type = conn_type
         self._api_version = api_version
-        # 拟人延迟开关（服务器对 <1s 完成认证的连接 ~6s 即断连；pytest 置 False）
-        self._human_delay = human_delay
-        # drain 帧间停顿（实验旋钮）；保活模式。2026-11-18 源码定案默认 none：
+        # 2026-11-19 用户裁决 A：帧间拟人停顿全拆（human_delay/drain_pause 机制
+        # 整体删除）——App SocketWriterThread take→write→flush 零 sleep 零节流、
+        # qn0.z() 连接后一次性连发；旧「爆发指纹/贴沿窗口」动机已证伪（README §3.7）。
+        # 保活模式。2026-11-18 源码定案默认 none：
         # App 无周期保活（610 仅 userAuth 一次、无 Timer，独立审计 C2 实锤）；
         # off=3001 轮转跑步机（根因①）。历史注：P4「off 更贴 App」是 3 id 小面
         # 实验，动态面未复验即失效（README §3.7）；610→1106 为小面受控结果。
-        # 2026-11-18 定案默认 100ms（实弹验证档；App 实际零节流连发，0.3s 旧档无源码依据）
-        self._drain_pause = tuple(drain_pause) if drain_pause else (0.1, 0.05)
         self._ka_mode = ka_mode
         self._setup_inline_subs = bool(setup_inline_subs)
         self._retry_fail_count = 0        # App ReconnectManager.c：重连失败计数（退避梯索引）
@@ -438,8 +432,8 @@ class KplCollectorService:
         # 个股详情四通道订阅（2026-11-11 ④，2014/2202/2030/2010）：与 2203/2013 完全同款
         # 模式（订阅面=涨停池成员自动跟随、无退订、每会话重建订阅）。**默认关**——本轮
         # 只到 mock 全绿，实弹开火另走预登记 + 频控预算确认（AGENTS §1.2-9）：帧数上限
-        # =涨停池成员数×4/会话（每通道每股一帧），drain 限速沿 2203/2013 现值（每 tick
-        # 总预算 4 帧、帧间拟人停顿），status 经 corpus_persist 计数 fail-visible。
+        # =涨停池成员数×4/会话（每通道每股一帧），块发语义（静默期 flush 合同，
+        # 2026-11-19 裁决 A 后零节流），status 经 corpus_persist 计数 fail-visible。
         self._stock_detail_subs = bool(stock_detail_subs)
         self._detail_lane_cmds: Dict[str, int] = {
             "rplate": proto.CMD_STOCK_RELATED_PLATE,     # 所属板块（Hq.HQReq）
@@ -468,12 +462,12 @@ class KplCollectorService:
             "bid_series_ok": 0, "bid_series_fail": 0,
             "last_error": ""}
         # pid8 3s 重请求 lane（2026-11-19，App BaseTimerTaskFragment 3000ms 同款）。
-        # socket 无客户端频控（2026-11-19 用户裁决）：7 页×1 帧/3s≈2.33 帧/s、窗
-        # [09:15,09:30)≈2100 帧/日仅作 status 观测预算（非门控）；每页周期=App 静止
+        # socket 无客户端频控（2026-11-19 用户裁决）：7 页×1 帧/3s≈2.33 帧/s、
+        # 全天≈33k 帧/日仅作 status 观测（非门控）；每页周期=App 静止
         # 刷新周期（3s），非自创轮询；读循环 2s recv 网格量化→实际节拍 3-4s（披露）；
-        # frames_sent/send_drops 进 status fail-visible。窗门控=App「页可见且静止」
-        # 语义的无头等价（披露）；ErrResp 1002 → 既有 fail-fast+退避梯，不新增重试
-        # 循环（红线 9）。
+        # frames_sent/send_drops 进 status fail-visible。裁决 C：窗门控已拆，会话在位
+        # 即重请求（App「页可见且静止」语义不限时刻），window_active 纯观测；
+        # ErrResp 1002 → 既有 fail-fast+退避梯，不新增重试循环（红线 9）。
         self._pid8_refresh = bool(pid8_refresh)
         self._pid8_refresh_stats: Dict[str, Any] = {
             "frames_sent": 0, "last_ts": 0.0, "send_drops": 0}
@@ -681,7 +675,11 @@ class KplCollectorService:
 
     @staticmethod
     def _auction_window_active(now: Optional[float] = None) -> bool:
-        """pid8 3s 重请求 lane 语义窗 [09:15,09:30) CST（3006 lane 退役后仅 B 复用）。"""
+        """竞价语义窗 [09:15,09:30) CST——纯观测字段（status window_active）。
+
+        2026-11-19 用户裁决 C：窗门控已拆——pid8 3s 重请求是 App「页可见且静止」
+        语义（BaseTimerTaskFragment，不限时刻），会话在位即重请求；本字段仅披露
+        当前时刻是否处于竞价窗，不再作用于发送判定。"""
         from datetime import datetime, timedelta, timezone
         dt = datetime.fromtimestamp(now if now is not None else time.time(),
                                     timezone(timedelta(hours=8)))
@@ -698,27 +696,26 @@ class KplCollectorService:
                             now: Optional[float] = None) -> None:
         """App 同款 pid8 3s 重请求（仅会话线程；密度根因修复，plan §3）。
 
-        窗门控 [09:15,09:30)；每 3s 重发 pid=8 各页 2103 请求，帧形态与 setup 6d
-        完全同款（pkg 0x40 + ext 02 0837，priority 前插语义复用）；帧间拟人停顿
-        复用 _drain_send（C2/C3）；会话重建随 setup 初始 burst 自然重置；
-        send 失败 fail-visible 后 fail-fast 上抛重连（ErrResp 1002 由既有
-        dispatch 杀连链处理，不新增重试循环）。落库联动：2103 pid8 每帧即归档
-        （既有钩子不变）。
+        2026-11-19 用户裁决 C：窗门控拆除——App 语义=「页可见且静止」即 3s
+        重请求（不限时刻），headless 等价=会话在位即重请求；[09:15,09:30) 降级
+        为 status 纯观测（window_active）。每 3s 重发 pid=8 各页 2103 请求，
+        帧形态与 setup 6d 完全同款（pkg 0x40 + ext 02 0837，priority 前插语义
+        复用）；零节流（裁决 A，App SocketWriterThread 同款）；会话重建随 setup
+        初始 burst 自然重置；send 失败 fail-visible 后 fail-fast 上抛重连
+        （ErrResp 1002 由既有 dispatch 杀连链处理，不新增重试循环）。
+        落库联动：2103 pid8 每帧即归档（既有钩子不变）。
 
-        已知边界（2026-11-19 review L2 登记）：每 tick 经 _drain_send 向
-        _sub_registry 写入 7 条 SubEntry(key=pid8:N)，max_entries=2000 无终态
-        不可淘汰（pop 最旧 pending）。当前会话 ~39s 被杀（~13 tick≈91 条）远离
-        上限；若后续会话寿命攻坚成功、单会话活满窗（~2100 条逼近上限），会挤占
-        其他 lane（2203/2013/detail）pending 条目（有 evicted_n 计数非静默）。
-        开火窗验收观察 evicted_n；如需改注册语义须先红线 9 源码定案。
+        已知边界（review L2 登记，裁决 C 后更新）：每 tick 经 _drain_send 向
+        _sub_registry 写入 7 条 SubEntry(key=pid8:N)，max_entries=2000。全天
+        lane（~2.33 帧/s）长寿会话下会触上限——淘汰先终态（stale/unsubscribed）
+        否则 pop 最旧条目（evicted_n fail-visible）；pid8 条目即发即 ack、无
+        402 退订需求，淘汰不影响订阅正确性（220 ResubNt 有全量 fallback 兜底）。
         """
         if not self._pid8_refresh or not self._daban_subs:
             return
         if 8 not in self._daban_list_pids:
             return
         now = now if now is not None else time.time()
-        if not self._auction_window_active(now):
-            return
         if now - self._pid8_last_refresh < self._PID8_REFRESH_INTERVAL_S:
             return
         self._pid8_last_refresh = now
@@ -863,6 +860,9 @@ class KplCollectorService:
     # PC 适配：App auth-success≈健康长会话（故归零）；PC auth 后仍 ~60s 被杀，
     # 归零判据用健康长会话 >=60s（仅 auth 归零会致每次快重连螺旋）。
     _APP_HEALTHY_SESSION_S = 60.0
+    # 2026-11-19 用户裁决 B：App SocketReaderThread 读超时 20s（b.c().d(20L,SECONDS)），
+    # SocketTimeoutException → msg103 断线重连——20s 无任何帧即自断，靠服务端推数据活着。
+    _APP_READ_SILENCE_TIMEOUT_S = 20.0
 
     # 211 可批白名单（U1 实弹：仅 hqDaban 全局族受理；2103 列表页/2203/2013/
     # detail per-stock 批内逐项拒 2000+无 topic。仅 2114/2115/2116 经探针验证，
@@ -895,11 +895,13 @@ class KplCollectorService:
                             unacked=self._sub_registry.unacked_batches()))
 
     def _drain_send(self, sock: Any, next_seq: Any, items: List[Dict[str, Any]],
-                    lane: str, *, block_pause: bool = False) -> int:
+                    lane: str) -> int:
         """订阅帧发送统一出口（drain 四队列共用；2026-11-17 P3）。
 
         items=[{cmd, req, ext, key?, priority?, plain?}]。direct 模式逐帧
-        （帧序/拟人停顿/enc 回退）；211 模式打包 ≤max_items 项/批信封。
+        （帧序/enc 回退）；211 模式打包 ≤max_items 项/批信封。
+        2026-11-19 裁决 A：帧间零节流（App SocketWriterThread take→write→flush
+        同款，qn0.z() 零延迟连发）。
         plain 项走 0x30 普通通道不入注册表（3101，README §3.7）。发送成功后
         register 入注册表（P1 单一事实源）。返回已发项数；OSError 附
         sent_count 上抛，调用方 fail-visible 后 fail-fast 结束会话重连
@@ -942,8 +944,6 @@ class KplCollectorService:
                             encrypted=bool(enc), pkg=proto.PKG_ROUTE,
                             ext=bytes([0x02]) + struct.pack(">H", proto.CMD_SUB_BATCH))
                         self._dbg("C", frame)
-                        if sent:
-                            self._human_pause(*self._drain_pause)   # 批帧间拟人停顿
                         sock.sendall(frame)
                         now = time.time()
                         chunk_entries = [s["_entry"] for s in chunk]
@@ -968,8 +968,6 @@ class KplCollectorService:
                                           pkg=proto.PKG_AUTH if plain else proto.PKG_ROUTE,
                                           ext=b"" if plain else it["ext"])
                 self._dbg("C", frame)
-                if sent and not block_pause:
-                    self._human_pause(*self._drain_pause)   # 帧间拟人停顿（节奏实验旋钮）
                 sock.sendall(frame)
                 if not plain:
                     self._sub_registry.register(SubEntry(
@@ -979,8 +977,6 @@ class KplCollectorService:
                 else:
                     self._stats["plain_req_sent"] = self._stats.get("plain_req_sent", 0) + 1
                 sent += 1
-                if block_pause:
-                    self._human_pause(*self._drain_pause)   # detail 块尾停顿（flush 合同）
             return sent
         except OSError as exc:
             exc.sent_count = sent   # 调用方 drop 计数/回队用
@@ -1007,7 +1003,6 @@ class KplCollectorService:
                                           encrypted=bool(enc),
                                           pkg=proto.PKG_AUTH if plain else proto.PKG_ROUTE,
                                           ext=b"" if plain else it["ext"])
-                self._human_pause(*self._drain_pause)
                 self._dbg("C", frame)
                 sock.sendall(frame)
                 if plain:
@@ -1039,7 +1034,6 @@ class KplCollectorService:
                     self._sub_registry.register(SubEntry(
                         cmd=dcmd, req=req, ext=dext, seq=seq,
                         lane=f"detail:{dl}", key=sid, sent_at=time.time()))
-                    self._human_pause(*self._drain_pause)
             return
         lock, pending_ref = ((self._zt_reason_lock, self._pending_zt_reason) if lane == "zt_reason"
                              else (self._theme_lock, self._pending_theme))
@@ -1054,7 +1048,6 @@ class KplCollectorService:
             seq = next_seq()
             frame = proto.build_frame(cmd, seq, enc or req, d=0,
                                       encrypted=bool(enc), pkg=proto.PKG_ROUTE, ext=ext)
-            self._human_pause(*self._drain_pause)
             self._dbg("C", frame)
             sock.sendall(frame)
             self._sub_registry.register(SubEntry(
@@ -1066,7 +1059,7 @@ class KplCollectorService:
 
         历史注：当年「setup 结束后 ~1s 被上游 RST」的误归因已证伪——真凶=队列尾
         3101 错用 0x40 通道（README §3.7，2026-11-18 源码定案）。2026-11-18 拆
-        门控：整队一次发完（帧间拟人停顿保留）；sendall 失败 fail-fast 结束会话
+        门控：整队一次发完（2026-11-19 裁决 A 后零节流）；sendall 失败 fail-fast 结束会话
         重连重建（拆 _sock_dead）；inline 模式循环期不再静默（新入池成员续发）。
         plain 项（3101）必须透传（独立 review blocker-1：丢键=杀连帧型复活）。"""
         if not self._pending_setup_frames:
@@ -1113,7 +1106,7 @@ class KplCollectorService:
 
     def _drain_zt_reason_subs(self, sock: Any, next_seq: Any) -> None:
         """发送待订阅 2203 帧（仅会话线程调用）。2026-11-18 拆门控：整队一次
-        发完（帧间拟人停顿保留）；sendall 失败 fail-visible 后 fail-fast 结束
+        发完（2026-11-19 裁决 A 后零节流）；sendall 失败 fail-visible 后 fail-fast 结束
         会话重连，下一会话 6g 全量补订自愈。"""
         if not self._zt_reason_subs:
             return
@@ -1122,7 +1115,7 @@ class KplCollectorService:
             self._pending_zt_reason = []
         if not pending:
             return
-        batch = pending   # 2026-11-18 拆 8 帧/tick 限流：整队一次发完（帧间拟人停顿保留）   # 回队头保序，下一 tick 续发
+        batch = pending   # 2026-11-18 拆 8 帧/tick 限流：整队一次发完（2026-11-19 裁决 A 后零节流）
         items = [{"cmd": proto.CMD_HQ_REASONS, "req": proto.build_hq_req_pb(sid),
                   "ext": self._stock_sub_ext(proto.CMD_HQ_REASONS), "key": sid} for sid in batch]
         try:
@@ -1193,7 +1186,7 @@ class KplCollectorService:
             self._pending_theme = []
         if not pending:
             return
-        batch = pending   # 2026-11-18 拆 8 帧/tick 限流：整队一次发完（帧间拟人停顿保留）
+        batch = pending   # 2026-11-18 拆 8 帧/tick 限流：整队一次发完（2026-11-19 裁决 A 后零节流）
         items = [{"cmd": proto.CMD_STOCK_RELATED_THEME, "req": proto.build_hq_req_pb(sid),
                   "ext": self._stock_sub_ext(proto.CMD_STOCK_RELATED_THEME), "key": sid} for sid in batch]
         try:
@@ -1230,7 +1223,8 @@ class KplCollectorService:
     def _drain_detail_subs(self, sock: Any, next_seq: Any) -> None:
         """发送待订阅详情四通道帧。2026-11-11 块发语义（探针 K1/K3/I1 定案的静默期
         flush 合同）：一次调用发完整个 pending 队列（块），随后读循环不再发 detail
-        帧（新入池成员的小块同理）→ 服务器静默期触发全量批回。与 _drain_zt_reason_subs
+        帧（新入池成员的小块同理）→ 服务器静默期触发全量批回（块尾停顿已随
+        2026-11-19 裁决 A 拆除，块后静默由读循环 recv 自然形成，flush 合同不变）。与 _drain_zt_reason_subs
         send 失败 fail-fast 结束会话重连，下一会话 6g 全量补订自愈。
         setup_inline_subs=True 时 setup 队列已由 6h _flush_pending_inline 内联
         发完；循环期新入池成员仍由本函数续发（2026-11-18 拆 inline 循环期静默，
@@ -1244,8 +1238,7 @@ class KplCollectorService:
             items = [{"cmd": cmd, "req": self._detail_req_for(cmd, sid),
                       "ext": self._stock_sub_ext(cmd), "key": sid} for sid in batch]
             try:
-                self._drain_send(sock, next_seq, items, f"detail:{lane}",
-                                 block_pause=True)
+                self._drain_send(sock, next_seq, items, f"detail:{lane}")
             except OSError as exc:
                 sent = getattr(exc, "sent_count", 0)
                 rest = batch[sent:]
@@ -1714,13 +1707,6 @@ class KplCollectorService:
         with open(os.environ["KPL_DEBUG"], "a") as f:
             f.write(f"{direction} {int(time.time())} {data.hex()}\n")
 
-    def _human_pause(self, base: float, spread: float = 0.0) -> None:
-        """拟人停顿：base+U(0,spread) 非均匀间隔（固定节拍是机器指纹）；
-        human_delay=False（pytest）零停顿。auth 相位用大基数，订阅帧用小抖动。"""
-        if not self._human_delay:
-            return
-        time.sleep(base + (random.uniform(0, spread) if spread > 0 else 0.0))
-
     def _session(self) -> None:
         self._status = "connecting"
         t_setup = time.time()
@@ -1841,7 +1827,6 @@ class KplCollectorService:
             enc_ls = self._codec.enc(ls_pb)
             ls_frame = proto.build_frame(proto.CMD_LOGIN_STATE, next_seq(), enc_ls or ls_pb, d=0,
                                          encrypted=bool(enc_ls))
-            self._human_pause(0.6, 0.3)
             self._dbg("C", ls_frame)
             sock.sendall(ls_frame)
             self._status = "subscribing"
@@ -1852,7 +1837,6 @@ class KplCollectorService:
             ext = bytes([0x02]) + struct.pack(">H", proto.CMD_PLATE_LIST)
             vr_frame = proto.build_frame(proto.CMD_PLATE_LIST, next_seq(), enc_vr or vr, d=1,
                                          encrypted=bool(enc_vr), pkg=proto.PKG_ROUTE, ext=ext)
-            self._human_pause(0.8, 0.4)
             self._dbg("C", vr_frame)
             sock.sendall(vr_frame)
             deadline = time.time() + 10
@@ -1908,7 +1892,6 @@ class KplCollectorService:
                 gq_seq = next_seq()
                 gq_frame = proto.build_frame(proto.CMD_GROUP_QUOTAS, gq_seq, enc_gq or gq, d=0,
                                              encrypted=bool(enc_gq), pkg=proto.PKG_ROUTE, ext=ext3)
-                self._human_pause(0.3, 0.15)
                 self._dbg("C", gq_frame)
                 sock.sendall(gq_frame)
                 # 内联订阅也入注册表（2026-11-17 探针实弹：ack attr3 topic 与推送 ext
@@ -1920,10 +1903,9 @@ class KplCollectorService:
             #     与 3001 同款分块（单请求 id 超 ~241 会被 1106 拒绝；2026-10-27 实测：
             #     精选板块引导后 id≈500 单帧全发即触发 server error 1106）
             ext6 = bytes([0x02]) + struct.pack(">H", proto.CMD_HQ_ID_LIST)
-            # 2026-11-10 实弹定性（§3.4 铁律：会话寿命=setup 末帧+~0.9s，三组 regime 一致）：
-            # 3006 分块是全 setup 唯一零停顿背靠背连发处（d94c0c83 引入；首发单帧无此问题），
-            # 瞬时 3 连发=App 不可能有的指纹，服务器打标后 ~1s 处决（drain 帧/读循环只是
-            # 处决时刻后的第一波受害者）。补上与 3001 同款帧间拟人停顿。
+            # 历史注：曾在此补帧间拟人停顿（归因「瞬时连发=机器指纹」），该归因
+            # 已证伪（真凶=3101 错通道+3001 跑步机，README §3.7）；2026-11-19
+            # 裁决 A 全拆停顿，App SocketWriterThread 零节流同款。
             face6 = self._effective_stock_ids()   # 浏览器面 ∪ 竞价 lane（窗内）
             for ci, chunk in enumerate(self._chunks(face6)):
                 hq = b"".join(proto.pb_bytes(1, sid.encode()) for sid in chunk)
@@ -1931,7 +1913,6 @@ class KplCollectorService:
                 hq_seq = next_seq()
                 hq_frame = proto.build_frame(proto.CMD_HQ_ID_LIST, hq_seq, enc_hq or hq, d=0,
                                              encrypted=bool(enc_hq), pkg=proto.PKG_ROUTE, ext=ext6)
-                self._human_pause(0.3, 0.15)
                 self._dbg("C", hq_frame)
                 sock.sendall(hq_frame)
                 self._sub_registry.register(SubEntry(
@@ -2118,7 +2099,9 @@ class KplCollectorService:
             last_keepalive = time.time()
             auth_frame_cache = [None]
             hb_flip = [0]
-            # 宽限期（2026-11-10 假说判别）：期首只读不发；结束时结构化打点（fail-visible）
+            # 2026-11-19 裁决 B：20s 无帧自断重连（App SocketReaderThread 同款）；
+            # 旧 2s recv 超时→continue 在服务端静默时挂住连接成死空窗。
+            last_rx_ts = time.time()
             while not self._stop.is_set():
                 try:
                     fr = self._read_frame(sock)
@@ -2130,6 +2113,12 @@ class KplCollectorService:
                     self._err(f"session#{self._session_no} closed by server")
                     return
                 now = time.time()
+                if fr != "timeout":
+                    last_rx_ts = now   # 任何帧都算活动（App 读超时由任何数据重置）
+                elif now - last_rx_ts >= self._APP_READ_SILENCE_TIMEOUT_S:
+                    self._err(f"session#{self._session_no} read silence >=20s → 自断重连 "
+                              "（App SocketReaderThread 同款）")
+                    raise socket.timeout("read silence 20s (App SocketReaderThread 同款)")
                 # 2026-11-18 用户裁决拆门控：loop_send_grace 5s 纯读宽限拆除——
                 # App qn0.z() 连接/auth 后即发订阅，无宽限期。
                 if self._ka_mode != "none" and now - last_keepalive > 1:
@@ -2192,9 +2181,11 @@ class KplCollectorService:
                 # 贴线竞争（13:10 生产 79.8s 会话才落地）；提前后块尾 ~25-30s，flush
                 # 批回落在会话中段。代价：本 tick 内 zt/theme/setup 延后一个块长（
                 # 与原顺序下块在会话中段 stall 同量级，无新增风控面）。
+                # 历史注：上述块长数学基于旧 0.375s 帧间停顿；2026-11-19 裁决 A
+                # 零节流后块长仅帧数/网络耗时，flush 合同不变。
                 # 分波订阅到点释放（KPL_SUB_STAGED=1；iso1 体积阈值定案，+150s failsafe）
                 self._release_staged_waves(now)
-                # pid8 3s 重请求（仅窗内+开关开；密度根因修复，plan §3）
+                # pid8 3s 重请求（开关开+会话在位；裁决 C 窗门控已拆；密度根因修复，plan §3）
                 self._drain_pid8_refresh(sock, next_seq, now)
                 self._drain_detail_subs(sock, next_seq)
                 self._drain_zt_reason_subs(sock, next_seq)
