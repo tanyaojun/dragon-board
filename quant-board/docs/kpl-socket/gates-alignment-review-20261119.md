@@ -197,14 +197,19 @@ timeout→state12 非 server-reject）、红线全过、两张力项零误伤。
 - **排除客户端拒收**：dispatch 2103 无条件存；no_pool_date 是落库层日期源缺位
   （pid=1 快照无→fc/rt 结构化拒），收流层零门禁不变。
 - **R1**：A 零节流后 setup 一次性 2103 帧同瞬 burst，上游部分不回包；pid8 靠 C
-  的 3s 重请求幸存。中途 H2（共享 subId 槽覆盖）被 pid8 页级 ts 分布证伪
-  （按请求回包，非逐帧覆盖）——登记假设-证伪链，红线 9 合规。
+  的 3s 重请求幸存。中途 H2（共享 subId 槽覆盖）曾被 pid8 页级 ts 分布「证伪」
+  ——**二轮 ack 层实弹修正：该证伪误判**（20 pending 无 ack + 仅末 chunk 幸存）；
+  H2 对列表型订阅成立，统一机制=订阅槽 subId 键 + 同槽互覆 + 2103 初始 push
+  延迟 ~40-50s。假设-证伪-修正链全登记，红线 9 合规。
 - **R2**：ka_mode=none（11-18）后动态订阅面无发送路径，交付靠 setup 竞态；
   30s WS 观测 718 面仅 3 id 在推实锤。
 - **修复**：daban_refresh 泛化全页签（App 订阅即可见 3s 重试）+ 面变更事件驱动
-  3001/3006 入队续发（App 页开即订）+ 注册表同 topic 合并 + setup 基线签名。
+  3001/3006 入队续发（App 页开即订）+ 注册表同 topic 合并 + setup 基线签名 +
+  **二轮 per-topic 稳定唯一 subId hint**（§12/U6 机制泛化，独立槽共存）。
   不加门禁、不恢复停顿、不新增旋钮。
-- **验证**：KPL 专项 192 / services+api 647 / hotlist+operations 2313+6 skipped
+- **flake 根除**：`_SERIES_INDEXED_DBS` id(db) set 键 GC 后 id 复用假命中 →
+  id→db 强引用 dict（生产单例 1 条目）；连续两轮全绿。
+- **验证**：KPL 专项 196 / services+api 648 / hotlist+operations 2318+6 skipped
   （全 mock）；重启 :8002 后实弹判据见 README §3.13。
 - **披露**：今日早盘 fc/rt/2103 非 pid8 语料缺口不可恢复；旧 chunk 槽泄漏至会话
   重建（402 列表型 diff 仍关，既有裁决）。

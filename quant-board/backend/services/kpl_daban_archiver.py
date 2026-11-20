@@ -1654,7 +1654,10 @@ def load_bidding_series(db: Any, date: str, *, codes_only: bool = False) -> dict
 
 
 # 逐 tick 日档集合名（新形态写路径唯一集合；读走 load_bidding_series）
-_SERIES_INDEXED_DBS: set[str] = set()
+# 2026-11-20 flake 根因修复：旧 set[str] 以 id(db) 为键——FakeDb GC 后 id 复用
+# 致新库假缓存命中跳过建索引（xdist worker 内顺序依赖间歇红）。改 id→db 强引用
+# dict：强引用保 id 不被复用；生产 db=进程单例仅 1 条目，测试假库驻留体量可忽略。
+_SERIES_INDEXED_DBS: Dict[int, Any] = {}
 
 
 def _ensure_series_index(db: Any) -> None:
@@ -1663,11 +1666,11 @@ def _ensure_series_index(db: Any) -> None:
     会 collscan）。进程级缓存一次；失败不阻断写链（缺索引只降性能，
     由 Mongo 慢查询暴露，不吞数据）。"""
     try:
-        key = str(getattr(db, "name", None) or id(db))
+        key = id(db)
         if key in _SERIES_INDEXED_DBS:
             return
         db[_SERIES_COLLECTION].create_index([("date", 1), ("ts", 1)])
-        _SERIES_INDEXED_DBS.add(key)
+        _SERIES_INDEXED_DBS[key] = db
     except Exception:   # noqa: BLE001 — 索引创建失败不阻断写链
         pass
 

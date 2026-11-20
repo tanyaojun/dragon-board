@@ -203,3 +203,51 @@ def test_dynamic_group_send_fail_fail_fast(svc):
         svc._drain_group_frames(sock, _seq())
     assert any(e.get("type") == "subscribe_send_dropped"
                and e.get("lane") == "dynamic_group" for e in svc._history)
+
+
+def _ext_hint(fr):
+    assert fr[12] == 0x02
+    return struct.unpack(">H", fr[13:15])[0]
+
+
+def test_unique_hints_per_topic_and_stable_on_refresh():
+    """§3.13 二轮：唯一 hint 模式下 2103 每 (pid,page) 独立槽（互不覆盖），
+    3s 重请求复用同 hint=真重订该槽（不耗新 hint 不覆他槽）。"""
+    s = K(Codec(), pid8_refresh=True, daban_list_pages=7, sub_unique_id=True)
+    sock = FakeSock()
+    s._drain_daban_refresh(sock, _seq(), now=1000.0)
+    hints1 = [_ext_hint(fr) for fr in sock.frames]
+    assert len(set(hints1)) == 12, "12 topic 各占独立 subId 槽"
+    assert all(h >= 0x4000 for h in hints1), "hint 高于 cmd 域（§12 基址）"
+    sock2 = FakeSock()
+    s._drain_daban_refresh(sock2, _seq(), now=1003.0)
+    assert [_ext_hint(fr) for fr in sock2.frames] == hints1, "重请求复用同 hint"
+
+
+def test_unique_hints_group_chunks_coexist_and_reuse():
+    """§3.13 二轮：3001/3006 每 chunk 独立槽（末 chunk 不再独存）；
+    同面重发复用同 hint（覆盖该槽=正确语义），异面新 hint。"""
+    s = K(Codec(), sub_unique_id=True)
+    s.set_subscriptions(["801044", "801045", "600156"])
+    sock = FakeSock()
+    s._drain_group_frames(sock, _seq())
+    hints_a = [_ext_hint(fr) for fr in sock.frames]
+    assert len(set(hints_a)) == len(hints_a), "chunk 间 hint 互异（独立槽共存）"
+    s.set_subscriptions(["801044", "801045", "600156", "600519"], merge=True)
+    sock2 = FakeSock()
+    s._drain_group_frames(sock2, _seq())
+    hints_b = [_ext_hint(fr) for fr in sock2.frames]
+    assert set(hints_b) - set(hints_a), "新面 chunk 新 hint"
+    # 回到旧面：同 membership chunk 复用旧 hint（真重订该槽）
+    s.set_subscriptions(["801044", "801045", "600156"])
+    sock3 = FakeSock()
+    s._drain_group_frames(sock3, _seq())
+    assert set(_ext_hint(fr) for fr in sock3.frames) <= set(hints_a)
+
+
+def test_unique_id_off_falls_back_to_cmd():
+    """KPL_SUB_UNIQUE_ID=0 回退 cmd（App w30 同款，回退旋钮）。"""
+    s = K(Codec(), pid8_refresh=True, daban_list_pages=7, sub_unique_id=False)
+    sock = FakeSock()
+    s._drain_daban_refresh(sock, _seq(), now=1000.0)
+    assert all(_ext_hint(fr) == daban.CMD_DABAN_STOCK_LIST for fr in sock.frames)

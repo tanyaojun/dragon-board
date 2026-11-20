@@ -662,6 +662,12 @@ pushes 16060 在流、fc_fail=1031/rt_fail=1103 全 no_pool_date、bid_series_ok
 2. pid=8 页级 ts 分布（0/30/60 在更、90+ 冻结于 max_size 收缩前）证明 2103 是
    **按请求回包**（变化触发/超 max_size 静默），非逐帧槽覆盖——推翻中途 H2
    共享 subId 槽覆盖假设；3001 单 sector 幸存另因（见 4）。
+   **二轮修正（同日 ack 层实弹）**：该「证伪」误判——pid8 页级 ts 分布可由
+   「重订该槽时变化触发回包」解释；dynamic_group 20 条 pending 无 ack +
+   仅末 chunk（55 个股）幸存实锤 **H2 对列表型订阅成立**（服务端订阅槽以
+   subId 为键，共享 hint=cmd 同槽互覆）。统一机制：2103 初始 push 延迟
+   ~40-50s（11-17 实测）+ 槽被后续同 subId 帧覆盖 → setup 页签全丢；
+   3001 burst 仅末 chunk 幸存。
 3. **R1**：裁决 A 零节流后 setup 一次性 2103 订阅帧同瞬 burst，上游对部分一次性
    请求不回包；pid8 因裁决 C 的 3s 重请求形成天然重试而幸存。昨日 0.1–0.3s
    帧间停顿客观分散 burst 掩盖缺陷（停顿本身非协议必需，App 零节流同款不变）。
@@ -683,6 +689,11 @@ pushes 16060 在流、fc_fail=1031/rt_fail=1103 全 no_pool_date、bid_series_ok
 3. **注册表同 topic 重登记合并**（`register` daban_refresh lane 同 key 更新既有
    条目，`refresh_merged_n` 计数）：长寿会话重请求不再洪泛淘汰 setup 条目
    （昨夜 evicted_n=9020 洪泛根除）。
+4. **二轮：per-topic 会话级稳定唯一 subId hint**（`_topic_sub_ext`，§12/U6 已验证
+   机制泛化）：2103 每 (pid,page)、3001/3006 每 chunk（setup/动态/轮转同 key）
+   各占独立服务端槽共存；同 topic 重订复用同 hint=真重订该槽；
+   KPL_SUB_UNIQUE_ID=0 回退 cmd（既有旋钮）。首 restart 后实弹：pid1 快照/fc_ok/
+   rt_ok 恢复但板块仍 0 推（55 个股独存）→ ack 层定位 H2 → 本项修复。
 
 **披露**：① 今日 09:00–修复生效间 fc/rt/2103 非 pid8 语料缺口不可恢复（推送未落库，
 fail-visible 计数在 corpus_persist）；bid_series 不受影响。② 面变更后旧 chunk 槽
@@ -690,10 +701,13 @@ fail-visible 计数在 corpus_persist）；bid_series 不受影响。② 面变�
 数据丢失，relay 客户端按自身清单过滤。③ 修复需重启 :8002 生效。
 
 **守卫**（全 mock）：`tests/hotlist/test_kpl_pid8_refresh.py` 重写（12 帧节拍/帧形态/
-全页签泛化/无 pid8 页签集照常/注册表合并零淘汰/动态面入队续发+同面短路+fail-fast）；
-`TestZeroPacing20261119` 扩 daban_refresh+dynamic_group 零 sleep 与 setup 前竞态
-POST 不重复发守卫。实跑：KPL 专项 192 passed；services+api 647 passed；
-hotlist+operations 2313 passed, 6 skipped（xdist flake 同昨夜登记，单跑/重跑绿）。
+全页签泛化/无 pid8 页签集照常/注册表合并零淘汰/动态面入队续发+同面短路+fail-fast/
+唯一 hint 独立槽+重订复用+off 回退）；`TestZeroPacing20261119` 扩 daban_refresh+
+dynamic_group 零 sleep、setup 前竞态 POST 不重复发、setup 全 topic hint 唯一守卫。
+另根除间歇 flake：`_SERIES_INDEXED_DBS` 旧 id(db) set 键在 FakeDb GC 后 id 复用致
+假缓存命中跳过建索引（xdist worker 顺序依赖）→ 改 id→db 强引用 dict。
+实跑：KPL 专项 196 passed；services+api 648 passed；hotlist+operations 2318 passed,
+6 skipped（连续两轮全绿）。
 
 **重启后实弹观测判据**：pid=1/2/6 快照数秒–~50s 内出现（初始 push 延迟 11-17 实测）；
 corpus_persist fc_ok/rt_ok 起计；WS quotes 板块覆盖≈订阅面（非 3 id）；
