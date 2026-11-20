@@ -211,5 +211,11 @@ timeout→state12 非 server-reject）、红线全过、两张力项零误伤。
   id→db 强引用 dict（生产单例 1 条目）；连续两轮全绿。
 - **验证**：KPL 专项 196 / services+api 648 / hotlist+operations 2318+6 skipped
   （全 mock）；重启 :8002 后实弹判据见 README §3.13。
+- **三轮（同日）：唯一 hint 回退**。二轮 restart 触发连续 261 反作弊挑战
+  （README 记载 261 从未下发→唯一 hint 为触发源）；pc codec 无 EXEC 作答能力
+  （§11.10 在 signsvc/adb 轨）、adb 无设备在线→死循环。回退列表型 hint=cmd
+  （唯一 hint 仅 per-stock 保留）后死循环止、fc/rt/pid 池恢复、板块部分恢复
+  （34/710，pending 19 无 ack）。多 chunk 全量交付四选项待用户裁决（README §3.13）。
+  终跑：KPL 193 / services+api 647 / hotlist+operations 2316+6 skipped 全绿。
 - **披露**：今日早盘 fc/rt/2103 非 pid8 语料缺口不可恢复；旧 chunk 槽泄漏至会话
   重建（402 列表型 diff 仍关，既有裁决）。

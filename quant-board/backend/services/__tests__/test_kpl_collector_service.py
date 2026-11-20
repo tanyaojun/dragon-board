@@ -1901,40 +1901,6 @@ class TestZeroPacing20261119:
         assert svc.status()["pending_group_frames"] == 0
         assert sleeps == []
 
-    def test_setup_unique_hints_per_topic(self, monkeypatch):
-        """§3.13 二轮：唯一 hint 模式下 setup 的 2103 页签/3001 chunk/3006 chunk
-        各占独立 subId 槽（共享 hint=cmd 同槽互覆仅末帧幸存的根因修复）。"""
-        svc = KplCollectorService(
-            FakeCodec(), device_id="d", user_id="0", token="",
-            stock_ids=[f"{i:06d}" for i in range(450)], host="127.0.0.1", port=1,
-            sub_unique_id=True)
-        monkeypatch.setattr("backend.services.kpl_collector_service.time.sleep",
-                            lambda s: None)
-        auth_resp_payload = b"\xaa" + proto.pb_bytes(1, b"10.0.0.1:1234")
-        fake = self._TickSocket([
-            _make_260(),
-            _echo(1, 610, 0x11, auth_resp_payload),
-            _echo(2, 602, 0x01, b"\xaa\x02\x03"),
-            _echo(3, 2301, 0x09, b"\xaa\x02\x03"),
-            _echo(4, 2303, 0x01, b"\xaa\x08\x00"),
-            _echo(5, 2304, 0x01, b"\xaa\x08\x00"),
-        ], ticks=2)   # 读循环跑 tick 走 setup drain（2103 页签帧续发）
-        monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
-        svc._session()
-        targets = (daban.CMD_DABAN_STOCK_LIST, proto.CMD_GROUP_QUOTAS,
-                   proto.CMD_HQ_ID_LIST)
-        by_cmd: dict[int, list[int]] = {}
-        for f in fake.sent:
-            cmd = int.from_bytes(f[7:9], "big") if len(f) >= 15 else -1
-            if cmd in targets and f[12] == 0x02:
-                by_cmd.setdefault(cmd, []).append(int.from_bytes(f[13:15], "big"))
-        for cmd in targets:
-            hs = by_cmd.get(cmd, [])
-            assert hs, f"cmd{cmd} 帧未发"
-            assert len(set(hs)) == len(hs), f"cmd{cmd} 同槽共享 hint 复活（互覆根因）"
-        all_h = [h for hs in by_cmd.values() for h in hs]
-        assert len(set(all_h)) == len(all_h), "跨 cmd topic hint 全局唯一"
-
     def test_status_exposes_session_observability(self, svc):
         svc._stats["last_setup_s"] = 7.3
         svc._stats["last_session_s"] = 92.4

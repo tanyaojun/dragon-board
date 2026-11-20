@@ -415,7 +415,6 @@ class KplCollectorService:
         # （App w30 同款，多股共享 subId）；开启后会话内单调递增 unique hint。
         self._sub_unique_id = bool(sub_unique_id)
         self._sub_id_hint_next = self._SUB_ID_HINT_BASE   # _session 复位
-        self._topic_hints: Dict[str, int] = {}   # §3.13 二轮：topic→稳定唯一 hint（会话级）
         self._pending_unsub: List[int] = []   # 待退订 subId（2026-11-18 防抖已拆：整队分块一次发）
         # 402 已发帧 seq→subIds（2026-11-17 P3' 实弹：kind5 ack payload=28B 不透明
         # 状态块非 UnsubIdReq 回声，App qn0.d/q 同款按 seq 从原请求取 subIds）
@@ -736,8 +735,7 @@ class KplCollectorService:
                     count=self._daban_list_page_size)
                 items.append({
                     "cmd": daban.CMD_DABAN_STOCK_LIST, "req": req_pb,
-                    "ext": self._topic_sub_ext(
-                        daban.CMD_DABAN_STOCK_LIST, f"daban:{pid}:{page}"),
+                    "ext": bytes([0x02]) + struct.pack(">H", daban.CMD_DABAN_STOCK_LIST),
                     "priority": pid == 8, "key": f"pid{pid}:{page}"})
         try:
             self._drain_send(sock, next_seq, items, "daban_refresh")
@@ -813,14 +811,12 @@ class KplCollectorService:
         for chunk in chunks3001:
             frames.append({"cmd": proto.CMD_GROUP_QUOTAS,
                            "req": proto.build_group_quotas_req_pb(chunk),
-                           "ext": self._topic_sub_ext(
-                               proto.CMD_GROUP_QUOTAS, "gq:" + ",".join(chunk)),
+                           "ext": bytes([0x02]) + struct.pack(">H", proto.CMD_GROUP_QUOTAS),
                            "key": ",".join(chunk), "lane": "dynamic_group"})
         for chunk in chunks3006:
             hq = b"".join(proto.pb_bytes(1, sid.encode()) for sid in chunk)
             frames.append({"cmd": proto.CMD_HQ_ID_LIST, "req": hq,
-                           "ext": self._topic_sub_ext(
-                               proto.CMD_HQ_ID_LIST, "hq:" + ",".join(chunk)),
+                           "ext": bytes([0x02]) + struct.pack(">H", proto.CMD_HQ_ID_LIST),
                            "key": ",".join(chunk), "lane": "dynamic_group"})
         with self._group_q_lock:
             self._pending_group_frames.extend(frames)
@@ -1174,22 +1170,6 @@ class KplCollectorService:
         if self._sub_id_hint_next > 0x7FFF:   # Short 正域上限（理论上 ~110/会话远不及）
             self._sub_id_hint_next = self._SUB_ID_HINT_BASE
         return v
-
-    def _topic_sub_ext(self, cmd: int, topic_key: str) -> bytes:
-        """列表型/页签型订阅 ext attr2：会话级稳定唯一 subId hint（§3.13 二轮）。
-
-        服务端订阅槽以 subId 为键（U6 实弹 + 2026-11-20 ack 层实锤：共享 hint=cmd
-        时同槽帧互覆仅末 chunk 幸存、20 pending 无 ack）；同 topic 重订（pid8/页签
-        3s 重请求、同面 chunk 重发）复用同 hint=真重订该槽，异 topic（2103 页签/
-        3001/3006 chunk/动态批）各占独立槽共存。KPL_SUB_UNIQUE_ID=0 回退 cmd
-        （App w30 同款）。仅改 ext hint，帧头 cmd 与 req 体不变。"""
-        if not self._sub_unique_id:
-            return bytes([0x02]) + struct.pack(">H", cmd)
-        hint = self._topic_hints.get(topic_key)
-        if hint is None:
-            hint = self._next_sub_id_hint()
-            self._topic_hints[topic_key] = hint
-        return bytes([0x02]) + struct.pack(">H", hint)
 
     def _drain_zt_reason_subs(self, sock: Any, next_seq: Any) -> None:
         """发送待订阅 2203 帧（仅会话线程调用）。2026-11-18 拆门控：整队一次
@@ -1826,7 +1806,6 @@ class KplCollectorService:
         self._unsub_seq_ids = {}
         self._unsub_frames_sent = 0
         self._sub_id_hint_next = self._SUB_ID_HINT_BASE   # 唯一 hint 会话级复位（§12）
-        self._topic_hints = {}   # §3.13 二轮：topic hint 会话级复位
         try:
             sock.settimeout(2)
             # 1) 260 challenge
@@ -1975,10 +1954,11 @@ class KplCollectorService:
                 if fr["fmt"] == "echo" and fr["cmd"] in (proto.CMD_STOCK_LIST, proto.CMD_HK_LIST):
                     acks_needed -= 1
             # 6) 3001 订阅：按块发（优先块→普通块；单请求 ≤200 id，超限 1106）
+            # §3.13 三轮回退：列表型 hint 恢复 cmd——二轮唯一 hint 触发服务端 261
+            # 反作弊挑战（README 记载 261 从未下发；pc codec 无 EXEC 作答能力→
+            # 死循环；adb 兑底轨无设备在线）。多 chunk 共存待用户裁决（§3.13）。
+            ext3 = bytes([0x02]) + struct.pack(">H", proto.CMD_GROUP_QUOTAS)
             for chunk in (self._sub_prio + self._sub_rest) or [self._stock_ids]:
-                # §3.13 二轮：per-chunk 稳定唯一 hint（共享 hint=cmd 同槽互覆
-                # 仅末 chunk 幸存，ack 层实锤；异 chunk 独立槽共存）
-                ext3 = self._topic_sub_ext(proto.CMD_GROUP_QUOTAS, "gq:" + ",".join(chunk))
                 gq = proto.build_group_quotas_req_pb(chunk)
                 enc_gq = self._codec.enc(gq)
                 gq_seq = next_seq()
@@ -1994,13 +1974,13 @@ class KplCollectorService:
             # 6b) 3006 个股行情订阅：HQStockIdListReq{f1 repeated stockIds}（个股实时价）。
             #     与 3001 同款分块（单请求 id 超 ~241 会被 1106 拒绝；2026-10-27 实测：
             #     精选板块引导后 id≈500 单帧全发即触发 server error 1106）
+            ext6 = bytes([0x02]) + struct.pack(">H", proto.CMD_HQ_ID_LIST)
             # 历史注：曾在此补帧间拟人停顿（归因「瞬时连发=机器指纹」），该归因
             # 已证伪（真凶=3101 错通道+3001 跑步机，README §3.7）；2026-11-19
             # 裁决 A 全拆停顿，App SocketWriterThread 零节流同款。
             face6 = self._effective_stock_ids()   # 浏览器面 ∪ 竞价 lane（窗内）
             for ci, chunk in enumerate(self._chunks(face6)):
                 hq = b"".join(proto.pb_bytes(1, sid.encode()) for sid in chunk)
-                ext6 = self._topic_sub_ext(proto.CMD_HQ_ID_LIST, "hq:" + ",".join(chunk))
                 enc_hq = self._codec.enc(hq)
                 hq_seq = next_seq()
                 hq_frame = proto.build_frame(proto.CMD_HQ_ID_LIST, hq_seq, enc_hq or hq, d=0,
@@ -2053,8 +2033,7 @@ class KplCollectorService:
                             count=self._daban_list_page_size)
                         frame = {
                             "cmd": daban.CMD_DABAN_STOCK_LIST, "req": req_pb,
-                            "ext": self._topic_sub_ext(
-                                daban.CMD_DABAN_STOCK_LIST, f"daban:{pid}:{page}"),
+                            "ext": bytes([0x02]) + struct.pack(">H", daban.CMD_DABAN_STOCK_LIST),
                             # 2026-11-17 订阅爆发时序修复：竞价池（pid=8）页前插。
                             # 根因：原排序在情绪帧之后（setup 队列第 9-15 位），
                             # drain 速率 8 帧/迭代×4 队列×0.3s 拟人停顿 → 订阅帧
@@ -2262,11 +2241,8 @@ class KplCollectorService:
                         gq2 = proto.build_group_quotas_req_pb(chunk)
                         enc2 = self._codec.enc(gq2)
                         if enc2:
-                            ka_frame = proto.build_frame(
-                                proto.CMD_GROUP_QUOTAS, next_seq(), enc2, d=0,
-                                encrypted=True, pkg=proto.PKG_ROUTE,
-                                ext=self._topic_sub_ext(
-                                    proto.CMD_GROUP_QUOTAS, "gq:" + ",".join(chunk)))
+                            ka_frame = proto.build_frame(proto.CMD_GROUP_QUOTAS, next_seq(), enc2, d=0,
+                                                         encrypted=True, pkg=proto.PKG_ROUTE, ext=ext3)
                             self._dbg("C", ka_frame)
                             sock.sendall(ka_frame)
                     last_keepalive = now

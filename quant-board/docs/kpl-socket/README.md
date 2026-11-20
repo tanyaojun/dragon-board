@@ -694,6 +694,23 @@ pushes 16060 在流、fc_fail=1031/rt_fail=1103 全 no_pool_date、bid_series_ok
    各占独立服务端槽共存；同 topic 重订复用同 hint=真重订该槽；
    KPL_SUB_UNIQUE_ID=0 回退 cmd（既有旋钮）。首 restart 后实弹：pid1 快照/fc_ok/
    rt_ok 恢复但板块仍 0 推（55 个股独存）→ ack 层定位 H2 → 本项修复。
+   **三轮已回退（见下）**：唯一 hint 触发服务端 261 反作弊挑战，pc codec 无
+   EXEC 作答能力→死循环；列表型/页签型 hint 恢复 cmd，唯一 hint 仅 per-stock 保留。
+
+**三轮（同日实弹）：唯一 hint 回退止死循环**。二轮 restart 后连续 261 反作弊
+挑战（death_cause=anti_cheat、sessions 轮转、setup 0.7s 早退）；README §2 记载
+「261 自 2026-10-26 从未下发」→ 唯一 hint 为服务端新行为触发源；pc codec
+（unicorn）仅 enc/dec/wbe **无 EXEC 作答能力**（§11.10 作答链在 signsvc/adb 轨），
+adb 兑底轨无设备在线 → 无法存活。回退后实弹：死循环止（sessions=1、261=0）、
+fc_ok/rt_ok/pid 池恢复、**板块推送部分恢复（34 sector/40s，订阅面 710）**——
+多 chunk 全量覆盖仍缺（burst 内部分 chunk 无 ack=pending 19）。
+
+**待用户裁决（多 chunk 全量交付）**：
+(a) group chunk 每 tick 续发一帧（2s recv 网格自然间隔、不加人工 sleep；App
+    订阅随页开事件逐个入队从无同瞬多 chunk，本项=重建 App 自然事件间距）；
+(b) 同 subId 订阅帧间显式小间距（部分推翻裁决 A，须裁决）；
+(c) EXEC 作答能力工程（pcemu 白盒 exec 提取或模拟器上线走 adb 轨）→ 唯一 hint 可行；
+(d) 订阅面预算回 App 同款可见页（≤200 id 单 chunk，翻页事件驱动重订，红线 10 面裁决）。
 
 **披露**：① 今日 09:00–修复生效间 fc/rt/2103 非 pid8 语料缺口不可恢复（推送未落库，
 fail-visible 计数在 corpus_persist）；bid_series 不受影响。② 面变更后旧 chunk 槽
@@ -702,12 +719,12 @@ fail-visible 计数在 corpus_persist）；bid_series 不受影响。② 面变�
 
 **守卫**（全 mock）：`tests/hotlist/test_kpl_pid8_refresh.py` 重写（12 帧节拍/帧形态/
 全页签泛化/无 pid8 页签集照常/注册表合并零淘汰/动态面入队续发+同面短路+fail-fast/
-唯一 hint 独立槽+重订复用+off 回退）；`TestZeroPacing20261119` 扩 daban_refresh+
-dynamic_group 零 sleep、setup 前竞态 POST 不重复发、setup 全 topic hint 唯一守卫。
+列表型 hint=cmd 防复活）；`TestZeroPacing20261119` 扩 daban_refresh+
+dynamic_group 零 sleep、setup 前竞态 POST 不重复发守卫。
 另根除间歇 flake：`_SERIES_INDEXED_DBS` 旧 id(db) set 键在 FakeDb GC 后 id 复用致
 假缓存命中跳过建索引（xdist worker 顺序依赖）→ 改 id→db 强引用 dict。
-实跑：KPL 专项 196 passed；services+api 648 passed；hotlist+operations 2318 passed,
-6 skipped（连续两轮全绿）。
+实跑：KPL 专项 193 passed；services+api 647 passed；hotlist+operations 2316 passed,
+6 skipped（全绿）。
 
 **重启后实弹观测判据**：pid=1/2/6 快照数秒–~50s 内出现（初始 push 延迟 11-17 实测）；
 corpus_persist fc_ok/rt_ok 起计；WS quotes 板块覆盖≈订阅面（非 3 id）；
