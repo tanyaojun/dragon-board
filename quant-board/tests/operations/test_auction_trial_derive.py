@@ -341,24 +341,16 @@ def test_label_wiring_series_primary():
         "backend/operations/auction_trial_derive.py", encoding="utf-8").read()
 
 
-def test_derive_equivalence_ratio_math():
-    """比值等价性：WzsLinker 昨涨停行 ratio=jp/pre(=limit) ≡ 派生行 ratio=jp/limit。"""
+def test_derive_equivalence_row_basis_math():
+    """row_basis 等价性（2026-11-20 晚旧判据退役后保留的存续部分）：WzsLinker 昨涨停行
+    preseal=True ≡ 派生行 preseal=False（分母同为 limit；历史口径 docs 评估文档 §2.1）。"""
     from backend.analysis.hotlist import auction_strength as AS
-    # WzsLinker 形态（11-13 真值 605255）
-    wzs = {"code": "605255", "jj_percent": 4.78, "pre_percent": 10.0,
-           "first_amount": 7560000.0, "last_amount": 8980000.0,
-           "max_amount": 9610000.0, "jj_amount": 13979616.0}
+    wzs = {"code": "605255", "pre_percent": 10.0}
     wzs.update(AS.row_basis("605255", wzs))
-    # 派生形态（pre_percent=None）
-    drv = {"code": "605255", "jj_percent": 4.78, "pre_percent": None,
-           "first_amount": 7560000.0, "last_amount": 8980000.0,
-           "max_amount": 9610000.0, "jj_amount": 13979616.0}
+    drv = {"code": "605255", "pre_percent": None}
     drv.update(AS.row_basis("605255", drv))
     assert wzs["preseal"] is True and drv["preseal"] is False
-    # 分母同为 limit（preseal 行 pre_percent=limit；非 preseal 行取 limit）
-    assert AS.jj_ratio(4.78, wzs["pre_percent"], wzs["limit"], True) ==            AS.jj_ratio(4.78, drv["pre_percent"], drv["limit"], False)
-    # posture 一致（11-13 真值 605255：末额 8.98M > 首开 7.56M → maintain）
-    assert AS.posture(wzs) == AS.posture(drv) == "maintain"
+    assert wzs["limit"] == drv["limit"] == 10.0
 
 
 def test_derive_filters_late_ticks():
@@ -566,3 +558,87 @@ def test_derive_end_time_capped_at_match():
     doc2["ticks"] = [t for t in doc2["ticks"][:2]]      # 截到 09:16:10 前两帧
     rows2, _ = M.derive_trial_rows_from_series(FakeSeriesDb(doc2), "2026-11-17")
     assert rows2["605255"]["end_time"] == "09:16:10"
+
+
+# ── 竞价形态原料（2026-11-20 晚用户裁决 absorb 判据）──
+
+
+def _absorb_doc():
+    """002771 真视通 11-20 承接型缩微样板：涨停竞价 → 09:24:05 首破涨停幅
+    （打开）→ 委买不撤反增 → 竞价额末段爆量 → 撮合 +1.04。"""
+    t0 = _dt.datetime(2026, 11, 17, 9, 19, tzinfo=_TZ).timestamp()
+    return {"_id": "2026-11-17", "ticks": [
+        _tick(t0, [{"s": "605999", "bidding_pct": 10.01, "bidding_amount": 2.9e7,
+                    "zt_buy_amount": 5.2e7}]),                                     # 09:19:00
+        _tick(t0 + 180, [{"s": "605999", "bidding_pct": 10.01, "bidding_amount": 4.8e7,
+                          "zt_buy_amount": 5.0e7}]),                               # 09:22:00
+        _tick(t0 + 305, [{"s": "605999", "bidding_pct": 9.87, "bidding_amount": 5.3e7,
+                          "zt_buy_amount": 4.7e7}]),                               # 09:24:05 首破
+        _tick(t0 + 360, [{"s": "605999", "bidding_pct": 2.99, "bidding_amount": 1.14e8,
+                          "zt_buy_amount": 6.0e7}]),                               # 09:25:00
+    ]}
+
+
+def test_derive_absorb_inputs(monkeypatch):
+    rows, state = M.derive_trial_rows_from_series(
+        FakeSeriesDb(_absorb_doc(), {"605999": {"code": "605999", "plate": "国产算力"}},
+                     matched={"605999": {"pct": 1.04, "price": 14.53,
+                                         "amount": 1.14e8, "turnover": 4.59}}), "2026-11-17")
+    r = rows["605999"]
+    assert r["maxBidPct"] == 10.01
+    assert r["openTs"] == "09:24:05" and r["openZlAmount"] == 4.7e7
+    # head=09:19→09:22 增 1.9e7；tail=09:22→末帧 增 6.6e7 → 3.47 倍
+    assert r["amtAccel"] == (1.14e8 - 4.8e7) / (4.8e7 - 2.9e7)
+    assert r["amtTail"] == 1.14e8 - 4.8e7
+    # strength 判定（单源）：dd=(4.7e7-6.0e7)负→0≤10 + acc 3.47≥2 + 1.04>-2 → absorb
+    from backend.analysis.hotlist.auction_strength import form_tag, row_basis
+    rr = {**r, **row_basis("605999", r)}
+    assert rr["formTag"] if False else form_tag(rr) == "absorb"
+
+
+def test_derive_flee_inputs_no_break():
+    """600156-11-20 撤退型缩微：竞价锁死 10% 从未跌破 + 委买 8.6e7→1.8e7 撤 79%
+    + 竞价额全 0（无承接）→ openTs=None（撮合瞬间打开）→ 全窗 dd → flee。"""
+    t0 = _dt.datetime(2026, 11, 17, 9, 15, 3, tzinfo=_TZ).timestamp()
+    doc = {"_id": "2026-11-17", "ticks": [
+        _tick(t0, [{"s": "605998", "bidding_pct": 10.0, "bidding_amount": 0.0,
+                    "zt_buy_amount": 8.6e7}]),
+        _tick(t0 + 120, [{"s": "605998", "bidding_pct": 10.0, "bidding_amount": 0.0,
+                          "zt_buy_amount": 3.8e7}]),                               # 09:17
+        _tick(t0 + 253, [{"s": "605998", "bidding_pct": 10.0, "bidding_amount": 0.0,
+                          "zt_buy_amount": 1.8e7}]),                               # 09:19:16 断流
+    ]}
+    rows, _ = M.derive_trial_rows_from_series(
+        FakeSeriesDb(doc, {"605998": {"code": "605998", "plate": "化工"}},
+                     matched={"605998": {"pct": -8.2, "price": 8.17,
+                                         "amount": None, "turnover": None}}), "2026-11-17")
+    r = rows["605998"]
+    assert r["openTs"] is None and r["openZlAmount"] is None
+    assert r["maxBidPct"] == 10.0 and r["amtAccel"] is None   # head=0 不伪装倍数
+    from backend.analysis.hotlist.auction_strength import form_tag, row_basis
+    rr = {**r, **row_basis("605998", r)}
+    assert form_tag(rr) == "flee"
+
+
+def test_open_event_unit():
+    f = M._open_event
+    assert f({"09:24:05": 9.87, "09:23:00": 10.01}, {"09:24:05": 4.7e7}, 10.0) == ("09:24:05", 4.7e7)
+    assert f({"09:23:00": 10.01}, {}, 10.0) == (None, None)          # 全程未破
+    # 打开=曾涨停之后的首破：首帧即低于涨停、拉升封板再破 → openTs 记封板后首破
+    #（非首帧；从未封板 → (None,None)，与 form_tag 层 maxBidPct 曾涨停判据一致）
+    assert f({"09:16:10": 9.5, "09:18:00": 10.01, "09:24:00": 9.8},
+             {"09:24:00": 1e7}, 10.0) == ("09:24:00", 1e7)
+    assert f({"09:15:00": 7.0, "09:19:00": 10.01, "09:24:05": 9.87},
+             {"09:24:05": 4.7e7}, 10.0) == ("09:24:05", 4.7e7)
+    # ST 5cm 探测盲区：lim=10 下 pct 5.1 从未达 floor → 从未封板 → (None,None)
+    #（form_tag 层 maxBidPct(5.1)<lim×0.99 同判 None，两层一致，derive 不猜 ST）
+    assert f({"09:20:00": 5.1}, {"09:20:00": 1e7}, 10.0) == (None, None)
+
+
+def test_amt_accel_unit():
+    f = M._amt_accel_ratio
+    assert f({"09:19:00": 2.9e7, "09:22:00": 4.8e7, "09:24:00": 1.14e8}) == (
+        (1.14e8 - 4.8e7) / 1.9e7, 6.6e7)
+    assert f({"09:19:00": 0.0, "09:22:00": 0.0, "09:24:00": 0.0}) == (None, 0.0)  # 无承接
+    assert f({"09:22:00": 5e7}) == (None, None)                                    # 帧缺
+    assert f({"09:19:00": 3e7, "09:22:00": 2e7, "09:24:00": 9e7}) == (None, 7e7)   # head<0

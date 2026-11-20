@@ -24,6 +24,13 @@
   与 Wzs 高频自采统计的粒度差登记于 docs §7.12/§7.15）
 - start/end_time    = 观测首帧 ts / 竞价结束（2026-11-20 裁决：末帧≥09:25=撮合
   时刻 09:25:00，末帧<09:25=掉池时刻披露，_capped_end）
+- 竞价形态原料（2026-11-20 晚用户裁决：002771 承接型=真竞价龙头买入标的，
+  判据与标签判定在 strength.form_tag 单源，掉池不作判据仅披露）：
+  maxBidPct=竞价期最高涨幅（曾涨停判据原料）；amtAccel/amtTail=竞价额末段
+  加速比/末段增量（09:19→09:22 vs 09:22→末帧，3 分钟对 3 分钟，head≤0 不
+  伪装倍数）；openTs/openZlAmount=打开事件（竞价期 pct 首破涨停幅×0.99 时刻
+  +该时刻委买额，撤幅窗口起点；ST 5cm 盲区由 form_tag 层 maxBidPct 先杀，
+  无害）；历史日（11-19 前）bidding_amount 未启用 → amtAccel=None 不可判
 - price/percent     = 末帧 price/pct（竞价观测值）
 - circulated_value  = 末帧 real_float（bid 口径实际流通，≠Wzs 历史口径，披露）
 - pre_percent       = None（昨涨幅无零外呼本地源：日线需外呼，读侧红线 9 禁；
@@ -64,6 +71,49 @@ def _f(v: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return x if math.isfinite(x) else None
+
+
+def _amt_accel_ratio(amt_seq: dict) -> tuple[float | None, float | None]:
+    """竞价额末段加速比（2026-11-20 晚用户裁决 absorb 判据 2）：tail=09:22→末帧
+    增量 / head=09:19→09:22 增量（3 分钟对 3 分钟）；head≤0 或帧缺 → (None, tail)
+    （未放量/异常不伪装倍数，fail-visible）。amt_seq: hm→amount。"""
+    keys = sorted(amt_seq)
+
+    def _at(cut: str) -> float | None:
+        prev = None
+        for k in keys:
+            if k > cut:
+                break
+            prev = amt_seq[k]
+        return prev
+
+    a19, a22, aend = _at("09:19:00"), _at("09:22:00"), _at("09:25:30")
+    if a19 is None or a22 is None or aend is None:
+        return None, None
+    head, tail = a22 - a19, aend - a22
+    if head <= 0:
+        return None, tail
+    return tail / head, tail
+
+
+def _open_event(pct_seq: dict, zl_seq: dict, lim: float) -> tuple[str | None, float | None]:
+    """打开事件（2026-11-20 晚用户裁决 absorb 判据 1 的竞价期原料）：竞价期内
+    pct **曾达涨停幅×0.99 之后**首次跌破的时刻与该时刻委买额（打开后撤幅窗口
+    起点）。首帧即低于涨停、后拉升封板再破的形态（夹具 605999 型）打开时刻=封
+    板后的首破，非首帧；从未封板（603030 型）→ (None, None)（配合 form_tag 层
+    maxBidPct 曾涨停判据一致）。ST 5cm 探测盲区（lim 按代码前缀，ST 名修正仅
+    在 strength 层）→ 打开事件不触发，form_tag=None 披露。"""
+    floor = lim * 0.99
+    sealed = False
+    for hm in sorted(pct_seq):
+        v = pct_seq[hm]
+        if not sealed:
+            if v >= floor:
+                sealed = True
+            continue
+        if v < floor:
+            return hm, zl_seq.get(hm)
+    return None, None
 
 
 def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], dict]:
@@ -107,12 +157,33 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
     # 逐股有序委买额历史（first_add=首正增量；缺值帧不配对，不猜）
     hist: dict[str, list] = {}
     last_it: dict[str, dict] = {}   # 末帧原始行（real_float 不在 facts 白名单，直读）
+    # 竞价形态原料时间线（2026-11-20 晚用户裁决 absorb 判据）：pct→竞价期最高
+    # 涨幅（曾涨停判据）；amt→末段加速比（承接判据）。同帧多页拼合同股重复
+    # 条目后写覆盖（较新页快照）；hmss 字典序=时序。
+    pct_tl: dict[str, dict] = {}
+    amt_tl: dict[str, dict] = {}
+    zl_tl: dict[str, dict] = {}
     for t in ticks:
+        _ts = t.get("ts")
+        try:
+            _hm = datetime.fromtimestamp(_ts, _CST).strftime("%H:%M:%S")
+        except Exception:
+            _hm = None
         for it in t.get("it") or []:
             sid = str(it.get("s") or "")
             if sid:
                 hist.setdefault(sid, []).append(_f(it.get("zt_buy_amount")))
                 last_it[sid] = it
+                if _hm:
+                    _pv = _f(it.get("bidding_pct"))
+                    if _pv is not None:
+                        pct_tl.setdefault(sid, {})[_hm] = _pv
+                    _av = _f(it.get("bidding_amount"))
+                    if _av is not None:
+                        amt_tl.setdefault(sid, {})[_hm] = _av
+                    _zv = _f(it.get("zt_buy_amount"))
+                    if _zv is not None:
+                        zl_tl.setdefault(sid, {})[_hm] = _zv
     # bk_name 板块 join（同日 MBL raw col11）：缺 bk_name → 桥接失败 → mappedN=0
     # 第三源静默死亡（11-13 真值验证发现的要害，历史验证见测试）
     plates: dict[str, str] = {}
@@ -226,6 +297,17 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
                           if a is not None and b is not None and b > a), None)
         if first_add is not None:
             first_add_n += 1
+        # 竞价形态原料（2026-11-20 晚用户裁决 absorb 判据）：maxBidPct=竞价期
+        # 最高涨幅（曾涨停判据，涨停幅探测/标签判定在 strength 层单源）；
+        # amtAccel/amtTail=竞价额末段加速比与末段增量（承接判据原料）；
+        # openTs/openZlAmount=打开事件（首破涨停幅时刻+该时刻委买额，撤幅窗口起点）
+        maxp = None
+        for _pv in (pct_tl.get(code) or {}).values():
+            maxp = _pv if maxp is None or _pv > maxp else maxp
+        acc, amt_tail = _amt_accel_ratio(amt_tl.get(code) or {})
+        from backend.analysis.hotlist.auction_strength import limit_pct
+        _ots, _ozl = _open_event(pct_tl.get(code) or {}, zl_tl.get(code) or {},
+                                 limit_pct(str(code)[-6:]))
         rf = _f((last_it.get(code) or {}).get("real_float"))
         if rf is not None:
             float_n += 1
@@ -311,6 +393,11 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             "first_add": first_add,
             "max_amount": _f(mx.get("zt_buy_amount")) if mx else None,
             "last_amount": last_amount,
+            "maxBidPct": maxp,
+            "amtAccel": acc,
+            "amtTail": amt_tail,
+            "openTs": _ots,
+            "openZlAmount": _ozl,
             "start_time": _hmss((first or {}).get("ts")),
             # 竞价结束（2026-11-20 用户裁决）：撮合在 09:25:00 结构性结束——末帧
             # 晚于撮合时刻=在池被观测至采集窗尾（[09:15,09:27) 3s 重请求，窗尾

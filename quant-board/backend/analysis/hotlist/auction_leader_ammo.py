@@ -413,39 +413,33 @@ def auction_trial_line(trial: dict | None) -> str | None:
     return head + "：" + body
 
 
-def auction_board_strength_line(board: str | None, strength: dict | None) -> str | None:
-    """板块竞价强度行（第三源 trial 龙头专属，root 粗桶口径；纯数据事实）。
-
-    strength = trialStrength 载荷（boardAmt/btier/boardTrialN）；板名/额/档/家数
-    任一缺 → None（整行缺席，不留占位）。双源 leader 不出本行（口径不同不混比）。
-    """
-    if not board or not isinstance(strength, dict):
-        return None
-    amt_txt = _trial_amount(strength.get("boardAmt"))
-    btier = strength.get("btier")
-    n = strength.get("boardTrialN")
-    if amt_txt is None or not btier or not isinstance(n, int):
-        return None
-    return f"板块竞价强度：{board} 试盘竞价成交 Σ{amt_txt}，强度档 {btier}，板内试盘 {n} 只"
-
-
 def auction_trial_selection_line(strength: dict | None) -> str | None:
-    """竞价强度入选行（第三源 trial 龙头专属；纯数据事实，无判据指引）。
+    """竞价形态入选行（第三源 trial 龙头专属；纯数据事实，无判据指引）。
 
-    strength = trialStrength 载荷（jjRatio/jjtier/posture/rank）；严格档入选股
-    posture 恒 decrease；任一字段缺/非撤减 → None（整行缺席）。
+    strength = trialStrength 载荷（formTag/rank/pct0925/openTs/amtAccel，
+    2026-11-20 晚 form_tag 判据退役旧 jj_ratio 载荷）；任一字段缺 → None
+    （整行缺席）。absorb=承接型（买入主标）；lock=锁死型（确认信号）。
     """
     if not isinstance(strength, dict):
         return None
-    ratio = strength.get("jjRatio")
-    jjtier = strength.get("jjtier")
+    tag = strength.get("formTag")
     rank = strength.get("rank")
-    if (not isinstance(ratio, (int, float)) or isinstance(ratio, bool)
-            or not jjtier or not isinstance(rank, int)):
+    if tag not in ("absorb", "lock") or not isinstance(rank, int):
         return None
-    if strength.get("posture") != "decrease":
+    pct = strength.get("pct0925")
+    if not isinstance(pct, (int, float)) or isinstance(pct, bool):
         return None
-    return f"竞价强度入选：jj_ratio {ratio:g}%（{jjtier}），资金姿态撤减，板内强度排名 {rank}"
+    if tag == "absorb":
+        parts = [f"竞价承接型入选：撮合 {pct:+g}%"]
+        ts = strength.get("openTs")
+        if ts:
+            parts.append(f"{ts} 打开")
+        acc = strength.get("amtAccel")
+        if isinstance(acc, (int, float)) and not isinstance(acc, bool):
+            parts.append(f"竞价额末段 {acc:.1f} 倍")
+        parts.append(f"板内排名 {rank}")
+        return "，".join(parts)
+    return f"竞价锁死型入选：撮合涨停，板内排名 {rank}"
 
 
 def auction_structure_line(facts: dict | None, *, prev_date: str) -> str | None:
@@ -526,7 +520,6 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
                                    structure: str | None,
                                    trial_line: str | None = None,
                                    bidding_series_line: str | None = None,
-                                   board_strength: str | None = None,
                                    trial_selection: str | None = None,
                                    ladder_line: str | None = None,
                                    base_rate: str | None = None,
@@ -557,7 +550,7 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
         if push_board and push_board != board:
             belong += f"（竞价推送概念：{push_board}）"
         lines.append(belong)
-    for ln in (push_line, trial_line, bidding_series_line, board_strength, trial_selection,
+    for ln in (push_line, trial_line, bidding_series_line, trial_selection,
                bid_line, structure, ladder_line, base_rate,
                sector_judgment, theme_heat_line, gene_line, reason_line,
                popularity_rank_line, notice_count_line, regulatory_line, lhb_facts_line):

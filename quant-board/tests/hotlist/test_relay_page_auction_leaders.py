@@ -142,13 +142,13 @@ def test_event_cell_single_source_with_theme(html):
 
 
 def test_trial_strength_source_badge_20261115(html):
-    """第三源徽章（预登记 auction-leader-trial-strength-source-preregistration-20261115）：
-    「竞价强度」源徽章 title 披露 jj_ratio/板内排名（esc 注入）；推送缺席徽章仅推送源行
-    （trial 单源股推送缺席是预期态，不告警——srcs.includes('auction_push') 门控沿用）。"""
+    """第三源徽章（预登记 auction-leader-trial-strength-source-preregistration-20261115；
+    2026-11-20 晚 form_tag 判据）：「竞价形态」源徽章 title 披露形态/撮合涨幅/板内排名
+    （esc 注入）；推送缺席徽章仅推送源行（trial 单源股推送缺席是预期态）。"""
     body = _fn(html, "alRowHtml")
-    assert "auction_trial_strength" in body and "竞价强度" in body
-    assert "r.trialStrength" in body, "title 必须由 trialStrength 拼装 jj_ratio/板内排名"
-    assert "esc(trialTxt" in body, "强度 title 注入前必须 esc"
+    assert "auction_trial_strength" in body and "竞价形态" in body
+    assert "r.trialStrength" in body, "title 必须由 trialStrength 拼装形态/板内排名"
+    assert "esc(trialTxt" in body, "形态 title 注入前必须 esc"
     assert "trialBad" in body
 
 
@@ -252,8 +252,7 @@ def test_trial_caliber_disclosure_20261120(html):
     """分层出榜（任务 C）：逐行 tooltip 披露终值/过程口径；筛选栏闸门 chip
     （终值未到显式 X 只缺席）；过程口径独立命名不混终值列。"""
     assert "function alCaliberChip()" in html
-    assert "终值口径（MBL撮合终值+腾讯补源）" in html
-    assert "过程口径·试盘强度（pid8过程量）" in html
+    assert "过程口径·终值未到 " in html and "只缺席" in html
     assert "过程口径·终值未到 " in html and "只缺席" in html
     fn = _fn(html, "alRenderBar")
     assert "alCaliberChip()" in fn

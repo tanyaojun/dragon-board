@@ -45,7 +45,6 @@ from backend.analysis.hotlist.auction_leader_ammo import (
     QUESTIONS_AUCTION_LEADER,
     auction_base_rate_line,
     auction_bid_line,
-    auction_board_strength_line,
     auction_board_structure_line,
     auction_push_line,
     auction_structure_line,
@@ -132,7 +131,7 @@ SOURCE_JIUYAN_DRAGON = "jiuyan_dragon_t1"
 # 板块前三（严格档：中热 2-5亿 × mid50_95 × 撤减，root 粗桶口径）
 SOURCE_TRIAL_STRENGTH = "auction_trial_strength"
 BOARD_SOURCE_TRIAL = "jiuyan_root_trial"
-# 第三源每日软上限（可配；dry-run 实测校准写入预登记；超限全局 jj_ratio 降序截断记账）
+# 第三源每日软上限（可配；dry-run 实测校准写入预登记；超限按 absorb 优先序截断记账）
 TRIAL_STRENGTH_MAX_PER_DAY = 6
 
 
@@ -428,7 +427,6 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
         bid_line=bid_line_txt,
         trial_line=auction_trial_line((trial or {}).get("row")),
         bidding_series_line=_bidding_series_line_for(db, date, code, series_state),
-        board_strength=auction_board_strength_line(board, trial_strength),
         trial_selection=auction_trial_selection_line(trial_strength),
         structure=auction_structure_line(facts, prev_date=prev_date),
         ladder_line=_auction_ladder_line(t1_row, prev_date),
@@ -982,9 +980,9 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             gate_state["state"] = "dry_run_" + gate_state["state"]
         selection["caliber"] = caliber
         selection["terminalGate"] = gate_state
-        # 第三源选龙（严格档 + 每板前三；与读口共用 trial_strength_roster 单一实现）：
-        # 中热 2-5亿 × mid50_95 × 撤减，root 粗桶；软上限 ≤6 只/日（超限截断记账）
-        # （C 冻结重试不重算第三源——人群已在首跑冻结）
+        # 第三源选龙（2026-11-20 晚裁决：form_tag 形态判据，absorb+lock 入榜
+        # absorb 优先；与读口共用 trial_strength_roster 单一实现）；
+        # 软上限 ≤6 只/日（超限截断记账）（C 冻结重试不重算第三源——人群已在首跑冻结）
         try:
             trows, tstate = trial_strength_roster(
                 db, date, trial_rows,
@@ -1248,7 +1246,7 @@ def main() -> None:
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--max-leaders", type=int, default=None)
     ap.add_argument("--trial-max", type=int, default=None,
-                    help="第三源每日软上限（缺省 6；超限全局 jj_ratio 降序截断记账）")
+                    help="第三源每日软上限（缺省 6；超限按 absorb 优先序截断记账）")
     ap.add_argument("--codes", default=None, help="逗号分隔单只重跑")
     ap.add_argument("--sample-origin", default=None, choices=["live", "backfill"],
                     help="缺省自动：当日 live / 历史日 backfill")

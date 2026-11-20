@@ -420,11 +420,11 @@ def test_get_trial_roster_labelmissing(client):
         assert rows["600102"]["selectionSources"] == ["auction_trial_strength"]
         assert rows["600102"]["board"] == "机器人"
         assert rows["600102"]["trialStrength"]["rank"] == 1
-        assert rows["600102"]["trialStrength"]["jjtier"] == "mid50_95"
+        assert rows["600102"]["trialStrength"]["formTag"] == "absorb"
         assert rows["600102"]["name"] == "丙"
-        assert "600103" not in rows                    # 每板前三
-        # 推送缺档 600327 + 3 trial = 4；已打标 603135 不重复
-        assert doc["nodeFilter"]["labelMissingRows"] == 4
+        assert "600103" in rows                        # 每板前三退役（pct0925 6.5 末位）
+        # 推送缺档 600327 + 4 trial = 5；已打标 603135 不重复
+        assert doc["nodeFilter"]["labelMissingRows"] == 5
         assert "trialRosterError" not in doc["nodeFilter"]
     finally:
         from backend.services.jev import jiuyan_board, jiuyan_industry_root
@@ -478,11 +478,18 @@ def test_trial_merge_into_push_missing_row(client):
         "_id": "node:大消费", "name": "大消费", "stockN": 3, "batchDate": "2026-10-25",
         "stocks": [{"code": c} for c in ("600327", "600400", "600401")]}
     pcts = {"600327": 7.0, "600400": 8.0, "600401": 9.0}
+    amt = 8e7
+    frames = [("09:16:00", None, 1e7, amt * 0.1),
+              ("09:19:00", 10.01, 1.05e7, amt * 0.25),
+              ("09:22:00", 10.01, 5.5e6, amt * 0.42),
+              ("09:23:30", 9.5, 5.2e6, amt * 0.47),
+              ("09:24:00", None, 5e6, amt)]   # form_tag 原料帧（全 absorb）
     ticks = []
-    for hm, zb in (("09:16:00", 1e7), ("09:24:00", 5e6)):
+    for hm, pv, zb, av in frames:
         ticks.append({"ts": _cst_ts(DATE, hm), "it": [
-            {"s": c, "bidding_pct": jp, "pct": jp, "bidding_amount": 8e7,
-             "bidding_turnover": 1.0, "zt_buy_amount": zb} for c, jp in pcts.items()]})
+            {"s": c, "bidding_pct": pv if pv is not None else jp, "pct": pv if pv is not None else jp,
+             "bidding_amount": av, "bidding_turnover": 1.0, "zt_buy_amount": zb}
+            for c, jp in pcts.items()]})
     seed_series(_series_col(db), DATE, ticks,
                 updated_at=f"{DATE}T09:26:09+08:00")
     # 单主链（2026-11-20 裁决）：终值种子=MBL 撮合终值档（TDX open_pct 退役）
@@ -496,8 +503,9 @@ def test_trial_merge_into_push_missing_row(client):
         r = rows_out["600327"]
         assert r["labelMissing"] is True
         assert r["selectionSources"] == ["auction_push", "auction_trial_strength"]
-        assert r["trialStrength"]["rank"] == 3
-        assert doc["nodeFilter"]["labelMissingRows"] == 3   # 600327 合并 + 2 纯 trial
+        assert r["trialStrength"]["rank"] == 3   # pct0925 9.0/8.0/7.0 类内末位
+        assert r["trialStrength"]["formTag"] == "absorb"
+        assert doc["nodeFilter"]["labelMissingRows"] == 3   # 600327 合并 + 2 纯 trial（600400/600401）
     finally:
         jiuyan_board.reset_jiuyan_board_cache()
         jiuyan_industry_root.reset_jiuyan_industry_root_cache()
@@ -514,15 +522,27 @@ def _cst_ts(date: str, hm: str) -> float:
 
 
 def _seed_trial_series(db, date=DATE, codes=None):
-    """官方序列档：两帧（首帧委买 1e7 → 末帧 5e6 撤减）。codes 默认 4 股。"""
+    """官方序列档（2026-11-20 晚 form_tag 判据夹具升级）：首/末两帧 + 原料帧——
+    pct 09:19 涨停 10.01 → 09:23:30 跌破 9.5（打开事件）→ 末帧撮合 pct；
+    委买 09:16 1e7 → 打开帧 5.2e6 → 末帧 5e6（撤幅 3.8%≤10）；竞价额
+    0.25→0.42→1.0 倍（加速 3.4≥2）→ 默认全 absorb。codes 默认 4 股。"""
     pcts = {"600100": 7.0, "600101": 8.0, "600102": 9.0, "600103": 6.5}
     use = codes or list(pcts)
+    amt = 6e7
+    frames = [
+        ("09:16:00", None, 1e7, amt * 0.1),
+        ("09:19:00", 10.01, 1.05e7, amt * 0.25),
+        ("09:22:00", 10.01, 5.5e6, amt * 0.42),
+        ("09:23:30", 9.5, 5.2e6, amt * 0.47),
+        ("09:24:00", None, 5e6, amt),
+    ]
     ticks = []
-    for hm, zb in (("09:16:00", 1e7), ("09:24:00", 5e6)):
+    for hm, pv, zb, av in frames:
         ticks.append({"ts": _cst_ts(date, hm), "it": [
-            {"s": c, "bidding_pct": pcts.get(c, 5.0), "bidding_amount": 6e7,
-             "bidding_turnover": 1.2, "zt_buy_amount": zb,
-             "price": 10.0, "pct": pcts.get(c, 5.0), "real_float": 5e9} for c in use]})
+            {"s": c, "bidding_pct": pv if pv is not None else pcts.get(c, 5.0),
+             "bidding_amount": av, "bidding_turnover": 1.2, "zt_buy_amount": zb,
+             "price": 10.0, "pct": pv if pv is not None else pcts.get(c, 5.0),
+             "real_float": 5e9} for c in use]})
     # 单主链（2026-11-20 裁决）：jj_percent 终值=MBL 撮合终值档（TDX 应急退役）
     seed_series(_series_col(db), date, ticks,
                 updated_at=f"{date}T09:26:09+08:00",
@@ -530,7 +550,7 @@ def _seed_trial_series(db, date=DATE, codes=None):
     db["kpl_auction_matched"].docs[date] = {
         "_id": date, "state": "ok",
         "rows": {c: {"pct": pcts.get(c, 5.0), "price": 10.0,
-                     "amount": 6e7, "turnover": 1.2} for c in use}}
+                     "amount": amt, "turnover": 1.2} for c in use}}
 
 
 def test_auction_trial_derived_single_main_chain(client):
@@ -550,7 +570,7 @@ def test_auction_trial_derived_single_main_chain(client):
         r = d["rows"]["600102"]
         assert r["first_amount"] == 1e7 and r["last_amount"] == 5e6
         assert r["start_time"] == "09:16:00" and r["end_time"] == "09:24:00"
-        assert r["first_add"] is None      # 仅撤减帧，无追加委买
+        assert r["first_add"] == 5e5       # 09:16 1e7 → 09:19 1.05e7 首笔追加
         assert r["price"] == 10.0 and r["percent"] == 9.0
         assert r["circulated_value"] == 5e9
         assert r["pre_percent"] is None    # 昨涨幅无零外呼本地源

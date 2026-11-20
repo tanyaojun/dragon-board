@@ -660,7 +660,7 @@ def test_run_wires_trial_in_window(env, monkeypatch):
     """官方序列试盘行 → 叙事出试盘行 + trialState=ok/derived（§7.17 单主链）。"""
     db, calls = env
     monkeypatch.setattr(L, "_in_auction_window", lambda: True)
-    _rows = {"603135": {"start_time": "09:15:00", "end_time": "09:20:11",
+    _rows = {"603135": {"start_time": "09:15:00", "end_time": "09:25:05",
                         "first_amount": 2_116_000.0, "last_amount": 2_116_000.0,
                         "jj_percent": -2.36, "jj_amount": 3_310_000.0}}
     _seed_series(db, _series_doc(DATE, _rows))
@@ -668,8 +668,8 @@ def test_run_wires_trial_in_window(env, monkeypatch):
     res = L.run(DATE, confirm_budget=True)
     assert res["ok"]
     doc = db[L.COLLECTION].docs[f"{DATE}:603135"]
-    assert "竞价试盘（09:15:00–09:20:11）：首开 211.6万" in doc["narrative"]
-    assert "试盘涨幅 -2.36%（09:20:11 时点）" in doc["narrative"]
+    assert "竞价试盘（09:15:00–09:25:00）：首开 211.6万" in doc["narrative"]
+    assert "试盘涨幅 -2.36%（竞价全程匹配）" in doc["narrative"]
     ts = doc["corpusState"]["trialState"]
     assert ts["state"] == "ok" and ts["source"] == "kpl_bidding_series_derived"
     assert ts["n_rows"] == 1
@@ -765,6 +765,9 @@ def _trial_strength_setup(monkeypatch, db, rows, boards):
                         lambda codes: {"ok": False, "items": {}, "missing": list(codes)})
     # §7.17 raw 整集合退役：试盘行种子=官方序列档（单主链）
     _seed_series(db, _series_doc(DATE, rows))
+    # form_tag 判据需撮合终值（2026-11-20 晚裁决）：matched 种子随夹具补齐
+    #（jj_percent 即撮合 pct 语义；jj_percent=10.0 行 → lock）
+    _seed_matched(db, DATE, rows)
     yield
     jiuyan_board.reset_jiuyan_board_cache()
     jiuyan_industry_root.reset_jiuyan_industry_root_cache()
@@ -773,11 +776,19 @@ def _trial_strength_setup(monkeypatch, db, rows, boards):
 def _srow(jj_percent=7.0, jj_amount=6e7, first=1e7, last=5e6):
     return {"jj_percent": jj_percent, "jj_amount": jj_amount,
             "first_amount": first, "last_amount": last,
-            "start_time": "09:15:00", "end_time": "09:20:11"}
+            "start_time": "09:15:00", "end_time": "09:25:05"}
 
 
 def _series_doc(date, rows):
-    """§7.17 raw 退役：试盘行种子→官方序列档（每股首/末两帧，start/end 时点）。"""
+    """§7.17 raw 退役：试盘行种子→官方序列档（首/末两帧 + form_tag 原料帧）。
+
+    2026-11-20 晚裁决夹具升级：补 09:19:00/09:22:00/09:24:05 三原料帧——
+    pct 首帧 10.01（曾涨停）→ 09:24:05 跌破 9.87（打开事件）→ 末帧 jj_percent
+    （撮合终值语义由 _seed_matched 承担）；委买 zl 末帧=last_amount、打开帧
+    =last×1.05（撤幅 5%≤10）；竞价额 09:19=0.25×jj_amount → 09:22=0.42×jj
+    → 末帧=jj_amount（加速比≈3.1≥2）——_srow 行默认满足 absorb 判据原料。
+    jj_percent=10.0 行 → 撮合涨停 → lock；None/无 matched → pct0925 缺 → None。
+    first/last 帧时点不变（first_add/max_amount/叙事断言兼容）。"""
     from datetime import datetime, timedelta, timezone
     tz = timezone(timedelta(hours=8))
 
@@ -787,15 +798,29 @@ def _series_doc(date, rows):
             hour=h, minute=m, second=s, tzinfo=tz).timestamp()
     frames = {}
     for c, r in rows.items():
+        jj = r.get("jj_percent")
+        amt = r.get("jj_amount") or 0.0
+        last_zl = r.get("last_amount")
         for hm, zkey in ((r.get("start_time") or "09:15:00", "first_amount"),
-                         (r.get("end_time") or "09:20:11", "last_amount")):
+                         (r.get("end_time") or "09:25:05", "last_amount")):
             frames.setdefault(hm, []).append(
                 {"s": c, "zt_buy_amount": r.get(zkey),
-                 "bidding_pct": r.get("jj_percent"),
+                 "bidding_pct": jj,
                  # 真实 pid8 tick 同带 pct（末帧观测涨幅，2026-11-20 起为
                  # 第三源强度输入）；夹具补齐协议形态
-                 "pct": r.get("jj_percent"),
-                 "bidding_amount": r.get("jj_amount")})
+                 "pct": jj,
+                 "bidding_amount": amt})
+        if amt:   # form_tag 原料帧（absorb 判据时间线；缺 amt 行跳过不污染）
+            last_zl_v = last_zl if last_zl is not None else 0.0
+            first_zl_v = r.get("first_amount")
+            for hm, pv, zv, av in (("09:19:00", 10.01,
+                                    first_zl_v if first_zl_v is not None else last_zl_v * 1.2,
+                                    amt * 0.25),
+                                   ("09:22:00", 10.01, last_zl_v * 1.1, amt * 0.42),
+                                   ("09:24:05", 9.87, last_zl_v * 1.05, amt * 0.47)):
+                frames.setdefault(hm, []).append(
+                    {"s": c, "zt_buy_amount": zv, "bidding_pct": pv,
+                     "pct": pv, "bidding_amount": av})
     # 2026-11-20 单主链裁决：jj_percent 终值链=MBL 撮合终值（TDX 应急退役）；
     # 序列档不再带 open_pct（字段已归档删除），终值种子走 _seed_matched。
     return {"_id": date, "ticks": [{"ts": ts(hm), "it": its}
@@ -814,8 +839,9 @@ def _seed_matched(db, date, rows):
 
 
 def test_trial_strength_third_source_new_leader(env, monkeypatch):
-    """严格档第三源入 live 锚：新股 selectionSources/boardSource/boardMapping/
-    trialStrength + 两新叙事行 + sector_missing + sector doc 仅双源成员。"""
+    """form_tag 判据第三源入 live 锚（2026-11-20 晚裁决，旧判据退役）：新股
+    selectionSources/boardSource/boardMapping/trialStrength（formTag 载荷）+
+    承接型叙事行 + sector_missing + sector doc 仅双源成员。"""
     db, calls = env
     rows = {"600100": _srow(jj_percent=7.0), "600101": _srow(jj_percent=8.0),
             "600102": _srow(jj_percent=9.0), "600103": _srow(jj_percent=6.5)}
@@ -826,33 +852,34 @@ def test_trial_strength_third_source_new_leader(env, monkeypatch):
         res = L.run(DATE, confirm_budget=True)
         assert res["ok"]
         col = db[L.COLLECTION]
-        # 推送股 603135（push_concept 机器人）+ 3 trial 新股（600103 板内第 4 不入选）
-        assert res["selection"]["trialN"] == 3
+        # 推送股 603135（push_concept 机器人）+ 4 trial 新股（每板前三退役，全入选）
+        assert res["selection"]["trialN"] == 4
         assert res["selection"]["overlapTrialN"] == 0
-        assert res["selection"]["unionN"] == 4
+        assert res["selection"]["unionN"] == 5
         ts_state = res["trialStrengthState"]
-        assert ts_state["state"] == "ok" and ts_state["selectedN"] == 3
+        assert ts_state["state"] == "ok" and ts_state["selectedN"] == 4
         assert ts_state["mappedN"] == 4 and ts_state["unmappedN"] == 0
-        d = col.docs[f"{DATE}:600102"]
+        assert ts_state["formTags"]["absorb"] == 4
+        d = col.docs[f"{DATE}:600102"]   # pct0925=9.0 类内最高 → rank 1
         assert d["selectionSources"] == ["auction_trial_strength"]
         assert d["boardSource"] == "jiuyan_root_trial"
         assert d["board"] == "机器人" and d["realtimePct"] is None
         assert d["boardMapping"]["pickedBy"] == "trial_root_strength"
         assert d["trialStrength"]["rank"] == 1
-        assert d["trialStrength"]["jjtier"] == "mid50_95"
-        assert d["trialStrength"]["posture"] == "decrease"
+        assert d["trialStrength"]["formTag"] == "absorb"
+        assert d["trialStrength"]["pct0925"] == 9.0
         assert d["sectorJudgmentState"] == "sector_missing"
-        assert "板块竞价强度：机器人 试盘竞价成交 Σ2.40亿" in d["narrative"]
-        assert "强度档 中热 2-5亿" in d["narrative"] and "板内试盘 4 只" in d["narrative"]
-        assert "竞价强度入选：jj_ratio 90%（mid50_95），资金姿态撤减，板内强度排名 1" in d["narrative"]
-        assert f"{DATE}:600103" not in col.docs          # 每板前三
+        # 旧板块强度行随载荷退役（boardAmt/btier 删）；承接型叙事行（纯数据事实）
+        assert "板块竞价强度" not in d["narrative"]
+        assert "竞价承接型入选：撮合 +9%" in d["narrative"]
+        assert "板内排名 1" in d["narrative"]
         # 双源股叙事不变（无新行）；sector doc 仅双源成员（trial 隔离）
         d603 = col.docs[f"{DATE}:603135"]
         assert "板块竞价强度" not in d603["narrative"]
-        assert "竞价强度入选" not in d603["narrative"]
+        assert "竞价承接型入选" not in d603["narrative"]
         sec = col.docs[f"{DATE}:board:机器人"]
         assert [s["code"] for s in sec["segmentRows"]] == ["603135"]
-        assert len(calls) == 5                          # 1 板块 + 4 个股
+        assert len(calls) == 6                          # 1 板块 + 5 个股
     finally:
         try:
             next(gen)
@@ -875,10 +902,11 @@ def test_trial_strength_overlap_keeps_dual_board(env, monkeypatch):
         assert d603["selectionSources"] == ["auction_push", "auction_trial_strength"]
         assert d603["boardSource"] == "push_concept"    # 保留双源板块口径
         assert d603["realtimePct"] == 3.0
-        assert d603["trialStrength"]["rank"] == 3
+        assert d603["trialStrength"]["rank"] == 3   # pct0925=7.0 类内第 3（9.0/8.0 之前）
+        assert d603["trialStrength"]["formTag"] == "absorb"
         assert "板块竞价强度" not in d603["narrative"]
         assert res["selection"]["overlapTrialN"] == 1
-        assert res["selection"]["unionN"] == 3          # 603135 + 600101 + 600102
+        assert res["selection"]["unionN"] == 4          # 603135 + 3 trial 新股（每板前三退役）
         assert col.docs[f"{DATE}:600101"]["boardSource"] == "jiuyan_root_trial"
     finally:
         try:
@@ -931,17 +959,18 @@ def test_trial_strength_dry_run_reads_series(env, monkeypatch):
     db["jiuyan_industry_stocks"].docs["node:机器人"] = {
         "_id": "node:机器人", "name": "机器人", "stockN": 4, "batchDate": "2026-10-25",
         "stocks": [{"code": c} for c in ("600100", "600101", "600102", "600103")]}
-    _seed_series(db, _series_doc(DATE, {
-        "600100": _srow(jj_percent=7.0), "600101": _srow(jj_percent=8.0),
-        "600102": _srow(jj_percent=9.0), "600103": _srow(jj_percent=6.5)}))
+    _dr_rows = {"600100": _srow(jj_percent=7.0), "600101": _srow(jj_percent=8.0),
+                "600102": _srow(jj_percent=9.0), "600103": _srow(jj_percent=6.5)}
+    _seed_series(db, _series_doc(DATE, _dr_rows))
+    _seed_matched(db, DATE, _dr_rows)   # form_tag 判据需撮合终值（2026-11-20 晚）
     # 单主链纯库读：dry-run 天然零外呼
     try:
         res = L.run(DATE, dry_run=True)
         assert res["ok"] and res["dryRun"]
         assert calls == []                              # dry-run 零外呼零写 and db[L.COLLECTION].docs == {}
-        assert res["selection"]["trialN"] == 3
+        assert res["selection"]["trialN"] == 4          # 每板前三退役，4 只全入选
         assert res["trialStrengthState"]["state"] == "ok"
-        assert res["leaders"] == 4                      # 1 推送 + 3 trial
+        assert res["leaders"] == 5                      # 1 推送 + 4 trial
     finally:
         jiuyan_board.reset_jiuyan_board_cache()
         jiuyan_industry_root.reset_jiuyan_industry_root_cache()
@@ -1238,7 +1267,7 @@ def test_terminal_gate_caliber_terminal(env, monkeypatch):
     db, calls = env
     monkeypatch.setattr(L, "_in_auction_window", lambda: True)
     monkeypatch.setattr(L, "_sleep_until_terminal_gate", lambda: None)
-    rows = {"603135": {"start_time": "09:15:00", "end_time": "09:20:11",
+    rows = {"603135": {"start_time": "09:15:00", "end_time": "09:25:05",
                        "first_amount": 2_116_000.0, "last_amount": 2_116_000.0,
                        "jj_percent": 7.0, "jj_amount": 3_310_000.0}}
     _seed_series(db, _series_doc(DATE, rows))
@@ -1258,7 +1287,7 @@ def test_terminal_gate_absent_process_caliber_disclosure(env, monkeypatch):
     db, calls = env
     monkeypatch.setattr(L, "_in_auction_window", lambda: True)
     monkeypatch.setattr(L, "_sleep_until_terminal_gate", lambda: None)
-    rows = {"603135": {"start_time": "09:15:00", "end_time": "09:20:11",
+    rows = {"603135": {"start_time": "09:15:00", "end_time": "09:25:05",
                        "first_amount": 2_116_000.0, "last_amount": 2_116_000.0,
                        "jj_percent": 7.0, "jj_amount": 3_310_000.0}}
     _seed_series(db, _series_doc(DATE, rows))   # 无 matched 种子

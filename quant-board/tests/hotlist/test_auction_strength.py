@@ -99,38 +99,7 @@ def _row(jj_percent=7.0, jj_amount=3e7, first=1e7, last=5e6, **kw):
     return r
 
 
-# ── 纯函数：board_amt / board_tier / jj_ratio / fnum ──────────────────────
-
-def test_board_amt_sum_missing_as_zero():
-    rows = [{"board": "机器人", "jj_amount": 1e7},
-            {"board": "机器人", "jj_amount": None},        # 缺值按 0（求和聚合取舍）
-            {"board": "机器人", "jj_amount": "20000000"},  # 数字串可解析
-            {"board": "机器人"},                            # 字段缺位按 0
-            {"board": None, "jj_amount": 9e9},              # 未分板块不入和
-            {"board": "大消费", "jj_amount": 5e7}]
-    amt = AS.board_amt(rows)
-    assert amt["机器人"] == pytest.approx(3e7)
-    assert amt["大消费"] == pytest.approx(5e7)
-    assert None not in amt
-
-
-def test_board_tier_boundaries():
-    assert AS.board_tier(None) == "未分板块"
-    assert AS.board_tier(0) == "冷 <5000万"
-    assert AS.board_tier(5e7 - 1) == "冷 <5000万"
-    assert AS.board_tier(5e7) == "温 5000万-2亿"
-    assert AS.board_tier(2e8) == "中热 2-5亿"
-    assert AS.board_tier(5e8 - 1) == "中热 2-5亿"
-    assert AS.board_tier(5e8) == "热 5-10亿"
-    assert AS.board_tier(1e9) == "过热 ≥10亿"
-
-
-def test_jj_ratio_denominators():
-    assert AS.jj_ratio(9.54, 10.0, 10.0, True) == pytest.approx(95.4)
-    assert AS.jj_ratio(5.0, None, 10.0, False) == pytest.approx(50.0)
-    assert AS.jj_ratio(None, 10.0, 10.0, True) is None
-    assert AS.jj_ratio(5.0, None, 0, False) is None
-
+# ── 纯函数：fnum / row_basis ─────────────────────────────────────────────
 
 def test_fnum():
     assert AS.fnum("12.5") == 12.5
@@ -138,7 +107,13 @@ def test_fnum():
     assert AS.fnum("abc") is None
 
 
-# ── bre 单源：row_basis / tier_jj / posture ───────────────────────────────
+def test_fnum_non_finite_to_none():
+    """NaN/Inf 非有限值 → None（防板额污染与误纳入）。"""
+    assert AS.fnum(float("nan")) is None
+    assert AS.fnum(float("inf")) is None
+    assert AS.fnum("-inf") is None
+    assert AS.fnum("nan") is None
+
 
 def test_row_basis_st_probe_and_preseal():
     b = AS.row_basis("600100", {"pre_percent": 10.0})
@@ -151,87 +126,82 @@ def test_row_basis_st_probe_and_preseal():
     assert b["limit"] == 10.0 and b["preseal"] is False
 
 
-def test_tier_jj_and_posture_boundaries():
-    base = {"limit": 10.0, "preseal": False}
-    assert AS.tier_jj({**base, "jj_percent": 9.5}) == "top95"
-    assert AS.tier_jj({**base, "jj_percent": 5.0}) == "mid50_95"
-    assert AS.tier_jj({**base, "jj_percent": 4.99}) == "low_lt50"
-    assert AS.tier_jj({**base}) == "no_ratio"
-    assert AS.posture({"first_amount": 1e7, "last_amount": 5e6}) == "decrease"
-    assert AS.posture({"first_amount": 5e6, "last_amount": 1e7}) == "maintain"
-    assert AS.posture({"first_amount": 5e6, "last_amount": 5e6}) == "maintain"
-    assert AS.posture({"first_amount": 5e6}) == "no_data"
-    assert AS.posture({}) == "no_data"
+# ── roster：form_tag 形态判据选龙（2026-11-20 晚用户裁决，旧判据退役）──────
+
+def _crow(code, tag="absorb", board=None, **kw):
+    """候选行夹具：tag→form_tag 原料自动配齐；kw 覆写任意字段。
+
+    absorb 原料：maxBidPct 10.01（曾涨停）+ openZl 4.7e7 + last 6.0e7（撤幅 0）
+    + pct0925 1.04（>-2）+ amtAccel 3.5（≥2）。lock：pct0925=10.0。
+    flee：openZl=None 全窗撤幅 79%。none：maxBidPct=9.5（未涨停）。"""
+    base = {"maxBidPct": 10.01, "openZlAmount": 4.7e7, "max_amount": 5.8e7,
+            "last_amount": 6.0e7, "pct0925": 1.04, "amtAccel": 3.5,
+            "jj_amount": 5e7, "percent": 5.0}
+    if tag == "lock":
+        base.update(pct0925=10.0, last_amount=2.3e8)
+    elif tag == "flee":
+        base.update(openZlAmount=None, pct0925=-8.2, amtAccel=None, last_amount=1.8e7)
+    elif tag == "none":
+        base.update(maxBidPct=9.5)
+    base.update(kw)
+    return {"code": code, "bk_name": board or (code + "板"), **base}
 
 
-# ── roster：严格筛 + 前三（direct 映射）──────────────────────────────────
-
-def _mid_hot_fixture(db):
-    """机器人板 9 只试盘股 Σ=2.7e8（中热）：4 只合格（前三入选）+ 5 只各触一条剔除。"""
-    codes = [f"6001{i:02d}" for i in range(9)]
-    _seed_tree(db, "机器人", codes)
-    _seed_tree(db, "热板", ["600200"])
-    _seed_tree(db, "冷板", ["600300"])
-    rows = {
-        "600100": _row(jj_percent=7.0),    # ratio 70 合格
-        "600101": _row(jj_percent=9.0),    # ratio 90 合格
-        "600102": _row(jj_percent=6.0),    # ratio 60 合格但板内第 4 → 前三截断
-        "600103": _row(jj_percent=8.0),    # ratio 80 合格
-        "600104": _row(jj_percent=7.5, first=5e6, last=9e6),  # maintain 剔
-        "600105": _row(jj_percent=3.0),    # low_lt50 剔
-        "600106": _row(jj_percent=9.9),    # top95 剔
-        "600107": _row(jj_percent=None),   # no_ratio 剔
-        "600108": _row(first=None),        # no_data 剔
-        "600200": _row(jj_amount=6e8),     # 热板（个股合格也剔）
-        "600300": _row(jj_amount=1e7),     # 冷板
-        "600900": _row(),                  # 未映射（无树节点/无 bk_name/无 hist）
-    }
+def _form_fixture(db, spec):
+    """spec = [(code, tag, board_root, kw?)]：种树（同板聚合一次 seed，防覆盖）
+    + 候选行一次成型。"""
+    by_board: dict[str, list[str]] = {}
+    rows = {}
+    for code, tag, root, *kw in spec:
+        by_board.setdefault(root, []).append(code)
+        rows[code] = _crow(code, tag, **(kw[0] if kw else {}))
+    for root, codes in by_board.items():
+        _seed_tree(db, root, codes)
     return rows
 
 
-def test_roster_strict_filter_top3():
+def test_roster_absorb_and_lock_selected():
+    """absorb（买入主标）与 lock（确认信号）入榜；flee/None 排除；absorb 优先排序。"""
     db = FakeDb()
-    rows = _mid_hot_fixture(db)
+    rows = _form_fixture(db, [
+        ("600101", "absorb", "机器人"),
+        ("600100", "lock", "机器人"),
+        ("600102", "flee", "机器人"),
+        ("600103", "none", "机器人"),
+        ("600104", "absorb", "国产算力", {"pct0925": 2.5}),
+    ])
     out, state = AS.trial_strength_roster(db, DATE, rows)
-    assert state["state"] == "ok"
-    assert state["mappedN"] == 11 and state["unmappedN"] == 1
     assert state["selectedN"] == 3
-    assert state["hotBoards"] == [{"board": "机器人", "amt": pytest.approx(2.7e8), "n": 9}]
-    assert [(r["code"], r["trialStrength"]["rank"]) for r in out] == [
-        ("600101", 1), ("600103", 2), ("600100", 3)]   # jj_ratio 降序
-    for r in out:
-        ts = r["trialStrength"]
-        assert r["board"] == "机器人"
-        assert ts["btier"] == "中热 2-5亿" and ts["jjtier"] == "mid50_95"
-        assert ts["posture"] == "decrease" and ts["boardTrialN"] == 9
-        assert ts["boardAmt"] == pytest.approx(2.7e8)
-    assert out[0]["trialStrength"]["jjRatio"] == pytest.approx(90.0)
+    assert [(r["code"], r["trialStrength"]["formTag"]) for r in out] == [
+        ("600104", "absorb"), ("600101", "absorb"), ("600100", "lock")]
+    assert out[0]["trialStrength"]["rank"] == 1
+    assert state["formTags"]["flee"] == 1 and state["formTags"]["absorb"] == 2
 
 
-def test_roster_max_per_board_configurable():
+def test_roster_absorb_sorted_by_pct0925_lock_by_last_amount():
     db = FakeDb()
-    rows = _mid_hot_fixture(db)
-    out, state = AS.trial_strength_roster(db, DATE, rows, max_per_board=1)
-    assert [r["code"] for r in out] == ["600101"]
-    assert state["selectedN"] == 1
+    rows = _form_fixture(db, [
+        ("600101", "absorb", "机器人", {"pct0925": 0.5}),
+        ("600100", "absorb", "机器人", {"pct0925": 3.0}),    # 浅回落更强 → 排前
+        ("600103", "lock", "机器人", {"last_amount": 1.0e8}),
+        ("600102", "lock", "机器人", {"last_amount": 2.5e8}),  # 封单大 → 排前
+    ])
+    out, _ = AS.trial_strength_roster(db, DATE, rows)
+    assert [r["code"] for r in out] == ["600100", "600101", "600102", "600103"]
+    assert out[2]["trialStrength"]["formTag"] == "lock"
 
 
-def test_roster_soft_cap_truncation_bookkeeping():
+def test_roster_max_total_truncation_absorb_priority():
+    """软上限截断：absorb 优先保留（旧 jj_ratio 全局降序退役）。"""
     db = FakeDb()
-    rows = {}
-    # 3 板 × 3 合格 = 9 候选；全局 jj_ratio 前 6 保留（94/90/85/80/75/70）
-    for bi, board in enumerate(["板A", "板B", "板C"]):
-        codes = [f"6{bi}{i:02d}00" for i in range(3)]
-        _seed_tree(db, board, codes)
-        ratios = [[90, 80, 70], [85, 75, 65], [94, 60, 55]][bi]
-        for c, jp in zip(codes, ratios):
-            rows[c] = _row(jj_percent=jp / 10.0, jj_amount=8e7)
-    out, state = AS.trial_strength_roster(db, DATE, rows, max_total=6)
-    assert state["selectedN"] == 6 and state["cap"] == 6 and state["truncatedN"] == 3
-    kept = {r["code"] for r in out}
-    assert kept == {"620000", "600000", "610000", "600100", "610100", "600200"}
-    ratios = sorted((r["trialStrength"]["jjRatio"] for r in out), reverse=True)
-    assert ratios == pytest.approx([94, 90, 85, 80, 75, 70])
+    rows = _form_fixture(db, [
+        ("600101", "lock", "机器人", {"last_amount": 3.0e8}),
+        ("600100", "absorb", "机器人"),
+        ("600102", "absorb", "国产算力", {"pct0925": 2.0}),
+    ])
+    out, state = AS.trial_strength_roster(db, DATE, rows, max_total=2)
+    assert state["cap"] == 2 and state["truncatedN"] == 1
+    assert [r["code"] for r in out] == ["600102", "600100"]   # pct0925 降序（2.0>1.04），lock 截断
 
 
 def test_roster_empty_trial_absent():
@@ -247,13 +217,19 @@ def test_roster_empty_trial_absent():
 def test_roster_no_qualified_not_error():
     db = FakeDb()
     _seed_tree(db, "冷板", ["600300"])
-    out, state = AS.trial_strength_roster(db, DATE, {"600300": _row(jj_amount=1e7)})
+    out, state = AS.trial_strength_roster(db, DATE, {"600300": _crow("600300", "none")})
     assert out == [] and state["state"] == "ok"
     assert state["selectedN"] == 0 and state["reason"] == "no_qualified"
-    assert state["hotBoards"] == [] and state["mappedN"] == 1
+    assert state["mappedN"] == 1
 
 
-# ── roster：root 映射全链（bridge / hist）────────────────────────────────
+def test_roster_retired_tier_params_ignored():
+    """退役参数 tier/max_per_board 兼容保留：传旧值不炸、不影响判据。"""
+    db = FakeDb()
+    rows = _form_fixture(db, [("600100", "absorb", "机器人")])
+    out, _ = AS.trial_strength_roster(db, DATE, rows, tier="strict", max_per_board=3)
+    assert [r["code"] for r in out] == ["600100"]
+
 
 def test_roster_bridge_mapping():
     db = FakeDb()
@@ -263,12 +239,12 @@ def test_roster_bridge_mapping():
         "_id": "机器人概念", "industryNames": ["机器人产业"]}
     db["jiuyan_industry_root_mapping"].docs["机器人产业"] = {
         "_id": "机器人产业", "rootName": "机器人"}
-    rows = {"601000": _row(jj_percent=7.0, jj_amount=1.2e8, bk_name="机器人概念"),
-            "601001": _row(jj_percent=8.0, jj_amount=1.2e8, bk_name="机器人概念")}
+    rows = {"601000": _crow("601000", "absorb", bk_name="机器人概念"),
+            "601001": _crow("601001", "absorb", bk_name="机器人概念", pct0925=2.0)}
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert state["mappedN"] == 2 and state["unmappedN"] == 0
     assert [(r["code"], r["board"], r["trialStrength"]["rank"]) for r in out] == [
-        ("601001", "机器人", 1), ("601000", "机器人", 2)]
+        ("601001", "机器人", 1), ("601000", "机器人", 2)]   # pct0925 降序
 
 
 def test_roster_hist_fallback_mapping():
@@ -276,7 +252,7 @@ def test_roster_hist_fallback_mapping():
     db["jiuyan_action"].docs["2026-11-12:final"] = {
         "_id": "2026-11-12:final", "tradingDate": "2026-11-12",
         "fields": [{"name": "机器人", "stocks": [{"code": "602000"}]}]}
-    rows = {"602000": _row(jj_percent=7.0, jj_amount=2.5e8)}
+    rows = {"602000": _crow("602000", "absorb")}
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert state["mappedN"] == 1 and state["unmappedN"] == 0
     assert out[0]["board"] == "机器人" and out[0]["trialStrength"]["rank"] == 1
@@ -286,13 +262,12 @@ def test_roster_names_joined_from_stock_names():
     db = FakeDb()
     _seed_tree(db, "机器人", ["600100"])
     db["stock_names"].docs["600100"] = {"code": "600100", "name": "甲"}
-    out, _ = AS.trial_strength_roster(db, DATE, {"600100": _row(jj_amount=2.5e8)})
+    out, _ = AS.trial_strength_roster(db, DATE, {"600100": _crow("600100", "absorb")})
     assert out[0]["name"] == "甲"
 
 
 def test_assign_root_boards_hist_no_cross_date_overwrite():
-    """跨日覆盖 bug 回归（2026-11-15 验收发现）：同 code 多日行，某日桥命中、
-    另一日桥 miss 进 hist 兑底——hist 不得覆盖已有桥归属的行（单日/全窗同口径）。"""
+    """跨日覆盖 bug 回归（2026-11-15 验收发现）：hist 不得覆盖已有桥归属的行。"""
     db = FakeDb()
     db["jiuyan_action"].docs["2026-11-12:final"] = {
         "_id": "2026-11-12:final", "tradingDate": "2026-11-12",
@@ -308,65 +283,26 @@ def test_assign_root_boards_hist_no_cross_date_overwrite():
     assert [r["board"] for r in rows] == ["桥板", "历史板", "历史板"]
 
 
-def test_roster_st_name_fix_caliber():
-    """ST 名称修正与评估同口径：非昨涨停 ST 股（pre_percent 探测不覆盖）limit 补正 5，
-    jj_percent=6 → ratio 120 → top95 剔除（不修则 60 误入 mid50_95）。"""
+def test_roster_st_name_fix_form_tag():
+    """ST 名称补正 limit=5 单源：ST 股撤幅超限 flee 被剔、对照股 absorb 入选。"""
     db = FakeDb()
     _seed_tree(db, "机器人", ["600100", "600101"])
     db["stock_names"].docs["600100"] = {"code": "600100", "name": "ST某某"}
     db["stock_names"].docs["600101"] = {"code": "600101", "name": "乙"}
-    rows = {"600100": _row(jj_percent=6.0, jj_amount=1.2e8, pre_percent=2.0),
-            "600101": _row(jj_percent=7.0, jj_amount=1.2e8)}
+    rows = {"600100": _crow("600100", "absorb", maxBidPct=5.0, pct0925=3.0,
+                            openZlAmount=None, max_amount=1e8, last_amount=3e7,
+                            amtAccel=None),   # ST 5cm 打开 + 全窗撤 70% → flee
+            "600101": _crow("600101", "absorb")}
     out, state = AS.trial_strength_roster(db, DATE, rows)
-    assert [r["code"] for r in out] == ["600101"]   # ST 股 top95 被剔
-    assert state["selectedN"] == 1
-
-
-# ── 评审修复 2026-11-15（review-correctness P2-2/3/5）：NaN 消毒 / 桥降级留痕 / 负 cap ──
-
-def test_fnum_non_finite_to_none():
-    """NaN/Inf 非有限值 → None（防板额污染与 posture 误纳入）。"""
-    assert AS.fnum(float("nan")) is None
-    assert AS.fnum(float("inf")) is None
-    assert AS.fnum("-inf") is None
-    assert AS.fnum("nan") is None
-
-
-def test_posture_nan_no_data():
-    """NaN/非数字 first/last → no_data（不得判 decrease 误纳入）。"""
-    nan = float("nan")
-    assert AS.posture({"first_amount": nan, "last_amount": 5e6}) == "no_data"
-    assert AS.posture({"first_amount": 1e7, "last_amount": nan}) == "no_data"
-    assert AS.posture({"first_amount": "abc", "last_amount": 5e6}) == "no_data"
-    assert AS.posture({"first_amount": 1e7, "last_amount": 5e6}) == "decrease"
-    assert AS.posture({"first_amount": 1e7, "last_amount": 1e7}) == "maintain"
-
-
-def test_board_amt_nan_not_poison():
-    """NaN jj_amount 按 0 计（不得污染整板 Σ 致误档过热静默排除）。"""
-    rows = [{"board": "机器人", "jj_amount": float("nan")},
-            {"board": "机器人", "jj_amount": 2.4e8}]
-    assert AS.board_amt(rows)["机器人"] == pytest.approx(2.4e8)
-
-
-def test_roster_nan_row_excluded_not_misincluded():
-    """NaN first 的合格板股不得入严格档；其余股正常入选（板 Σ 不被污染）。"""
-    db = FakeDb()
-    _seed_tree(db, "机器人", ["600100", "600101", "600102"])
-    rows = {"600100": _row(jj_percent=7.0, jj_amount=8e7),
-            "600101": _row(jj_percent=8.0, jj_amount=8e7),
-            "600102": _row(jj_percent=9.0, jj_amount=8e7, first=float("nan"))}
-    out, state = AS.trial_strength_roster(db, DATE, rows)
-    assert [r["code"] for r in out] == ["600101", "600100"]
-    assert state["selectedN"] == 2
-    assert state["hotBoards"][0]["amt"] == pytest.approx(2.4e8)
+    assert [r["code"] for r in out] == ["600101"]
+    assert state["formTags"]["flee"] == 1 and state["formTags"]["absorb"] == 1
 
 
 def test_roster_bridge_degraded_fail_visible(monkeypatch):
     """桥原料源失败（stock_names 读失败 → ST 补正空转）→ state.bridgeDegraded 留痕，
     选龙不阻断（§4.0 部分失败暴露）。"""
     db = FakeDb()
-    _seed_tree(db, "机器人", ["600100", "600101", "600102"])
+    _seed_tree(db, "机器人", ["600100", "600101"])
     real = jiuyan_board._bridge_maps
 
     def degraded(db_):
@@ -375,149 +311,71 @@ def test_roster_bridge_degraded_fail_visible(monkeypatch):
                 "sourceErrors": {"stock_names": "stock_names:RuntimeError"}}
 
     monkeypatch.setattr(jiuyan_board, "_bridge_maps", degraded)
-    rows = {"600100": _row(jj_percent=7.0, jj_amount=8e7),
-            "600101": _row(jj_percent=8.0, jj_amount=8e7),
-            "600102": _row(jj_percent=9.0, jj_amount=8e7)}
+    rows = {"600100": _crow("600100", "absorb"),
+            "600101": _crow("600101", "absorb", pct0925=2.0)}
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert state["bridgeDegraded"] == {"stock_names": "stock_names:RuntimeError"}
-    assert state["selectedN"] == 3          # 非 ST 股不受名称缺位影响
+    assert state["selectedN"] == 2
+    assert all(r["name"] is None for r in out)   # 名称缺位缺位披露（不阻断）
 
 
 def test_roster_negative_max_total_clamped():
     """负 max_total → 钳 0（截断记账不得虚增/负切片）。"""
     db = FakeDb()
-    _seed_tree(db, "机器人", ["600100", "600101", "600102"])
-    rows = {"600100": _row(jj_percent=7.0, jj_amount=8e7),
-            "600101": _row(jj_percent=8.0, jj_amount=8e7),
-            "600102": _row(jj_percent=9.0, jj_amount=8e7)}
+    rows = _form_fixture(db, [("600100", "absorb", "机器人"),
+                              ("600101", "absorb", "机器人", {"pct0925": 2.0})])
     out, state = AS.trial_strength_roster(db, DATE, rows, max_total=-2)
     assert out == []
-    assert state["cap"] == 0 and state["truncatedN"] == 3
+    assert state["cap"] == 0 and state["truncatedN"] == 2
     assert state["selectedN"] == 0 and state["reason"] == "no_qualified"
 
 
-# ── 三档 + 公共均值门（2026-11-15 用户裁决：板块竞价涨幅均值>0，生产默认严格）──
-
-def test_roster_mean_gate_excludes_negative_board():
-    """公共门禁：中热板但观测涨幅均值≤0 → 整板剔除（即使个股严格合格）+ 留痕。"""
-    db = FakeDb()
-    _seed_tree(db, "机器人", ["600100"])
-    _seed_tree(db, "净负板", ["600500", "600501", "600502"])
-    rows = {"600100": _row(jj_percent=7.0, jj_amount=2.5e8),
-            "600500": _row(jj_percent=7.0, jj_amount=1e8),    # mid50_95 撤减 合格
-            "600501": _row(jj_percent=-9.0, jj_amount=1e8),
-            "600502": _row(jj_percent=-8.0, jj_amount=1e8)}
-    out, state = AS.trial_strength_roster(db, DATE, rows)
-    assert [r["code"] for r in out] == ["600100"]
-    assert state["meanFilteredBoards"] == ["净负板"]
-    assert state["meanGate"] == "board_bid_observed_mean>0" and state["tier"] == "strict"
-
-
-def test_roster_strength_input_observed_not_open_pct():
-    """11-20 事故回归：jj_percent（开盘涨幅）全占位 0/缺席不影响第三源；
-    观测 percent>0 照常过门；观测缺→即使开盘涨幅在场也排除（不伪装）。"""
+def test_roster_nan_row_excluded_not_misincluded():
+    """NaN 委买/涨幅 → form_tag 原料缺 → None 排除（不硬判不误纳）。"""
     db = FakeDb()
     _seed_tree(db, "机器人", ["600100", "600101", "600102"])
-    rows = {"600100": _row(jj_percent=7.0, jj_amount=9e7),
-            "600101": _row(jj_percent=8.0, jj_amount=9e7),
-            "600102": _row(jj_percent=9.0, jj_amount=9e7)}
-    for r in rows.values():
-        r["jj_percent"] = 0.0   # 11-20 早盘形态：开盘涨幅全占位 0
+    rows = {"600100": _crow("600100", "absorb"),
+            "600101": _crow("600101", "absorb", pct0925=2.0),
+            "600102": _crow("600102", "absorb", maxBidPct=float("nan"))}
     out, state = AS.trial_strength_roster(db, DATE, rows)
-    assert len(out) == 3, "开盘涨幅占位 0 不得死锁第三源"
-    assert state["strengthInput"] == "percent_observed_last_frame"
-    rows2 = {"600100": _row(jj_percent=None, jj_amount=2.5e8)}
-    rows2["600100"]["jj_percent"] = 9.0   # 开盘在场但观测缺
-    out2, st2 = AS.trial_strength_roster(db, DATE, rows2)
-    assert out2 == [] and st2["reason"] == "no_qualified"
+    assert [r["code"] for r in out] == ["600101", "600100"]
+    assert state["formTags"][None] == 1
 
 
-def test_tier_jj_explicit_jp_overrides():
-    """tier_jj 显式 jp（roster 传观测值）优先；显式 None=缺值不回退 jj_percent。"""
-    base = {"preseal": False, "limit": 10.0, "jj_percent": 9.5}
-    assert AS.tier_jj(base) == "top95"               # 缺省历史合同
-    assert AS.tier_jj(base, jp=5.0) == "mid50_95"    # 显式观测值
-    assert AS.tier_jj(base, jp=None) == "no_ratio"   # 显式缺值不回退
+# ── 分层出榜（2026-11-20 任务 C）：终值口径/过程口径 ──────────────────────
 
-
-def test_roster_tiers_medium_loose_with_gate():
-    """中等放宽姿态、宽松放宽个股档；三档共用均值门；载荷 jjtier/posture 如实。"""
+def test_roster_terminal_caliber_universe():
+    """终值口径榜：宇宙=pct0925 在场子集；form_tag 在终值上判定；掉池股有终值行即保留。"""
     db = FakeDb()
-    _seed_tree(db, "机器人", ["600100", "600104", "600106"])
-    rows = {"600100": _row(jj_percent=7.0, jj_amount=9e7),
-            "600104": _row(jj_percent=7.5, jj_amount=9e7, first=5e6, last=9e6),
-            "600106": _row(jj_percent=9.9, jj_amount=9e7)}
-    s, _ = AS.trial_strength_roster(db, DATE, rows, tier="strict")
-    m, _ = AS.trial_strength_roster(db, DATE, rows, tier="medium")
-    l, _ = AS.trial_strength_roster(db, DATE, rows, tier="loose")
-    assert [r["code"] for r in s] == ["600100"]
-    assert [r["code"] for r in m] == ["600104", "600100"]
-    assert [r["code"] for r in l] == ["600106", "600104", "600100"]
-    assert m[0]["trialStrength"]["posture"] == "maintain"
-    assert l[0]["trialStrength"]["jjtier"] == "top95"
-
-
-def test_roster_unknown_tier_raises():
-    db = FakeDb()
-    with pytest.raises(ValueError):
-        AS.trial_strength_roster(db, DATE, {}, tier="bogus")
-
-
-# ── 分层出榜（2026-11-20 用户裁决任务 C）：终值口径/过程口径 ──────────────
-
-def test_roster_terminal_caliber_universe_and_input():
-    """终值口径榜：宇宙=MBL 覆盖子集（pct0925 在场），强度输入=终值非观测；
-    掉池股有终值行即保留；trialStrength.caliber 逐行披露。"""
-    db = FakeDb()
-    rows = _mid_hot_fixture(db)
-    for c, tp in (("600100", 6.5), ("600101", 9.0), ("600103", 8.0),
-                  ("600104", 7.5), ("600105", 3.0), ("600106", 9.9)):
-        rows[c]["pct0925"] = tp
-        rows[c]["jj_amount"] = 4e7   # 覆盖子集 Σ=2.4e8 中热（板档按口径宇宙计）
+    rows = _form_fixture(db, [
+        ("600100", "absorb", "机器人"),                                  # 有终值 → absorb
+        ("600101", "absorb", "机器人", {"pct0925": None}),              # 无终值 → None
+        ("600102", "lock", "国产算力"),                                  # 有终值 → lock
+    ])
     out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
     assert state["caliber"] == "terminal"
-    assert state["strengthInput"] == "pct0925_terminal_mbl"
-    assert state["meanGate"] == "board_terminal_pct_mean>0"
-    assert state["terminalUniverseN"] == 6 and state["terminalExcludedN"] == 6
-    assert [r["code"] for r in out] == ["600101", "600103", "600100"]
-    assert out[0]["trialStrength"]["jjRatio"] == pytest.approx(90.0)
-    assert out[2]["trialStrength"]["jjRatio"] == pytest.approx(65.0), \
-        "强度输入=终值 6.5（非观测 7.0）"
+    assert state["terminalUniverseN"] == 2 and state["terminalExcludedN"] == 1
+    assert [r["code"] for r in out] == ["600100", "600102"]
+    assert out[0]["trialStrength"]["formTag"] == "absorb"
     assert all(r["trialStrength"]["caliber"] == "terminal" for r in out)
 
 
-def test_roster_terminal_mean_gate_separate_from_observed():
-    """均值门按口径分离：观测均值>0 但终值均值≤0 → 终值口径门禁失败，
-    过程口径照常（两榜独立，不混用输入）。"""
+def test_roster_process_no_terminal_undecidable():
+    """硬闸门 process 口径（终值未到）→ form_tag 全 None → 0 候选 +
+    reason=form_undecidable_no_terminal（判据需要终值，fail-visible 不伪装）。"""
     db = FakeDb()
-    _seed_tree(db, "机器人", ["600100", "600101"])
-    rows = {"600100": _row(jj_percent=7.0, jj_amount=1.5e8),
-            "600101": _row(jj_percent=8.0, jj_amount=1.5e8)}
-    rows["600100"]["pct0925"] = -1.0
-    rows["600101"]["pct0925"] = -2.0
-    out_t, st_t = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
-    assert out_t == [] and st_t["reason"] == "no_qualified"
-    assert "机器人" in st_t["meanFilteredBoards"]
-    out_p, st_p = AS.trial_strength_roster(db, DATE, rows, caliber="process")
-    assert st_p["selectedN"] == 2 and st_p["terminalAbsentN"] == 0
-
-
-def test_roster_process_keeps_noncovered_and_discloses_absent():
-    """过程口径榜宇宙不砍（非覆盖 leader 仍可入选）；终值缺席只披露不排除。"""
-    db = FakeDb()
-    rows = _mid_hot_fixture(db)
-    rows["600100"]["pct0925"] = 6.5   # 仅 1 只有终值
-    out, state = AS.trial_strength_roster(db, DATE, rows)
-    assert state["caliber"] == "process"
-    assert state["strengthInput"] == "percent_observed_last_frame"
-    assert state["terminalAbsentN"] == 11
-    assert state["selectedN"] == 3
-    assert all(r["trialStrength"]["caliber"] == "process" for r in out)
+    rows = _form_fixture(db, [("600100", "absorb", "机器人", {"pct0925": None}),
+                              ("600101", "lock", "机器人", {"pct0925": None})])
+    out, state = AS.trial_strength_roster(db, DATE, rows)   # 默认 process
+    assert out == []
+    assert state["terminalAbsentN"] == 2
+    assert state["reason"] == "form_undecidable_no_terminal"
+    assert state["formTags"][None] == 2
 
 
 def test_roster_terminal_no_covered_absent():
     db = FakeDb()
-    rows = _mid_hot_fixture(db)
+    rows = _form_fixture(db, [("600100", "absorb", "机器人", {"pct0925": None})])
     out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
     assert out == [] and state["state"] == "absent"
     assert state["reason"] == "no_terminal_covered_rows"
@@ -526,3 +384,48 @@ def test_roster_terminal_no_covered_absent():
 def test_roster_bad_caliber_raises():
     with pytest.raises(ValueError):
         AS.trial_strength_roster(FakeDb(), DATE, {}, caliber="bogus")
+
+
+# ── 竞价形态三分类（2026-11-20 晚用户裁决：002771 承接型=真竞价龙头买入标的；
+# 掉池不作判据仅披露；先打标不改选股行为，接入待验收）──
+
+
+def _frow(**kw):
+    r = {"limit": 10.0, "pct0925": 1.04, "maxBidPct": 10.01,
+         "openZlAmount": 4.7e7, "max_amount": 5.8e7, "last_amount": 6.0e7,
+         "amtAccel": 3.5}
+    r.update(kw)
+    return r
+
+
+def test_form_tag_absorb():
+    assert AS.form_tag(_frow()) == "absorb"          # 002771 样板：全条件满足
+
+
+def test_form_tag_lock():
+    assert AS.form_tag(_frow(pct0925=10.0)) == "lock"        # 撮合=涨停价
+    assert AS.form_tag(_frow(pct0925=9.92)) == "lock"        # ≥lim×0.99 锁死
+
+
+def test_form_tag_flee_windows():
+    # 竞价期未打开（openZl 缺）→ 全窗峰值：600156-11-20 撤 79% → flee
+    assert AS.form_tag(_frow(openZlAmount=None, pct0925=-8.2, amtAccel=None)) == "flee"
+    # 打开后撤幅超限 → flee
+    assert AS.form_tag(_frow(openZlAmount=4.7e7, last_amount=2.0e7)) == "flee"
+    # 承接不足（acc<2）→ flee
+    assert AS.form_tag(_frow(amtAccel=1.3)) == "flee"
+    # 撮合深低开 ≤-2%（用户裁决 3）→ flee
+    assert AS.form_tag(_frow(pct0925=-2.5)) == "flee"
+
+
+def test_form_tag_none_undecidable():
+    assert AS.form_tag(_frow(maxBidPct=9.5)) is None     # 竞价未涨停（603030 型）
+    assert AS.form_tag(_frow(pct0925=None)) is None      # 终值缺（硬闸门前/掉池历史）
+    assert AS.form_tag(_frow(maxBidPct=None)) is None    # 时间线缺
+    # ST 5cm 盲区：maxBidPct 5.1 < 9.9 → None（不硬判）
+    assert AS.form_tag(_frow(maxBidPct=5.1, pct0925=4.9)) is None
+
+
+def test_form_tag_dd_none_guard():
+    # 全窗峰值缺/0 → dd None → 不满足 dd≤10 → flee（打开已确认）
+    assert AS.form_tag(_frow(openZlAmount=None, max_amount=None)) == "flee"
