@@ -48,6 +48,13 @@ class SignSvcError(RuntimeError):
     """signsvc 调用失败（含设备离线 / READY 超时 / RES null）。"""
 
 
+class SessionRebuildRequested(OSError):
+    """§3.15 (i) 护栏重建：push union 超阈 → 主动断连复用既有重连路径
+    （App 等价 session churn；第 0 步探针实锤 union 连接级、重建清除）。
+    OSError 子类 → _run_loop 同一 except 捕获；死因 'rebuild'（非
+    server-reject 无 +3s；冷却 90s > 健康会话 60s → 退避梯不爬）。"""
+
+
 class AntiCheatError(RuntimeError):
     """261 反作弊轮无法作答（EXEC 缺失/VM 失败/应答加密不可用）——必须断连重连。
 
@@ -316,6 +323,8 @@ class KplCollectorService:
         # （2026-11-19 用户裁决；App 3s 即接受证据），默认 on；协议正确性归红线 9，
         # 1002/rst 走既有 fail-fast+退避，帧数/evicted_n fail-visible 观测（=0 可关）。
         pid8_refresh: bool = True,
+        rebuild_enabled: bool = True, rebuild_union_k: int = 3,
+        rebuild_cooldown_s: float = 90.0, rebuild_rate_budget: int = 300,
     ):
         if ka_mode not in ("610", "off", "none"):
             raise ValueError(f"ka_mode 非法值 {ka_mode!r}（仅支持 610|off|none）")
@@ -411,6 +420,15 @@ class KplCollectorService:
         self._sub_batch_ack_timeout_s = max(1.0, float(sub_batch_ack_timeout_s))
         self._batch_broken = False   # 会话级熔断：批 ack 超时/ErrResp → 本会话回退单帧
         self._unsub_enabled = bool(unsub_enabled)
+        # §3.15 (i) 护栏重建：union 会话级观测 + 阈值/冷却/单飞护栏
+        self._rebuild_enabled = bool(rebuild_enabled)
+        self._rebuild_union_k = int(rebuild_union_k)
+        self._rebuild_cooldown_s = float(rebuild_cooldown_s)
+        self._rebuild_rate_budget = int(rebuild_rate_budget)
+        self._push_union: set = set()
+        self._union_new_ts: deque = deque()
+        self._last_rebuild_ts = 0.0
+        self._rebuild_inflight = False
         # per-stock 唯一 subId hint（KPL_SUB_UNIQUE_ID，方案 §12）：默认关沿用 cmd
         # （App w30 同款，多股共享 subId）；开启后会话内单调递增 unique hint。
         self._sub_unique_id = bool(sub_unique_id)
@@ -1447,6 +1465,12 @@ class KplCollectorService:
             "batch_fallback_n": self._stats.get("batch_fallback_n", 0),
             "unsub_enabled": self._unsub_enabled,
             "unsub_sent_n": self._stats.get("unsub_sent_n", 0),
+            # §3.15 (i) 护栏重建观测（fail-visible）
+            "session_rebuild_n": self._stats.get("session_rebuild_n", 0),
+            "push_union_size": len(self._push_union),
+            "push_distinct_rate": len(self._union_new_ts),
+            "group_face_size": len(self._stock_ids),
+            "rebuild_inflight": self._rebuild_inflight,
             "unsub_pending_n": len(self._pending_unsub),
             "ka_mode": self._ka_mode,
             "sub_unique_id": self._sub_unique_id,
@@ -1578,6 +1602,34 @@ class KplCollectorService:
                     pass
                 self._subs.remove(q)
 
+    def _note_push_ids(self, quotes: Dict[str, Any]) -> None:
+        """§3.15 (i)：会话级 push union 观测（首见 id 记时供 rate 触发）。"""
+        for it in quotes.get("items") or []:
+            sid = str((it or {}).get("stock_id") or "")
+            if sid and sid not in self._push_union:
+                self._push_union.add(sid)
+                self._union_new_ts.append(time.time())
+
+    def _reset_push_union(self) -> None:
+        self._push_union = set()
+        self._union_new_ts = deque()
+        self._rebuild_inflight = False
+
+    def _rebuild_check(self, now: float) -> bool:
+        """§3.15 (i) 护栏：union > k×face 或 新 id rate > 预算 才重建；
+        冷却 ≥cooldown 单飞不重入；重建后 union 归零=自然迟滞。滚动只在
+        超阈时兑现（面变更本身不触发重建）。"""
+        if not self._rebuild_enabled or self._rebuild_inflight:
+            return False
+        if now - self._last_rebuild_ts < self._rebuild_cooldown_s:
+            return False
+        while self._union_new_ts and now - self._union_new_ts[0] > 60.0:
+            self._union_new_ts.popleft()
+        face = len(self._stock_ids) or 1
+        if len(self._push_union) > self._rebuild_union_k * face:
+            return True
+        return len(self._union_new_ts) > self._rebuild_rate_budget
+
     def _classify_death_cause(self, exc: Optional[BaseException]) -> str:
         """会话死因分类（2026-11-17 纯观测，零行为变更）。
 
@@ -1600,6 +1652,8 @@ class KplCollectorService:
                 return "signsvc"
             if isinstance(exc, AntiCheatError):
                 return "anti_cheat"
+            if isinstance(exc, SessionRebuildRequested):
+                return "rebuild"   # §3.15 (i) 主动护栏重建（非故障，观测独立）
             if isinstance(exc, socket.timeout):
                 return "timeout"
             return f"network:{type(exc).__name__}"
@@ -1764,7 +1818,7 @@ class KplCollectorService:
             # 此前 41s TTL 会话低于 60s 健康阈 → fail 累积爬梯至 35s，会话间
             # ~35s 数据空窗（利用率 ~55%，11-18 盘中实弹观测）。真失败类死因
             # （rst/errresp/网络）退避语义不变。
-            if cause == "eof_clean":
+            if cause in ("eof_clean", "rebuild"):   # §3.15 (i)：主动护栏重建=计划内轮转，同 eof_clean 语义不爬梯
                 self._retry_fail_count = 0
                 # 权衡注（独立 review note-4）：EOF/拒绝交替序列下 sd_count 每次被
                 # EOF 清零，「>3 且从未 auth→+60s」降级永不累积，每次拒绝只拿梯[0]+3s。
@@ -2212,6 +2266,7 @@ class KplCollectorService:
             # （实弹口径见 _drain_setup_subs 注释）
             self._stats["last_setup_s"] = round(time.time() - t_setup, 1)
             self._session_streaming = True   # 死因观测：进入收流（区分 setup 早退）
+            self._reset_push_union()   # §3.15 (i)：union 会话级（重建即清）+ 单飞复位
             # pid8 重请求节拍重置：setup 初始 burst 已发，首次重请求 +3s（App 同款）
             self._daban_last_refresh = time.time()
             self._emit(KplEvent(type="status", ts=time.time(), status="streaming",
@@ -2323,6 +2378,16 @@ class KplCollectorService:
                 self._drain_theme_subs(sock, next_seq)
                 self._drain_setup_subs(sock, next_seq)
                 self._drain_unsub(sock, next_seq)   # 402 退订（flag 门控；防抖已拆，整队分块发）
+                # §3.15 (i) 护栏重建：阈值触发（非事件触发）+ 冷却 + 单飞；
+                # 复用既有重连路径（raise → _run_loop except → 退避梯）
+                if self._rebuild_check(now):
+                    self._rebuild_inflight = True
+                    self._last_rebuild_ts = now
+                    self._stats["session_rebuild_n"] = \
+                        self._stats.get("session_rebuild_n", 0) + 1
+                    raise SessionRebuildRequested(
+                        f"push union {len(self._push_union)} > k*face "
+                        f"or rate {len(self._union_new_ts)}/min > budget")
                 if fr == "timeout":
                     continue
                 self._dispatch(fr, sender=sock.sendall, next_seq=next_seq)
@@ -2697,6 +2762,7 @@ class KplCollectorService:
                 self._err(f"3006 push decode failed ({len(payload)}B)")
                 return
             quotes = proto.parse_index_simple_quotes(dec)
+            self._note_push_ids(quotes)   # §3.15 (i)：3006 union 观测
             self._stats["pushes"] += 1
             self._emit(KplEvent(type="stock_quotes", ts=time.time(),
                                 source="push" if fr.get("fmt") == "push" else "resp",
@@ -2812,6 +2878,7 @@ class KplCollectorService:
                 self._err(f"3001 push decode failed ({len(payload)}B)")
                 return
             quotes = proto.parse_group_quotas(dec)
+            self._note_push_ids(quotes)   # §3.15 (i)：3001 union 观测
             self._stats["pushes"] += 1
             self._emit(KplEvent(type="quotes", ts=time.time(),
                                 source="push" if fr.get("fmt") == "push" else "poll",

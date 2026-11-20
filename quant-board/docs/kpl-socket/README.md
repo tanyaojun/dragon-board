@@ -1798,3 +1798,44 @@ POST、lb 可见清单入面）；`test_3006_hq_subscription_chunked` 改首 chu
 face=32（视口 12+成分股 20）、滚动换面 ✓、hy 页签 13×881 入面 ✓、点选成分股
 20 入面 ✓、回 jx 面替换 ✓；console 3 error 均为重启窗口期 :8000 代理 502
 （环境性瞬态）。实跑：KPL 五文件 226 passed；全量 2961 passed, 6 skipped。
+
+### 3.15 裁决 (i)+(iii)：护栏阈值会话重建 + 组退订语义并行逆向（2026-11-20 午后）
+
+**第 0 步探针与假设修正链（红线 9）**：POST A→推→POST B→stop/start→采样：
+union 823→2 ⇒ 初判「union 连接级、重建清除」；(i) 落地后强制 k=1 实弹：
+内部重建后 union 仍 40 ⇒ 假设修正；decay 探针（A 停订 ~70s 后 leak 20→0）
+实锤 **union=per-id TTL 级（≈60-90s，与 per-stock TTL 同源）**：step-0 的
+「清除」=stop/start 间隔期 TTL 到期，非连接级。(i) 重建真实效果=**当前面
+TTL 刷新 + union 计量归零**；废弃 id 推送滞后 ≤TTL 自然停（非重建即静默）。
+浏览停止 → union 经 TTL 衰减回阈下 → 重建自止（迟滞成立）。
+
+**(iii) 源码结论**：App 402 subId=**cmd 本身**（`SocketPresenter.z(i)`→
+`SocketRepository.n(i)`，i=cmd map 键）→ 本端族退订帧形态 App 忠实；App 3001
+详情页单帧 start=0/count=全量（`mn0.a(F,0,2,0,F.size(),…)`）、readtab 用
+start/count 窗；**无 clear/reset 帧、无「同 cmd 重订即替换」形态**；服务端
+对 3001/3006 组推不响应 402（ack 回声正常）→ 开放逆向题（残留 iii）。
+App 面预算实际靠 TTL 自然过期 + 会话 churn ⇒ (i) = headless 等价机制。
+
+**(i) 护栏形态（用户裁决逐条）**：阈值触发非事件触发——
+`union > k×face`（k=3，`KPL_REBUILD_UNION_K`）或 新 id rate > 预算
+（300/min，`KPL_REBUILD_RATE_BUDGET`）；冷却 ≥90s（`KPL_REBUILD_COOLDOWN_S`）；
+单飞（in-flight 不重入）；重建期间面变更只更新目标面；**复用既有重连路径**
+（`SessionRebuildRequested(OSError)` → `_run_loop` 同一 except；死因
+`rebuild` 独立观测；计划内轮转分支同 eof_clean 不爬退避梯、无 +3s）；
+union 会话级（streaming 起点归零）。开关 `KPL_REBUILD_ENABLED` 默认 1。
+
+**status 观测**：`session_rebuild_n` / `push_union_size` / `push_distinct_rate`
+（60s 滑窗新 id 数）/ `group_face_size` / `rebuild_inflight`。
+
+**代价披露**：重建空窗 ≈setup 1-6s（表体 HTTP 基线兕底=(d) 红利）；每次重建
+setup ≈35 帧；union 高企期间稳态 churn ≤1 次/90s（浏览停止即自止）；废弃 id
+推送滞后 ≤TTL 60-90s（重建≠即时静默，计量与推送解耦披露）。
+
+**实弹留证**：强制 k=1 → rebuild_n=2（第二次恰在冷却期满）、
+death={'rebuild':2}、union 归零复长、inflight 复位；decay 探针 leak 20→0；
+默认 k=3 归还干净进程。守卫 5 用例（阈/迟滞/冷却/单飞/rate/重置+目标面/
+死因非 server-reject/status）。
+
+**残留 (iii 继续)**：服务端 402 对组推无效的真因（ack 另一字段？专用清面
+帧？TTL 唯一缩面？）——若找到根因机制，(i) 阈值重建退化为兕底。
+实跑：KPL 五文件 231 passed；全量 2983 passed, 6 skipped。

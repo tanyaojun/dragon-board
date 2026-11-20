@@ -169,7 +169,12 @@ _service = KplCollectorService(
     sub_unique_id=_SUB_UNIQUE_ID,
     sub_staged=_SUB_STAGED,
     daban_list_pages=_DABAN_LIST_PAGES,
-    pid8_refresh=_PID8_REFRESH)
+    pid8_refresh=_PID8_REFRESH,
+    # §3.15 (i) 护栏重建（2026-11-20 用户裁决：阈值触发+冷却+单飞+复用重连路径）
+    rebuild_enabled=_env_flag("KPL_REBUILD_ENABLED"),
+    rebuild_union_k=int(os.environ.get("KPL_REBUILD_UNION_K", "3") or 3),
+    rebuild_cooldown_s=float(os.environ.get("KPL_REBUILD_COOLDOWN_S", "90") or 90),
+    rebuild_rate_budget=int(os.environ.get("KPL_REBUILD_RATE_BUDGET", "300") or 300))
 
 
 def _get_service() -> KplCollectorService:

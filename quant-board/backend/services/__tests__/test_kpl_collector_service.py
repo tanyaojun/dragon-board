@@ -25,6 +25,7 @@ from backend.services import kpl_socket_protocol as proto  # noqa: E402
 from backend.services.kpl_collector_service import (  # noqa: E402
     AntiCheatError,
     KplCollectorService,
+    SessionRebuildRequested,
     SignSvcAdbCodec,
     SignSvcError,
 )
@@ -2942,6 +2943,58 @@ class TestUnsub402:
         self._acked_zt(svc, "600001", 101, 1)
         svc._sync_unsub_surface()                 # 无池快照 → keep 空
         assert svc._pending_unsub == [101]
+
+
+class TestRebuildGuardrails:
+    """§3.15 (i) 用户裁决护栏：阈值触发（非事件触发）+ 迟滞 + 冷却 +
+    单飞 + 复用既有重连路径（死因 rebuild 非 server-reject）。"""
+
+    def _svc(self, **kw):
+        return KplCollectorService(
+            FakeCodec(), device_id="d",
+            stock_ids=[f"80{i:04d}" for i in range(20)], **kw)
+
+    def test_threshold_hysteresis_cooldown_singleflight(self):
+        svc = self._svc(rebuild_union_k=3, rebuild_cooldown_s=90)
+        now = 1000.0
+        for i in range(60):
+            svc._note_push_ids({"items": [{"stock_id": f"x{i}"}]})
+        assert not svc._rebuild_check(now), "union=60 == k*face=60 不超阈不重建"
+        svc._note_push_ids({"items": [{"stock_id": "x60"}]})
+        assert svc._rebuild_check(now), "union=61 > 60 触发"
+        svc._last_rebuild_ts = now
+        assert not svc._rebuild_check(now + 30), "冷却内不重建（防螺旋）"
+        assert svc._rebuild_check(now + 91), "冷却期满可重建"
+        svc._rebuild_inflight = True
+        assert not svc._rebuild_check(now + 200), "单飞不重入"
+
+    def test_rate_trigger(self):
+        svc = self._svc(rebuild_union_k=100, rebuild_rate_budget=10)
+        for i in range(11):
+            svc._note_push_ids({"items": [{"stock_id": f"r{i}"}]})
+        assert svc._rebuild_check(time.time()), "新 id rate > 预算触发"
+
+    def test_union_reset_and_face_change_during_inflight(self):
+        svc = self._svc()
+        svc._note_push_ids({"items": [{"stock_id": "a"}]})
+        svc._rebuild_inflight = True
+        svc.set_subscriptions(["600519"])
+        assert svc._stock_ids == ["600519"], "重建期间面变更只更新目标面"
+        assert not svc._rebuild_check(time.time()), "in-flight 不重入"
+        svc._reset_push_union()
+        assert svc._push_union == set() and not svc._rebuild_inflight
+
+    def test_death_cause_rebuild_not_server_reject(self):
+        svc = self._svc()
+        cause = svc._classify_death_cause(SessionRebuildRequested("x"))
+        assert cause == "rebuild"
+        assert not svc._is_server_reject(cause), "主动重建无 +3s 罚"
+
+    def test_status_exposes_rebuild_obs(self):
+        st = self._svc().status()
+        for k in ("session_rebuild_n", "push_union_size", "push_distinct_rate",
+                  "group_face_size", "rebuild_inflight"):
+            assert k in st
 
 
 class TestKaMode:

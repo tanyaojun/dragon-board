@@ -232,5 +232,13 @@ timeout→state12 非 server-reject）、红线全过、两张力项零误伤。
   预算披露 402 帧 20→64、单帧 20→1 id。守卫+node 守卫改 (d) 口径；浏览器
   e2e 留证（滚动换面/hy 881/成分股 20/面替换）。终跑：KPL 226 / 全量 2961+6
   skipped 全绿。
+- **六轮（同日午后）：裁决 (i)+(iii)**。第 0 步探针→假设修正链：union 非连接级
+  而是 **per-id TTL 级（60-90s）**（decay 探针实锤）；(i) 护栏阈值重建落地
+  （union>k×face k=3 或 rate>300/min；冷却 90s；单飞；复用重连路径；死因
+  rebuild 不爬梯；union 会话级）；(iii) 源码：App 402 subId=cmd 忠实、无
+  clear/替换帧形态、服务端 402 对组推无效（开放逆向题，(i) 可退兕底）。
+  实弹：强制 k=1 rebuild_n=2 冷却生效、decay leak 20→0。代价披露：重建空窗
+  setup 1-6s（HTTP 基线兕底）、废弃 id 滞后 ≤TTL、稳态 churn ≤1/90s 自止。
+  终跑：KPL 231 / 全量 2983+6 skipped 全绿。
 - **披露**：今日早盘 fc/rt/2103 非 pid8 语料缺口不可恢复；旧 chunk 槽泄漏至会话
   重建（402 列表型 diff 仍关，既有裁决）。
