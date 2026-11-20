@@ -3596,7 +3596,7 @@ function alCaliberChip(){
   if (!sel || !sel.caliber) return '';
   const g = sel.terminalGate || {};
   if (sel.caliber === 'terminal'){
-    return '<span class="chip" title="09:25:40 硬闸门：MBL 撮合终值已到（覆盖 ' + (g.coveredN || 0) + ' 只，缺席 ' + (g.absentN || 0) + ' 只）">终值口径</span>';
+    return '<span class="chip" title="09:25:40 硬闸门：撮合终值已到（MBL主源+腾讯补源，覆盖 ' + (g.coveredN || 0) + ' 只，缺席 ' + (g.absentN || 0) + ' 只）">终值口径</span>';
   }
   return '<span class="chip" title="09:25:40 硬闸门：终值未到，' + (g.absentN || 0) + ' 只缺席——过程口径·试盘强度出榜（pid8 过程量，不回退替代源）">过程口径·终值未到 ' + (g.absentN || 0) + ' 只缺席</span>';
 }
@@ -3673,7 +3673,7 @@ function alRowHtml(r, f){
   // 分层出榜（2026-11-20 任务 C）：终值口径=MBL 撮合终值 pct0925；过程口径=
   // 试盘强度（pid8 过程量，独立命名，不混终值列）；tooltip 逐行披露口径
   const alCalTxt = r.trialStrength
-    ? (r.trialStrength.caliber === 'terminal' ? '终值口径（MBL撮合终值）' : '过程口径·试盘强度（pid8过程量）')
+    ? (r.trialStrength.caliber === 'terminal' ? '终值口径（MBL撮合终值+腾讯补源）' : '过程口径·试盘强度（pid8过程量）')
     : '';
   const trialTxt = r.trialStrength
     ? '竞价强度入选［' + alCalTxt + '］：jj_ratio ' + r.trialStrength.jjRatio + '%（' + (r.trialStrength.jjtier || '') + '），板内强度排名 ' + r.trialStrength.rank + '，板块强度档 ' + (r.trialStrength.btier || '')
@@ -9432,7 +9432,7 @@ function kplPoolRender(view){
 const KPL_BID_TRIO_STATE = {in_pool_matched:'留池·撮合公布', in_pool_pre_match:'留池·窗内未公布',
   dropped_pre_match:'掉池·未收到公布', dropped_post_match:'掉池·已收到公布',
   not_in_auction_pool:'不在竞价榜', no_mbl_series_day:'历史日·无帧档回退'};
-const KPL_BID_TRIO_SRC = {mbl_terminal:'MBL撮合终值', mbl_postmatch:'MBL公布帧', mbl_frozen:'MBL冻结', bid_frozen:'socket终态',
+const KPL_BID_TRIO_SRC = {mbl_terminal:'MBL撮合终值', tencent_open:'腾讯补源·开盘撮合', mbl_postmatch:'MBL公布帧', mbl_frozen:'MBL冻结', bid_frozen:'socket终态',
   series_postmatch:'socket公布帧', mbl_col10_virtual:'col10窗内虚拟', mbl_col10_preexit:'col10掉池前观测',
   bid_virtual:'socket窗内虚拟', bid_preexit_virtual:'socket掉池前观测',
   series_virtual:'series窗内虚拟', series_preexit_virtual:'series掉池前观测',
@@ -10143,7 +10143,7 @@ function atRender(){
       + (AT.nameMiss ? ` · 名称缺失 ${AT.nameMiss} 只` : '')
       + (model.unboarded.length ? ` · 未分板块 ${model.unboarded.length} 只` : '') + fb
       + (AT.trialState && AT.trialState.open0925N != null
-        ? ` · MBL撮合终值 ${AT.trialState.open0925N}/缺 ${AT.trialState.open0925MissingN}` : '')
+        ? ` · 撮合终值 ${AT.trialState.open0925N}${AT.trialState.open0925SupN ? `（腾讯补 ${AT.trialState.open0925SupN}）` : ''}/缺 ${AT.trialState.open0925MissingN}` : '')
       + (AT.trialState && AT.trialState.seriesFirst0915N != null
         ? ` · 0915首帧 ${AT.trialState.seriesFirst0915N}` : '');
   // 2026-11-14 用户裁决：页头长段「数据源：…」描述删除；fail-visible 收敛到

@@ -690,7 +690,7 @@ def run_auction_matched_gate_once(today: str | None = None) -> dict[str, Any]:
     try:
         db = repository_factory.get_runtime_mongodb_database()
         from backend.operations.auction_bidding_direct import collect_auction_matched_gate
-        r = collect_auction_matched_gate(db, today)
+        r = collect_auction_matched_gate(db, today, supplement_enabled=True)
         return {"ok": r.get("state") == "ok", "date": today, "slot": "gate",
                 "n_rows": r.get("n_rows"), "state": r.get("state"),
                 "mode": r.get("mode"), "snapshotAt": r.get("snapshotAt"),
@@ -709,6 +709,9 @@ def run_auction_matched_once(today: str | None = None, *,
     真源=MorningBiddingList 撮合后冻结快照（原盯盘 Type=7 幻影退役，水印占位行实证）；
     供给优先零外呼投影（labeling 链 ~09:26 已落 kpl_morning_bidding_raw），raw 缺档/
     撮合前快照时直采兜底（实时端点，仅返回最近交易日，review B1 day 守卫防错档）。
+    2026-11-20 用户裁决：腾讯补源=MBL 榜外股开盘撮合价（09:26 前终值口径补齐），
+    仅 gate 槽/早盘 upgrade 槽启用（supplement_enabled=True，窗口门 [09:25,09:30)，
+    预算 fix-plan §12）；16:10 自愈不启用（窗外零外呼，保留早盘档补源）。
     2026-11-20 用户裁决：增挂 09:26 早盘槽——早盘即有终值权威，derive 不再独依赖
     16:10 保留缺档自愈（refresh_partial=True：partial/truncated 档重采覆写）。
     直采兜底每次运行只发 1 次请求，目标=最近一个缺档日；更早缺档日=缺席披露
@@ -749,7 +752,8 @@ def run_auction_matched_once(today: str | None = None, *,
                     "state": "no_missing", "message": "近 5 交易日终值档齐全，零外呼"}
         target = missing[-1]   # 最近缺档日 = 端点可服务的最近交易日
         try:
-            r = collect_auction_matched_direct(db, target)
+            r = collect_auction_matched_direct(db, target,
+                                               supplement_enabled=upgrade_gate)
             results.append({"ok": r.get("state") in ("ok", "day_mismatch"),
                             "date": target, "n_rows": r.get("n_rows"),
                             "state": r.get("state"),

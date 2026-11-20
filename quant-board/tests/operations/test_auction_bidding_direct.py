@@ -27,7 +27,7 @@ class FakeMblDb:
     def replace_one(self, q, doc, upsert=False):
         self.docs[q["_id"]] = doc
 
-    def find_one(self, q):
+    def find_one(self, q, projection=None):
         return self.docs.get(q["_id"])
 
 
@@ -603,3 +603,116 @@ def test_run_matched_gate_once_and_morning_upgrade(monkeypatch):
     assert db.docs["2026-11-20"]["snapshotAt"] == "2026-11-20T09:26:20+08:00"
     out3 = S.run_auction_matched_once(today="2026-11-20")
     assert out3["state"] == "no_missing"
+
+
+# ── 腾讯补源（2026-11-20 用户裁决：MBL 榜外股 09:26 前补开盘撮合价/涨幅）──
+
+def _sup_now():
+    import datetime as _dt
+    return _dt.datetime(2026, 11, 20, 9, 25, 35,
+                        tzinfo=_dt.timezone(_dt.timedelta(hours=8)))
+
+
+def test_supplement_matched_from_tencent_ok(monkeypatch):
+    """缺口=宇宙−covered；腾讯快照 → 终值合同行；缺价股缺席不猜；missing 留痕。"""
+    monkeypatch.setattr(M, "_trial_universe",
+                        lambda db_, date_: ["603030", "600001", "600002"])
+    monkeypatch.setattr(M, "_tencent_snapshot", lambda codes: {"items": {
+        "603030": {"bidding_pct": -9.83, "price": 2.11, "bidding_amount": 2.14e8,
+                   "bidding_turnover": 1.2, "source": "tencent_auction"},
+        "600001": {"bidding_pct": None, "price": None},
+        "600002": {"bidding_pct": 5.0, "price": 10.0}}})
+    sup = M.supplement_matched_from_tencent(FakeMatchedDb(), "2026-11-20",
+                                            covered_codes=["600002"],
+                                            now=_sup_now())
+    assert sup["state"] == "ok" and sup["source"] == "tencent_open"
+    assert sup["n_requested"] == 2 and sup["n_rows"] == 1
+    r = sup["rows"]["603030"]
+    assert r["pct"] == -9.83 and r["price"] == 2.11
+    assert r["amount"] == 2.14e8 and r["turnover"] == 1.2 and r["end_time"] is None
+    assert sup["missing"] == ["600001"]   # 撮合价未更新 → 缺席披露
+
+
+def test_supplement_window_gate_zero_call(monkeypatch):
+    """窗口门 [09:25,09:30)：窗外（16:10 自愈/夜间）一律零外呼。"""
+    import datetime as _dt
+    monkeypatch.setattr(M, "_tencent_snapshot",
+                        lambda codes: (_ for _ in ()).throw(
+                            AssertionError("窗外不得外呼")))
+    sup = M.supplement_matched_from_tencent(
+        FakeMatchedDb(), "2026-11-20", covered_codes=[],
+        now=_dt.datetime(2026, 11, 20, 16, 10,
+                         tzinfo=_dt.timezone(_dt.timedelta(hours=8))))
+    assert sup["state"] == "out_of_window" and sup["rows"] == {}
+
+
+def test_supplement_no_missing_zero_call(monkeypatch):
+    monkeypatch.setattr(M, "_trial_universe",
+                        lambda db_, date_: ["603030"])
+    monkeypatch.setattr(M, "_tencent_snapshot",
+                        lambda codes: (_ for _ in ()).throw(
+                            AssertionError("无缺口不得外呼")))
+    sup = M.supplement_matched_from_tencent(FakeMatchedDb(), "2026-11-20",
+                                            covered_codes=["603030"],
+                                            now=_sup_now())
+    assert sup["state"] == "no_missing" and sup["n_rows"] == 0
+
+
+def test_supplement_batch_split(monkeypatch):
+    """批量 100 码/请求：250 缺码 → 3 批。"""
+    calls = []
+    monkeypatch.setattr(M, "_trial_universe",
+                        lambda db_, date_: [f"{600000 + i}" for i in range(250)])
+    monkeypatch.setattr(M, "_tencent_snapshot",
+                        lambda codes: (calls.append(len(codes)),
+                                       {"items": {c: {"bidding_pct": 1.0,
+                                                      "price": 2.0}
+                                                  for c in codes}})[1])
+    sup = M.supplement_matched_from_tencent(FakeMatchedDb(), "2026-11-20",
+                                            covered_codes=[], now=_sup_now())
+    assert calls == [100, 100, 50] and sup["n_rows"] == 250
+
+
+def test_persist_supplement_write_and_preserve():
+    """补源行落库；no_items/None 不覆写既有补源行（早盘档不被后续槽清掉）。"""
+    db = FakeMblDb()
+    res = {"state": "ok", "rows": M.parse_mbl_rows([_row("603324")]),
+           "n_rows": 1, "pages": 1, "day": "2026-11-19"}
+    sup_ok = {"state": "ok", "source": "tencent_open", "n_requested": 1,
+              "n_rows": 1, "rows": {"600100": {"pct": -9.83, "price": 2.11,
+                                               "amount": None, "turnover": None,
+                                               "end_time": None}},
+              "missing": [], "fetchedAt": "2026-11-20T09:25:36+08:00"}
+    M.persist_auction_matched(db, "2026-11-19", res, supplement=sup_ok)
+    doc = db.docs["2026-11-19"]
+    assert doc["supplement_rows"]["600100"]["pct"] == -9.83
+    assert doc["supplement_state"]["state"] == "ok"
+    # no_items：rows 保留，state 更新（fail-visible 只透出不在库行）
+    sup_none = {**sup_ok, "state": "no_items", "n_rows": 0, "rows": {}}
+    M.persist_auction_matched(db, "2026-11-19", res, supplement=sup_none)
+    doc = db.docs["2026-11-19"]
+    assert doc["supplement_rows"]["600100"]["pct"] == -9.83
+    assert doc["supplement_state"]["state"] == "no_items"
+    # supplement=None（未启用链）：整字段原样保留
+    M.persist_auction_matched(db, "2026-11-19", res)
+    doc = db.docs["2026-11-19"]
+    assert doc["supplement_rows"]["600100"]["pct"] == -9.83
+    assert doc["supplement_state"]["state"] == "no_items"
+
+
+def test_collect_gate_supplement_enabled_end_to_end(monkeypatch):
+    """闸门槽 supplement_enabled=True：帧投影主源 + 腾讯补源榜外缺口，同档落库。"""
+    monkeypatch.setattr(M, "_in_tencent_supplement_window", lambda now=None: True)
+    monkeypatch.setattr(M, "_trial_universe",
+                        lambda db_, date_: ["603324", "603030"])
+    monkeypatch.setattr(M, "_tencent_snapshot", lambda codes: {"items": {
+        "603030": {"bidding_pct": -9.83, "price": 2.11,
+                   "bidding_amount": None, "bidding_turnover": None}}})
+    db = FakeFrameDb(frames=[_frame("2026-11-20T09:25:34+08:00")])
+    out = M.collect_auction_matched_gate(db, "2026-11-20", supplement_enabled=True)
+    assert out["state"] == "ok" and out["supplement"]["n_rows"] == 1
+    doc = db.docs["2026-11-20"]
+    assert doc["mode"] == "mbl_series_gate_projection"
+    assert doc["rows"]["603324"]["pct"] == 10            # 主源不动
+    assert doc["supplement_rows"]["603030"]["pct"] == -9.83   # 榜外补源
+    assert doc["supplement_state"]["source"] == "tencent_open"

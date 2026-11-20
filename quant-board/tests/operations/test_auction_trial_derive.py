@@ -50,12 +50,13 @@ class FakeSeriesDb:
     （bk_name join）+ kpl_auction_matched（Type=7 终值）。"""
 
     def __init__(self, doc=None, mbl_rows=None, mbl_prev=None,
-                 bid_items=None, matched=None):
+                 bid_items=None, matched=None, supplement=None):
         self.series = FakeSeriesCol()
         if doc:
             seed_series_legacy(self.series, doc)
         self.mbl = {"rows": mbl_rows} if mbl_rows is not None else None
-        self.matched = {"rows": matched} if matched is not None else None
+        self.matched = ({"rows": matched, "supplement_rows": supplement}
+                        if (matched is not None or supplement is not None) else None)
         self.mbl_prev = {"rows": mbl_prev} if mbl_prev is not None else None
         self.bid_items = bid_items
 
@@ -487,3 +488,38 @@ def test_derive_open0925_matched_single_source():
     assert r["pct0925"] == 2.27 and r["p0925"] == 4.50
     assert r["open0925Src"] == "mbl_terminal"
     assert state["open0925N"] == 1 and state["open0925MissingN"] == 0
+
+
+# ── 腾讯补源（2026-11-20 用户裁决：MBL 榜外股 09:26 前补开盘撮合价）──
+
+def test_derive_tencent_supplement_absent_mbl():
+    """MBL 榜外股（603030 类掉池）→ pct0925/jj_percent 来自 supplement_rows，
+    open0925Src="tencent_open" 逐股披露；成交额/换手同源；state.open0925SupN 计数。"""
+    sup = {"605255": {"pct": -9.83, "price": 2.11, "amount": 1.2e7,
+                      "turnover": 0.4, "end_time": None}}
+    rows, state = M.derive_trial_rows_from_series(
+        FakeSeriesDb(_doc(), _mbl_rows(), supplement=sup), "2026-11-17")
+    r = rows["605255"]
+    assert r["pct0925"] == -9.83 and r["p0925"] == 2.11
+    assert r["open0925Src"] == "tencent_open"
+    assert r["jj_percent"] == -9.83 and r["jjSource"] == "tencent_open"
+    assert r["jj_amount"] == 1.2e7 and r["jjAmountSrc"] == "tencent_open"
+    assert r["jj_turnover"] == 0.4 and r["jjTurnoverSrc"] == "tencent_open"
+    assert r["jjFrozen"] is True
+    assert state["open0925N"] == 1 and state["open0925SupN"] == 1
+    assert state["open0925MissingN"] == 0
+
+
+def test_derive_tencent_supplement_mbl_priority():
+    """主源优先：同股 MBL 与补源同时在场 → MBL 终值胜，补源不消费（SupN=0）。"""
+    matched = {"605255": {"pct": 0.0, "price": 4.40, "amount": 1.925e7,
+                          "turnover": 0.58, "end_time": "09:25:00"}}
+    sup = {"605255": {"pct": 9.99, "price": 4.40, "amount": 9e9,
+                      "turnover": 9.0, "end_time": None}}
+    rows, state = M.derive_trial_rows_from_series(
+        FakeSeriesDb(_doc(), _mbl_rows(), matched=matched, supplement=sup),
+        "2026-11-17")
+    r = rows["605255"]
+    assert r["pct0925"] == 0.0 and r["open0925Src"] == "mbl_terminal"
+    assert r["jj_amount"] == 1.925e7 and r["jjAmountSrc"] == "mbl_terminal"
+    assert state["open0925SupN"] == 0

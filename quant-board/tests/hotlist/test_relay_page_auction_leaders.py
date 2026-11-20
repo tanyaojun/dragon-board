@@ -190,7 +190,9 @@ def test_trial_two_pct_columns_20261118(html):
     assert "stockSort: {key: 'aucPctN', dir: -1}" in html, "默认排序键与竞价涨幅列一致"
     assert "openSrc: r.open0925Src" in fn
     assert "open0925TdxN" not in fn, "TDX 应急退役（2026-11-20 单主链裁决）"
-    assert "MBL撮合终值 ${AT.trialState.open0925N}/缺 ${AT.trialState.open0925MissingN}" in fn
+    assert "撮合终值 ${AT.trialState.open0925N}" in fn
+    assert "腾讯补 ${AT.trialState.open0925SupN}" in fn
+    assert "/缺 ${AT.trialState.open0925MissingN}" in fn
     # 子标签已删（用户裁决）：单元格只留值，不再渲染源标签
     assert "kpl-sub>首帧" not in fn and "KPL_BID_TRIO_SRC[r.jjTurnoverSrc]" not in fn
 
@@ -216,7 +218,7 @@ def test_trial_state_coverage_in_stats(html):
     """review n4：trialState 0925/0915 覆盖计数进页头（fail-visible 页面层补齐）。"""
     assert "AT.trialState = (r && r.trialState) || null;" in html
     fn = _fn(html, "atRender")
-    assert "MBL撮合终值" in fn and "0915首帧" in fn and "seriesFirst0915N" in fn
+    assert "撮合终值" in fn and "腾讯补" in fn and "0915首帧" in fn and "seriesFirst0915N" in fn
     assert "0915存档" not in fn, "0915 死计数器已随 3006 退役删除（review M1）"
 
 
@@ -250,8 +252,14 @@ def test_trial_caliber_disclosure_20261120(html):
     """分层出榜（任务 C）：逐行 tooltip 披露终值/过程口径；筛选栏闸门 chip
     （终值未到显式 X 只缺席）；过程口径独立命名不混终值列。"""
     assert "function alCaliberChip()" in html
-    assert "终值口径（MBL撮合终值）" in html
+    assert "终值口径（MBL撮合终值+腾讯补源）" in html
     assert "过程口径·试盘强度（pid8过程量）" in html
     assert "过程口径·终值未到 " in html and "只缺席" in html
     fn = _fn(html, "alRenderBar")
     assert "alCaliberChip()" in fn
+
+
+def test_tencent_open_supplement_disclosure_20261120(html):
+    """腾讯补源（2026-11-20 用户裁决）：SRC 映射 + 页头补源计数 + 口径披露同轮更新。"""
+    assert "tencent_open:" in html and "腾讯补源" in html
+    assert "open0925SupN" in html

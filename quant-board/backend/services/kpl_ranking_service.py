@@ -908,7 +908,8 @@ _AUCTION_SNAP_TTL_SECONDS = 30.0
 def get_auction_snapshot_tencent(codes: List[str]) -> Dict[str, Any]:
     """腾讯 qt.gtimg.cn 实时行情批量快照 → 竞价六件套同构字段（竞价窗口内语义）。
 
-    09:25–09:30 内：现价=竞价匹配价、成交额=竞价成交额、换手=竞价换手、
+    09:25–09:30 内：现价=竞价匹配价（item["price"]，matched 补源消费）、
+    成交额=竞价成交额、换手=竞价换手、
     外盘-内盘=竞价主动净量。字段表 2026-11-13 实测：3=现价 4=昨收 7=外盘(手)
     8=内盘(手) 9/10=买一价/量(手) 32=涨跌% 37=成交额(万) 38=换手%。
     涨停委买额仅涨停判定时出（买一量×买一价；非涨停不伪装封单）；涨跌带与涨停价
@@ -960,6 +961,7 @@ def get_auction_snapshot_tencent(codes: List[str]) -> Dict[str, Any]:
         if price is None or prev_close is None or price <= 0 or prev_close <= 0:
             continue                            # 原料残缺：不猜（fail-visible）
         item: Dict[str, Any] = {"source": "tencent_auction"}
+        item["price"] = price   # 2026-11-20 增量字段：现价（窗内=竞价撮合价），matched 补源消费
         if pct is not None:
             item["bidding_pct"] = pct
         if amt_wan is not None:

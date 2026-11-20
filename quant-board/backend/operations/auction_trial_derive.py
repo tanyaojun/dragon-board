@@ -12,7 +12,8 @@
   快照**（kpl_auction_matched，2026-11-20 App 源码定案：MorningBiddingList 撮合后
   col5/col2；原 Type=7 幻影退役）。**2026-11-20 用户裁决：其他兜底替代源删除**——
   TDX open_pct 应急链整链退役（代码+字段归档删除）；不回退窗内 MBL/bid/末帧观测值
-  （过程量≠开盘）；非 MBL 覆盖股缺位如实 None + open0925Src 披露（缺席优于替代源）；
+  （过程量≠开盘）；MBL 榜外股=腾讯补源（2026-11-20 用户裁决，open0925Src=
+  "tencent_open" 逐股披露）；两源皆缺位股如实 None（缺席优于替代源）；
   掉池股早退值=App 同屏口径（披露）；jjSource/jjFrozen 逐行披露
 - pct0915 = 竞价涨幅（09:15 竞价，与 09:25 开盘涨幅两时点分列展示）：权威=pid8
   序列首帧 bidding_pct（3006 退役；B 后 ≤09:15:10，3s 粒度披露）；p0915=首帧 price
@@ -156,9 +157,14 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
     # 跨会话合同：rows[code]={pct,price,amount,turnover,end_time}（pct=撮合终值；
     # price 仅快照<09:30 在场；掉池股早退值=App 同屏口径披露）。
     matched: dict = {}
+    matched_sup: dict = {}
     try:
-        mdoc = db["kpl_auction_matched"].find_one({"_id": date}, {"rows": 1}) or {}
+        mdoc = db["kpl_auction_matched"].find_one(
+            {"_id": date}, {"rows": 1, "supplement_rows": 1}) or {}
         matched = mdoc.get("rows") or {}
+        # 腾讯补源（2026-11-20 用户裁决）：MBL 榜外股开盘撮合价/涨幅；
+        # 主源优先（同股 MBL 在场时补源行不消费），逐股 open0925Src="tencent_open" 披露
+        matched_sup = mdoc.get("supplement_rows") or {}
     except Exception:  # noqa: BLE001 — 读失败不阻断（缺位+披露）
         matched = {}
     # 竞价三字段单一投影层（2026-11-19 用户裁决：净额/成交额/换手状态门投影，
@@ -186,6 +192,7 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
     float_n = 0
     frozen_n = 0
     open_n = 0
+    open_sup_n = 0
     first0915_n = 0
     for code, f in facts.items():
         first, last, mx = f.get("first"), f.get("last"), f.get("max")
@@ -215,12 +222,23 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             float_n += 1
         c6 = str(code)[-6:]
         mt = matched.get(c6) or {}
-        # 开盘涨幅（09:25 撮合开盘）单主链=MBL 撮合终值（2026-11-20 用户裁决：
-        # TDX 应急/窗内观测回退全删）；非覆盖股缺位 None（缺席优于替代源）
-        open_pct = _f(mt.get("pct"))
-        # 半缺位防制：price 仅在 pct 在场时顺带取（pct 缺=整行缺席披露）
-        open_pr = _f(mt.get("price")) if open_pct is not None else None
-        open_src = "mbl_terminal" if open_pct is not None else None
+        st = matched_sup.get(c6) or {}
+        # 开盘涨幅（09:25 撮合开盘）主源=MBL 撮合终值（2026-11-20 用户裁决：
+        # TDX 应急/窗内观测回退全删）；MBL 榜外股=腾讯补源（2026-11-20 用户裁决：
+        # 09:26 前补开盘撮合价，qt.gtimg 窗口实测语义，supplement_state 审计）；
+        # 两源皆缺位 → None（缺席披露）
+        if _f(mt.get("pct")) is not None:
+            open_pct = _f(mt.get("pct"))
+            # 半缺位防制：price 仅在 pct 在场时顺带取（pct 缺=整行缺席披露）
+            open_pr = _f(mt.get("price"))
+            open_src = "mbl_terminal"
+        elif _f(st.get("pct")) is not None:
+            open_pct = _f(st.get("pct"))
+            open_pr = _f(st.get("price"))
+            open_src = "tencent_open"
+            open_sup_n += 1
+        else:
+            open_pct = open_pr = open_src = None
         if open_src is not None:
             open_n += 1
         # jj_percent 与开盘涨幅同链（终值语义独立于 trio 投影，见头注）
@@ -235,6 +253,12 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             jj_amt_src = "mbl_terminal" if jj_amt is not None else None
             jj_tur = _f(mt.get("turnover"))
             jj_tur_src = "mbl_terminal" if jj_tur is not None else None
+        elif _f(st.get("amount")) is not None or _f(st.get("turnover")) is not None:
+            # 腾讯补源成交额/换手（field37/38 窗口实测语义，来源逐股披露）
+            jj_amt = _f(st.get("amount"))
+            jj_amt_src = "tencent_open" if jj_amt is not None else None
+            jj_tur = _f(st.get("turnover"))
+            jj_tur_src = "tencent_open" if jj_tur is not None else None
         elif fact is not None:
             jj_amt = fact["bidding_amount"]
             jj_amt_src = fact["bidding_amount_src"]
@@ -287,6 +311,7 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
            "firstAddN": first_add_n, "floatJoinedN": float_n,
            "frozenJoinedN": frozen_n,
            "open0925N": open_n,
+           "open0925SupN": open_sup_n,
            "open0925MissingN": len(rows) - open_n,
            "seriesFirst0915N": first0915_n,
            "trioCensus": trio_census, "trioState": trio_state}

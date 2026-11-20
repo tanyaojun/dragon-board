@@ -314,3 +314,34 @@ open_pct 种子 → _seed_matched（kpl_auction_matched）；relay 断言 TdxN �
   明日首跑冻结将带 caliber 且 frozenAt≤09:25:4x）。今日 leader 不 force 重跑（冻结
   人群不动，明日全链生效）。
 - 提交：main 单提交（hash 见 git log）。
+
+## 12. 腾讯补源（2026-11-20 午后用户裁决：09:26 前补开盘撮合价/涨幅）
+
+**裁决**：MBL 主源不变（§10 单主链），新增腾讯补源=MBL 榜外股开盘撮合价/涨幅，
+09:26 前生效——终值口径榜覆盖扩到「MBL 榜 ∪ 腾讯快照」并集（603030 类掉池股
+由此补齐：MBL 成员制不回收 + pid8 掉池断流双盲区，读数榜对拍实证真值存在）。
+
+**红线 9 语义依据（非盲探）**：`get_auction_snapshot_tencent`（kpl_ranking_service，
+2026-11-13 实测台账预登记 §5）：09:25–09:30 窗口内 qt.gtimg.cn field3 现价=竞价
+撮合价（=开盘撮合成交价）、field32=涨跌%、field37=竞价成交额、field38=换手%。
+旁证：本日 603030 全筑股份今开 2.11/昨收 2.34 → -9.83%（腾讯行情人工对拍）与
+读数榜 jj_percent 逐值吻合。**窗口门 [09:25,09:30) 硬制**：窗外（16:10 自愈/
+夜间补跑）零外呼——盘后现价=连续竞价价≠开盘撮合价，语义合同仅窗内成立。
+
+**实现**：
+- `supplement_matched_from_tencent`（auction_bidding_direct）：缺口=试盘宇宙
+  （序列∪MBL raw）− MBL covered；批量 100 码/请求；缺价股缺席不猜（missing 留痕）；
+  行合同与 matched 同形 {pct,price,amount,turnover,end_time=None}。
+- 落库：kpl_auction_matched 增 `supplement_rows`/`supplement_state`/
+  `supplementUpdatedAt`（MBL rows 主源不动）；**保留语义**：no_items/out_of_window
+  不覆写既有补源行（早盘档不被 16:10 自愈清掉），supplement=None 整字段不动。
+- derive：pct0925/jj_percent/jj_amount/jj_turnover 补源分支，
+  `open0925Src="tencent_open"` 逐股披露 + state.`open0925SupN`；**主源优先**
+  （同股 MBL 在场补源不消费）。半缺位防制不变。
+- 槽位：仅 09:25:35 闸门槽 + 09:26 早盘 upgrade 槽启用（supplement_enabled=True）；
+  16:10 自愈不启用。
+- relay：KPL_BID_TRIO_SRC 增 tencent_open；页头「撮合终值 X（腾讯补 N）/缺 Y」；
+  终值口径 tooltip「MBL撮合终值+腾讯补源」。
+- 测试：补源函数 5 例（ok/窗口门/无缺口/分批/落库保留）+ 端到端 1 例 +
+  derive 2 例（补源消费/主源优先）+ relay 披露；全量 **5374 passed / 0 failed**。
+- 生产验证：（待填）。提交：main 单提交。

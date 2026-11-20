@@ -327,9 +327,111 @@ def project_matched_from_mbl_raw(db: Any, date: str) -> dict[str, Any] | None:
                           "snapshotAt": str(doc.get("fetchedAt"))}]}
 
 
-def persist_auction_matched(db: Any, date: str, result: dict[str, Any]) -> dict[str, Any]:
+# ── 腾讯补源（2026-11-20 用户裁决：MBL 榜外股 09:26 前补开盘撮合价/涨幅）──
+# 红线 9 语义依据：get_auction_snapshot_tencent 2026-11-13 实测台账（预登记 §5）：
+# 09:25–09:30 窗口内 field3 现价=竞价撮合价（开盘撮合成交价）、field32=涨跌%、
+# field37=竞价成交额、field38=换手%——本日 603030 全筑股份人工对拍
+# （今开 2.11/昨收 2.34 → -9.83% = 读数榜 jj_percent 逐值吻合）旁证同源语义。
+# 频控预算（红线 10）：仅 gate(09:25:35)/早盘 upgrade(09:26:20) 两槽启用，窗口门
+# [09:25,09:30) 内各 1 轮；批量 100 码/请求（qt.gtimg.cn 逗号合拼），
+# 宇宙≤~400 → 最坏 4 请求/轮 × 2 轮 = ≤8 发/日；30s TTL 去重复用。
+_TENCENT_SUPPLEMENT_BATCH = 100
+
+
+def _f(v: Any) -> float | None:
+    """float 消毒（NaN/Inf→None，与 auction_trial_derive._f 同口径，不伪装 0）。"""
+    import math
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def _tencent_snapshot(codes: list[str]) -> dict[str, Any]:
+    """薄包装（lazy import 防环；测试 monkeypatch 点）。"""
+    from backend.services.kpl_ranking_service import get_auction_snapshot_tencent
+    return get_auction_snapshot_tencent(codes)
+
+
+def _trial_universe(db: Any, date: str) -> list[str]:
+    """试盘宇宙（序列∪MBL raw，纯库读；测试 monkeypatch 点）。"""
+    from backend.services.market.trial_quote_supplement import trial_universe_codes
+    return trial_universe_codes(db, date)
+
+
+def _in_tencent_supplement_window(now: Any = None) -> bool:
+    """窗口门 [09:25,09:30) CST：field3/32 竞价撮合语义实测合同仅在此窗成立；
+    窗外（16:10 自愈/夜间补跑）一律零外呼（盘后现价=连续竞价价≠开盘撮合价）。"""
+    dt = now or datetime.now(_TZ_CST)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=_TZ_CST)
+    dt = dt.astimezone(_TZ_CST)
+    secs = dt.hour * 3600 + dt.minute * 60 + dt.second
+    return 9 * 3600 + 25 * 60 <= secs < 9 * 3600 + 30 * 60
+
+
+def supplement_matched_from_tencent(db: Any, date: str, *,
+                                    covered_codes: Any = (),
+                                    now: Any = None) -> dict[str, Any]:
+    """MBL 榜外股开盘撮合价/涨幅补源 → 终值合同行（不触 MBL rows 主源）。
+
+    缺口=试盘宇宙（序列∪MBL raw）− MBL covered；603030 类掉池股由此补齐
+    （MBL 成员制不回收 + pid8 掉池断流的双盲区，读数榜对拍实证存在真值）。
+    窗外/宇宙读失败/腾讯失败/无码 → 结构化 state 零行（fail-visible，不伪装）。
+    行合同与 matched 同形 {pct,price,amount,turnover,end_time=None}；来源披露在
+    doc.supplement_state（库）与 derive open0925Src="tencent_open"（读口逐股）。"""
+    if not _in_tencent_supplement_window(now):
+        return {"state": "out_of_window", "source": "tencent_open",
+                "n_requested": 0, "n_rows": 0, "rows": {}, "missing": []}
+    try:
+        universe = _trial_universe(db, date)
+    except Exception as exc:  # noqa: BLE001 — 宇宙读失败不外呼，结构化透出
+        return {"state": f"universe_read_failed:{type(exc).__name__}",
+                "source": "tencent_open", "n_requested": 0, "n_rows": 0,
+                "rows": {}, "missing": []}
+    missing = sorted({str(c)[-6:] for c in universe or []}
+                     - {str(c)[-6:] for c in covered_codes})
+    if not missing:
+        return {"state": "no_missing", "source": "tencent_open",
+                "n_requested": 0, "n_rows": 0, "rows": {}, "missing": []}
+    rows: dict[str, dict] = {}
+    unparsed: list[str] = []
+    for i in range(0, len(missing), _TENCENT_SUPPLEMENT_BATCH):
+        chunk = missing[i:i + _TENCENT_SUPPLEMENT_BATCH]
+        try:
+            snap = _tencent_snapshot(chunk)
+        except Exception:  # noqa: BLE001 — 单批失败隔离，缺码照记
+            unparsed.extend(chunk)
+            continue
+        items = (snap or {}).get("items") or {}
+        for c in chunk:
+            it = items.get(c)
+            pct = _f(it.get("bidding_pct")) if it else None
+            if pct is None:
+                unparsed.append(c)   # 撮合价未更新/畸形行 → 缺席不猜
+                continue
+            rows[c] = {"pct": pct,
+                       "price": _f(it.get("price")) if it else None,
+                       "amount": _f(it.get("bidding_amount")) if it else None,
+                       "turnover": _f(it.get("bidding_turnover")) if it else None,
+                       "end_time": None}
+    state = "ok" if rows else "no_items"
+    return {"state": state, "source": "tencent_open",
+            "n_requested": len(missing), "n_rows": len(rows), "rows": rows,
+            "missing": unparsed,
+            "fetchedAt": datetime.now(_TZ_CST).isoformat(timespec="seconds")}
+
+
+def persist_auction_matched(db: Any, date: str, result: dict[str, Any],
+                            supplement: dict[str, Any] | None = None) -> dict[str, Any]:
     """终值日档落库（_id=date）。ok 照写（含空档事实）；部分 rows 也写(partial)；
-    非 ok 且 0 行不写（不覆盖既有好档）。"""
+    非 ok 且 0 行不写（不覆盖既有好档）。
+
+    supplement（2026-11-20 用户裁决：腾讯补源）：有 rows 写 supplement_rows/
+    supplement_state（单写者=:8001 gate/早盘槽）；补源缺席/失败（no_items/
+    out_of_window 等）→ 保留既有 supplement 字段（早盘档不被 16:10 自愈覆写，
+    fail-visible：state 只透出不在库）。supplement=None（未启用链）整字段不动。"""
     price_valid = bool(result.get("priceValid", True))
     rows = _matched_terminal_rows(result.get("rows") or {}, price_valid=price_valid)
     state = result.get("state")
@@ -344,13 +446,33 @@ def persist_auction_matched(db: Any, date: str, result: dict[str, Any]) -> dict[
            "truncated": bool(result.get("truncated")),
            "attempts": result.get("attempts") or [],
            "fetchedAt": now, "updatedAt": now}
+    old = db[COLLECTION_AUCTION_MATCHED].find_one(
+        {"_id": date},
+        {"supplement_rows": 1, "supplement_state": 1, "supplementUpdatedAt": 1}) or {}
+    if supplement is not None:
+        doc["supplement_state"] = {k: supplement.get(k)
+                                   for k in ("state", "source", "n_requested",
+                                             "n_rows", "missing", "fetchedAt")}
+        if supplement.get("rows"):
+            doc["supplement_rows"] = supplement["rows"]
+            doc["supplementUpdatedAt"] = now
+        else:   # 无新补源行 → 保留既有补源行（早盘档不被后续槽覆写）
+            if "supplement_rows" in old:
+                doc["supplement_rows"] = old["supplement_rows"]
+            if "supplementUpdatedAt" in old:
+                doc["supplementUpdatedAt"] = old["supplementUpdatedAt"]
+    else:   # 未启用补源链 → 整字段原样保留
+        for k in ("supplement_rows", "supplement_state", "supplementUpdatedAt"):
+            if k in old:
+                doc[k] = old[k]
     db[COLLECTION_AUCTION_MATCHED].replace_one({"_id": date}, doc, upsert=True)
     return {"ok": True, "collection": COLLECTION_AUCTION_MATCHED, "n_rows": len(rows),
             "partial": partial, "state": state}
 
 
 def collect_auction_matched_direct(db: Any, date: str, *,
-                                   allow_projection: bool = True) -> dict[str, Any]:
+                                   allow_projection: bool = True,
+                                   supplement_enabled: bool = False) -> dict[str, Any]:
     """采集+落库一体（09:26 早盘槽 / 16:10 自愈挂链调用；dry-run 由调用方短路）。
 
     供给顺序（2026-11-20 App 源码定案）：①零外呼投影（raw 冻结快照≥09:25）→
@@ -369,11 +491,15 @@ def collect_auction_matched_direct(db: Any, date: str, *,
             now = datetime.now(_TZ_CST)
             result["mode"] = "direct_fetch"
             result["priceValid"] = (now.hour * 60 + now.minute) < 9 * 60 + 30
-    return _finalize_matched(db, date, result)
+    return _finalize_matched(db, date, result, supplement_enabled=supplement_enabled)
 
 
-def _finalize_matched(db: Any, date: str, result: dict[str, Any]) -> dict[str, Any]:
-    """day 守卫 + 落库（collect/gate 共用单实现；review B1 防错档污染）。"""
+def _finalize_matched(db: Any, date: str, result: dict[str, Any], *,
+                      supplement_enabled: bool = False) -> dict[str, Any]:
+    """day 守卫 + 落库（collect/gate 共用单实现；review B1 防错档污染）。
+
+    supplement_enabled 仅由 :8001 gate/早盘槽传 True（腾讯补源两槽预算登记，
+    fix-plan §12）；测试/其他路径默认 False=补源整链不启用零外呼。"""
     out = {k: result.get(k) for k in ("state", "n_rows", "pages", "day", "time",
                                       "message", "mode", "snapshotAt")
            if result.get(k) is not None}
@@ -390,7 +516,14 @@ def _finalize_matched(db: Any, date: str, result: dict[str, Any]) -> dict[str, A
             out["requested"] = date
             out["message"] = "MBL 实时端点仅返回最近交易日数据，请求日≠返回日不落库（防错档污染）"
         else:
-            out["persistState"] = persist_auction_matched(db, date, result)
+            sup = None
+            if supplement_enabled:
+                sup = supplement_matched_from_tencent(
+                    db, date, covered_codes=sorted((result.get("rows") or {}).keys()))
+                out["supplement"] = {k: sup.get(k)
+                                     for k in ("state", "n_requested", "n_rows", "missing")}
+            out["persistState"] = persist_auction_matched(db, date, result,
+                                                          supplement=sup)
     return out
 
 
@@ -436,7 +569,8 @@ def project_matched_from_mbl_frame(db: Any, date: str) -> dict[str, Any] | None:
                           "snapshotAt": iso}]}
 
 
-def collect_auction_matched_gate(db: Any, date: str) -> dict[str, Any]:
+def collect_auction_matched_gate(db: Any, date: str, *,
+                                 supplement_enabled: bool = False) -> dict[str, Any]:
     """09:25:35 闸门槽供给（2026-11-20 任务 A/C：09:25:40 硬闸门前提）。
 
     ①撮合后帧投影（常态零外呼——archiver 60s 轮询帧实测 09:25:34 终值全量）→
@@ -444,8 +578,8 @@ def collect_auction_matched_gate(db: Any, date: str) -> dict[str, Any]:
     """
     result = project_matched_from_mbl_frame(db, date)
     if result is not None:
-        return _finalize_matched(db, date, result)
-    return collect_auction_matched_direct(db, date)
+        return _finalize_matched(db, date, result, supplement_enabled=supplement_enabled)
+    return collect_auction_matched_direct(db, date, supplement_enabled=supplement_enabled)
 
 
 def load_auction_matched(db: Any, date: str) -> dict[str, dict] | None:
