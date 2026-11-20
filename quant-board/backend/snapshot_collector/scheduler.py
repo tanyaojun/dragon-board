@@ -587,6 +587,11 @@ _AUCTION_LEADER_MAX_ATTEMPTS = 3
 _AUCTION_LEADER_RETRY_AFTER = datetime.timedelta(minutes=5)
 # 当日结局回填时点（16:10 盘后：daban pool 日档已收全；零 token，lookback 自愈）
 _AUCTION_LEADER_SETTLE_AT = datetime.time(16, 10)
+# 盯盘 Type=7 早盘槽（2026-11-20 用户裁决）：09:25:00 撮合完成后 09:26 一发
+# （实时端点，App 盯盘页早盘即用，残留文档源码依据）——早盘即有终值权威，
+# derive 开盘涨幅不再独依赖 TDX 应急（TDX 取数门 09:30，09:26–09:30 非池股缺席披露）。
+# 16:10 保留缺档/partial 档自愈（已有完好档跳过零外呼）；预算 ≤2 发/日，_post_form ≥2s 锁。
+_AUCTION_MATCHED_MORNING_AT = datetime.time(9, 26)
 
 
 def _parse_iso(v: Any) -> datetime.datetime | None:
@@ -874,6 +879,21 @@ async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
                                         json.dumps(theme_result, ensure_ascii=False,
                                                    default=str)[:200])
                             break
+                # 盯盘 Type=7 撮合终值早盘槽（2026-11-20 用户裁决，09:26，advisory）；
+                # 重启补跑安全：run 内已有完好档跳过零外呼（doc 存在性幂等）。
+                if now.time() >= _AUCTION_MATCHED_MORNING_AT:
+                    mtm_key = "auction_matched_morning"
+                    if mtm_key not in state["done"]:
+                        state["done"].add(mtm_key)
+                        from backend.operations.schedule import run_auction_matched_once
+                        mtm_result = await asyncio.to_thread(
+                            run_auction_matched_once, trading_date)
+                        sched._auction_matched_last = {
+                            **mtm_result, "slot": "morning",
+                            "at": now.isoformat(timespec="seconds")}
+                        logger.info("auction matched morning %s: %s", trading_date,
+                                    json.dumps(mtm_result, ensure_ascii=False,
+                                               default=str)[:300])
                 # 竞价龙头晨间投喂（09:25:20，vA1 预登记 A1；2026-11-19 裁决 1+2 前移）
                 # + A 持久化 / B 窗上界（2026-11-19 用户裁决）：决策逻辑抽到
                 # _auction_leader_slot_tick（可测），此处只保留开关门控。
@@ -956,16 +976,19 @@ async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
                             logger.info("auction leader settle %s: %s", trading_date,
                                         json.dumps(st_result, ensure_ascii=False,
                                                    default=str)[:300])
-                # 盯盘 Type=7 撮合终值（2026-11-19 裁决②，16:10 盘后 1 发/日，advisory）
+                # 盯盘 Type=7 撮合终值（2026-11-19 裁决②；2026-11-20 增挂 09:26 早盘槽，
+                # 16:10 降缺档/partial 档自愈，refresh_partial=True，advisory）
                 if now.time() >= _AUCTION_LEADER_SETTLE_AT:
                     mt_key = "auction_matched"
                     if mt_key not in state["done"]:
                         state["done"].add(mt_key)
                         from backend.operations.schedule import run_auction_matched_once
                         mt_result = await asyncio.to_thread(
-                            run_auction_matched_once, trading_date)
+                            run_auction_matched_once, trading_date,
+                            refresh_partial=True)
                         sched._auction_matched_last = {
-                            **mt_result, "at": now.isoformat(timespec="seconds")}
+                            **mt_result, "slot": "postclose",
+                            "at": now.isoformat(timespec="seconds")}
                         logger.info("auction matched %s: %s", trading_date,
                                     json.dumps(mt_result, ensure_ascii=False,
                                                default=str)[:300])

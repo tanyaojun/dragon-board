@@ -9,16 +9,18 @@
   单写者=:8000 archiver，collector 写 ticks 各写各字段，绝不触碰 ticks）。
   未复权口径（除权除息罕见失真，披露）。stock_prev_day_pct 与 auction_trial_raw
   均已 mongodump 归档 data/backups/ 后单集合 drop（红线 4，用户裁决退役）。
-- **开盘涨幅（2026-11-19 修复）**：同一次 TDX 日线取数**顺带**读当日棒 open
-  （盘中 socket 日线已含当日开盘，11-19 机制核实：301391 open=50.9==MBL 09:28
-  冻结==真开盘），算 (open/昨收−1)×100 落库同档 `open_pct` 加字段（+open_pct_state
-  审计 meta，bandSuspect 除权越界名单宁缺勿错不重试）。**零新增外呼**（复用
-  prev_pct 既有 fetch_daily_bars 调用与频控预算）。背景：kpl_auction_price live
+- **开盘涨幅（2026-11-19 修复；2026-11-20 占位事故再修）**：同一次 TDX 日线取数
+  **顺带**读当日棒 open，算 (open/昨收−1)×100 落库同档 `open_pct` 加字段（+open_pct_state
+  审计 meta，bandSuspect 除权越界名单宁缺勿错不重试）。**取数门 09:30**（原 09:25）：
+  TDX 盘中当日棒 09:30 连续竞价开始前 open=昨收占位（11-20 实证 177/209），与真实
+  平开不可区分→整段不取（缺席优于伪 0，§3.1）；09:30 后首写即真值，「只填缺失」
+  不再冻结错值。当日取数传 refresh_today=True 穿透 _BARS_CACHE（prev 轮 09:30 前
+  缓存的占位棒不得复用）；历史日棒已定格不穿透。背景：kpl_auction_price live
   归档覆盖⊆浏览器驱动 3006 订阅面（竞价试盘页不并宇宙入订阅面→竞价窗内零捕获），
   而 MBL/bid 成员制掉池股留早退值（11-16 预登记缺陷定案）不得作开盘涨幅回退；
   TDX 当日棒非成员制、全宇宙覆盖，故为开盘涨幅应急兜底（终值第一权威=
-  kpl_auction_matched 盯盘 Type=7，2026-11-19 裁决②；kpl_auction_price 存档已退役）。
-  当日 09:25 CST 前 open 未撮合→不列 pending 不烧预算（fail-visible 缺席）。
+  kpl_auction_matched 盯盘 Type=7，2026-11-19 裁决②；2026-11-20 裁决增挂 09:26 早盘槽；
+  kpl_auction_price 存档已退役）。
 
 频控预算（§1.2-9，会话型 TDX + 轮询型 archiver 双形态登记）：
 - TDX 日线 ≤ KPL_PREV_PCT_ROUND_LIMIT(30) 只/轮，单档 offset=15、max_probe=3
@@ -72,10 +74,13 @@ def collect_prev_day_pct(db: Any, date: str, *, limit: int | None = None,
     from datetime import datetime, timedelta, timezone
     now_dt = datetime.fromtimestamp(now if now is not None else time.time(),
                                     timezone(timedelta(hours=8)))
-    # 当日 09:25 撮合前 open不存在→open 不列 pending（不烧日预算）；历史日全天可取
-    open_active = (date != now_dt.strftime("%Y-%m-%d")
+    # 开盘涨幅取数门 09:25→09:30（2026-11-20 用户裁决 P0）：09:30 前 TDX 当日棒
+    # open=昨收占位（11-20 实证 177/209 只 price==prevClose），与真实平开不可区分
+    # →整段不取（缺席优于伪 0）；09:30 后首写即真值。历史日全天可取。
+    is_today = date == now_dt.strftime("%Y-%m-%d")
+    open_active = (not is_today
                    or (now_dt.hour * 3600 + now_dt.minute * 60 + now_dt.second)
-                   >= 9 * 3600 + 25 * 60)
+                   >= 9 * 3600 + 30 * 60)
     col = db[COLLECTION_SERIES]
     doc = col.find_one({"_id": date}, {"prev_pct": 1, "prev_pct_state": 1,
                                       "open_pct": 1, "open_pct_state": 1}) or {}
@@ -121,7 +126,10 @@ def collect_prev_day_pct(db: Any, date: str, *, limit: int | None = None,
     open_ok_n = 0
     for c in batch:
         attempts += 1
-        bars = fetch_daily_bars(c, offset=15, max_probe=3)
+        # 当日 open 轮穿透缓存（refresh_today）：prev 轮 09:30 前缓存的当日棒是
+        # 占位 open，命中即冻结 pct=0（11-20 事故根因）；历史日棒定格不穿透。
+        bars = fetch_daily_bars(c, offset=15, max_probe=3,
+                                refresh_today=(open_active and is_today))
         closes = sorted(
             (d, float(b["close"])) for d, b in (bars or {}).items()
             if d < date and isinstance((b or {}).get("close"), (int, float)))

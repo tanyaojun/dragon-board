@@ -269,10 +269,14 @@ def test_matched_terminal_contract_and_roundtrip():
 
 
 class FakeMatchedDb(FakeMblDb):
-    """带 count_documents 的假库（run_auction_matched_once 缺档判定用）。"""
+    """带 count_documents/find_one 的假库（run_auction_matched_once 缺档/partial 判定用）。"""
 
     def count_documents(self, q):
         return 1 if q.get("_id") in self.docs else 0
+
+    def find_one(self, q, projection=None):
+        d = self.docs.get((q or {}).get("_id"))
+        return dict(d) if d else None
 
 
 def test_collect_matched_day_mismatch_no_write(monkeypatch):
@@ -347,3 +351,57 @@ def test_run_matched_once_no_missing_zero_call(monkeypatch):
     from backend.operations import schedule as S
     out = S.run_auction_matched_once(today="2026-11-19")
     assert calls == [] and out["ok"] is True and out["state"] == "no_missing"
+
+
+def test_run_matched_once_partial_refetch_only_with_flag(monkeypatch):
+    """2026-11-20 早盘槽：partial 档早盘槽不重采（零外呼）；16:10 自愈槽
+    refresh_partial=True 重采覆写；truncated 同规；完好档两槽都不动。"""
+    from backend.operations import schedule as S
+    db = FakeMatchedDb()
+    db.docs["2026-11-18"] = {"_id": "2026-11-18", "rows": {}}   # 完好档
+    db.docs["2026-11-19"] = {"_id": "2026-11-19", "rows": {}, "partial": True}
+    calls = _patch_run(monkeypatch, db, ["2026-11-18", "2026-11-19"])
+    out = S.run_auction_matched_once(today="2026-11-19")
+    assert calls == [] and out["state"] == "no_missing", "早盘槽不动 partial 档"
+    out2 = S.run_auction_matched_once(today="2026-11-19", refresh_partial=True)
+    assert len(calls) == 1 and out2["ok"] is True, "16:10 自愈槽重采 partial"
+    assert db.docs["2026-11-19"]["partial"] is False, "覆写后好档"
+    calls.clear()
+    db.docs["2026-11-19"] = {"_id": "2026-11-19", "rows": {}, "truncated": True}
+    S.run_auction_matched_once(today="2026-11-19", refresh_partial=True)
+    assert len(calls) == 1, "truncated 档同规重采"
+    calls.clear()
+    S.run_auction_matched_once(today="2026-11-19", refresh_partial=True)
+    assert calls == [], "完好档零外呼"
+
+
+def test_run_matched_once_today_not_in_calendar_still_targeted(monkeypatch):
+    """2026-11-20 早盘槽首采实证：交易日历滞后止于昨日 → 当日直入候选，
+    目标=今日（非更早日 day_mismatch 空转）；day 守卫仍防非交易日错档。"""
+    from backend.operations import schedule as S
+    from backend.operations import theme_leader_baseline as TB
+    db = FakeMatchedDb()
+    db.docs["2026-11-19"] = {"_id": "2026-11-19", "rows": {}}
+    calls = _patch_run(monkeypatch, db, ["2026-11-17", "2026-11-18", "2026-11-19"])
+    monkeypatch.setattr(M, "_post", lambda url, params: (
+        calls.append(params),
+        {"errcode": "0", "list": [_row("603324")], "day": "2026-11-20"})[1])
+    out = S.run_auction_matched_once(today="2026-11-20")
+    assert len(calls) == 1
+    assert out["matchedDays"][0]["date"] == "2026-11-20"
+    assert out["matchedDays"][0]["state"] == "ok"
+    assert "2026-11-20" in db.docs, "当日缺档直采落库"
+
+
+def test_collect_matched_watermark_rows_rejected(monkeypatch):
+    """2026-11-20 探针实证：Type=7 当前参数形态返回水印占位行（37 列全
+    kaipanla.com，parse 键="la.com"）→ parse_error:no_valid_code_rows 零写入
+    （不写垃圾进终值权威档，fail-visible 样本留痕）。"""
+    monkeypatch.setattr(M, "_post", lambda url, params: {
+        "errcode": "0", "list": [["kaipanla.com"] * 37], "day": "2026-11-19"})
+    db = FakeMatchedDb()
+    out = M.collect_auction_matched_direct(db, "2026-11-19")
+    assert out["state"] == "parse_error:no_valid_code_rows"
+    assert db.docs == {}, "水印档不写库"
+    assert out["attempts"][-1]["n_raw"] == 1
+    assert "kaipanla.com" in out["attempts"][-1]["sample"]

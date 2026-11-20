@@ -3,7 +3,9 @@
 
 选龙合同（2026-11-15 用户裁决；三档 + 公共前置门禁，生产默认严格）：
   root 粗桶板块竞价强度 board_amt = 每日每板 Σjj_amount（全板试盘股，缺值按 0）
-  公共门禁 = 板块竞价涨幅均值（板内成员 jj_percent 均值）> 0（三档共用，情绪门）
+  公共门禁 = 板块窗内竞价观测涨幅均值（板内成员 percent 末帧观测均值）> 0（三档共用，情绪门；
+  2026-11-20 用户裁决改回观测值：jj_percent 11-19 切开盘涨幅语义后 09:25 首跑时结构性缺席/占位 0
+  →第三源死锁，11-20 trialN=0 事故；强度输入 tier_jj/jj_ratio 同批同锚改回观测值）
   严格 = 中热 2-5亿 ∧ mid50_95 ∧ 撤减；中等 = 中热 ∧ mid50_95（姿态不限）；
   宽松 = 中热（个股档/姿态不限）。每 root 板按 jj_ratio 降序取前 max_per_board=3。
   生产默认 tier=strict（暂不切中等）；run() 与读口共用单一实现。
@@ -30,6 +32,8 @@ from collections import Counter
 from typing import Any
 
 from backend.services.jev import jiuyan_board, jiuyan_industry_root
+
+_UNSET = object()   # tier_jj 显式 jp=None（缺值）与缺省读 jj_percent 的区分哨兵
 
 
 def limit_pct(code: str) -> float:
@@ -65,9 +69,13 @@ def st_name_fix(rows: list[dict], names: dict[str, str]) -> int:
     return n
 
 
-def tier_jj(r: dict) -> str:
-    """强度档：分母 PRESEAL 用 pre_percent 否则限价；top95/mid50_95/low_lt50/no_ratio。"""
-    jp = r.get("jj_percent")
+def tier_jj(r: dict, jp: Any = _UNSET) -> str:
+    """强度档：分母 PRESEAL 用 pre_percent 否则限价；top95/mid50_95/low_lt50/no_ratio。
+
+    jp 缺省读 r["jj_percent"]（历史合同）；roster 自 2026-11-20 显式传窗内竞价
+    观测涨幅（jj_percent 已切开盘涨幅语义，不再作强度输入）；显式 None=缺值 no_ratio。"""
+    if jp is _UNSET:
+        jp = r.get("jj_percent")
     denom = r.get("pre_percent") if r["preseal"] else r.get("limit")
     if jp is None or not denom:
         return "no_ratio"
@@ -187,7 +195,11 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
                           tier: str = TRIAL_TIER_STRICT) -> tuple[list[dict], dict]:
     """第三源选龙（三档 + 公共均值门 + 每板前三）：run() 与读口共用单一实现（禁第二套）。
 
-    公共前置门禁：板块竞价涨幅均值（jj_percent 均值）>0，三档共用；全缺→不满足。
+    公共前置门禁：板块窗内竞价观测涨幅均值（percent 末帧观测）>0，三档共用；全缺→不满足。
+    2026-11-20 用户裁决：强度输入（均值门/tier_jj/jj_ratio）改回窗内竞价观测涨幅
+    （derive 行 percent=末帧 bidding_pct，掉池股=掉池前观测，过程量口径披露）；
+    jj_percent 11-19 起=开盘涨幅语义（09:25 首跑时结构性缺席/占位 0）不再作本源输入；
+    jj_amount 仍走 trio 投影竞价成交额（语义未变）。
 
     trial_rows = dict[code→试盘行具名字段]（run() 窗内采集 / kpl_bidding_series 派生日档）。
     返回 (rows, state)：rows = [{code, name, board, trialStrength:{boardAmt, btier,
@@ -201,7 +213,8 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     if tier not in TRIAL_TIERS:
         raise ValueError(f"trial_strength_roster: 未知 tier {tier!r}")
     state["tier"] = tier
-    state["meanGate"] = "board_jj_percent_mean>0"
+    state["meanGate"] = "board_bid_observed_mean>0"
+    state["strengthInput"] = "percent_observed_last_frame"
     if max_total is not None:
         max_total = max(0, max_total)   # 负值钳 0（评审：截断记账不得虚增/负切片）
     if not trial_rows:
@@ -211,6 +224,9 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
         c6 = str(code)[-6:]
         r = {"code": c6, **(raw or {})}
         r.update(row_basis(c6, r))   # limit/preseal 单源（含 ST 探测）
+        # 强度输入=窗内竞价观测涨幅（末帧 bidding_pct，2026-11-20 裁决）；
+        # 缺值 None 自然排除，不伪装 0，不回退 jj_percent（开盘涨幅语义独立）
+        r["bid_observed"] = fnum(r.get("percent"))
         rows.append(r)
     assign_root_boards(rows, db)
     bridge = jiuyan_board._bridge_maps(db)
@@ -227,10 +243,10 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     state["unmappedN"] = len(rows) - len(mapped)
     amts = board_amt(rows)
     board_n = Counter(r["board"] for r in mapped)
-    # 板块竞价涨幅均值（jj_percent，缺值跳过；全缺→None→门禁不满足，fail-visible）
+    # 板块窗内竞价观测涨幅均值（percent 末帧，缺值跳过；全缺→None→门禁不满足，fail-visible）
     mean_vals: dict[str, list[float]] = {}
     for r in mapped:
-        v = fnum(r.get("jj_percent"))
+        v = r.get("bid_observed")
         if v is not None:
             mean_vals.setdefault(r["board"], []).append(v)
     board_mean = {b: sum(v) / len(v) for b, v in mean_vals.items()}
@@ -239,22 +255,22 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     state["meanFilteredBoards"] = [b for b in sorted(amts)
                                    if board_tier(amts[b]) == TIER_MID_HOT
                                    and (board_mean.get(b) is None or board_mean[b] <= 0)]
-    # 三档筛（公共均值门在前）：缺 jj_percent/first/last 自然排除，不伪装 0
+    # 三档筛（公共均值门在前）：缺观测涨幅/first/last 自然排除，不伪装 0
     groups: dict[str, list[tuple[float, dict]]] = {}
     for r in mapped:
         b = r["board"]
         if board_tier(amts.get(b)) != TIER_MID_HOT:
             continue
         m = board_mean.get(b)
-        if m is None or m <= 0:   # 公共前置门禁：板块竞价涨幅均值>0
+        if m is None or m <= 0:   # 公共前置门禁：板块窗内竞价观测涨幅均值>0
             continue
-        jt = tier_jj(r)
+        jt = tier_jj(r, jp=r.get("bid_observed"))
         po = posture(r)
         if tier == TRIAL_TIER_STRICT and not (jt == "mid50_95" and po == "decrease"):
             continue
         if tier == TRIAL_TIER_MEDIUM and jt != "mid50_95":
             continue
-        ratio = jj_ratio(fnum(r.get("jj_percent")), r.get("pre_percent"),
+        ratio = jj_ratio(r.get("bid_observed"), r.get("pre_percent"),
                          r.get("limit"), r["preseal"])
         groups.setdefault(b, []).append((ratio, r))
     out: list[dict] = []
@@ -264,7 +280,8 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
             out.append({"code": r["code"], "name": names.get(r["code"]), "board": b,
                         "trialStrength": {"boardAmt": amts[b], "btier": TIER_MID_HOT,
                                           "jjRatio": round(ratio, 2),
-                                          "jjtier": tier_jj(r), "posture": posture(r),
+                                          "jjtier": tier_jj(r, jp=r.get("bid_observed")),
+                                          "posture": posture(r),
                                           "rank": rank, "boardTrialN": board_n[b]}})
     if max_total is not None and len(out) > max_total:
         out.sort(key=lambda r: (-r["trialStrength"]["jjRatio"], r["board"], r["code"]))

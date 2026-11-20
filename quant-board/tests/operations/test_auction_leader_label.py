@@ -791,6 +791,9 @@ def _series_doc(date, rows):
             frames.setdefault(hm, []).append(
                 {"s": c, "zt_buy_amount": r.get(zkey),
                  "bidding_pct": r.get("jj_percent"),
+                 # 真实 pid8 tick 同带 pct（末帧观测涨幅，2026-11-20 起为
+                 # 第三源强度输入）；夹具补齐协议形态
+                 "pct": r.get("jj_percent"),
                  "bidding_amount": r.get("jj_amount")})
     # 2026-11-19 裁决②：jj_percent 终值链=Type=7→TDX 应急（不再回退末帧）。
     # 种子同步补 TDX open_pct（生产 archiver 顺带落库），保持选择断言不变。

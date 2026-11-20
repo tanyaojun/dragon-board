@@ -206,7 +206,8 @@ def collect_mbl_frame_series(db: Any, date: str, now: Any = None) -> dict[str, A
 # c=HomeDingPan&Type=7&PidType=8；响应行键 list（survey §6 实抓 {list,day,ttag}）。
 # 盘后（≥09:25 撮合后）col5/2/8/7 = 撮合终值 竞价涨幅/价/成交额/换手；17 列无 end_time
 # 列→end_time=None（fail-visible，derive 回退 pid8 观测末帧披露）。
-# 频控预算（红线 10）：盘后 1 次/日（≤MAX_PAGES 页），走 _post_form 全局 ≥2s 锁；
+# 频控预算（红线 10；2026-11-20 用户裁决增挂早盘槽）：09:26 早盘 1 发 + 16:10 缺档/
+# partial 自愈（已有完好档跳过零外呼），≤2 次/日（≤MAX_PAGES 页），走 _post_form 全局 ≥2s 锁；
 # 页面/读口只读库不触发上游。跨会话合同：rows[code]={pct,price,amount,turnover,end_time}。
 COLLECTION_AUCTION_MATCHED = "kpl_auction_matched"
 
@@ -244,9 +245,22 @@ def fetch_auction_matched_list(page_size: int = 100, max_pages: int = MAX_PAGES)
             return {"state": "parse_error:list_not_list", "rows": all_rows,
                     "n_rows": len(all_rows), "pages": page, "attempts": attempts}
         page_rows = parse_mbl_rows(rows_raw)
-        all_rows.update(page_rows)
+        # 行键守卫（2026-11-20 探针实证）：Type=7 当前参数形态返回水印占位行
+        # （37 列全 "kaipanla.com"，parse 后键="la.com"）——非 6 位数字码行一律
+        # 拒收（fail-visible 结构化，不写垃圾进终值权威档；红线 9：正确请求形态
+        # 待 APK 资源 tab 配置（serverType/serverPidType 数组）定案，不盲探参数）。
+        valid_rows = {c: r for c, r in page_rows.items()
+                      if len(c) == 6 and c.isdigit()}
+        if rows_raw and not valid_rows:
+            attempts.append({"index": index, "state": "parse_error:no_valid_code_rows",
+                             "n_raw": len(rows_raw),
+                             "sample": str(rows_raw[0])[:120]})
+            return {"state": "parse_error:no_valid_code_rows", "rows": {},
+                    "n_rows": 0, "pages": len(attempts), "attempts": attempts,
+                    "truncated": False, **meta}
+        all_rows.update(valid_rows)
         meta = {k: data.get(k) for k in ("day", "time", "status") if data.get(k) is not None}
-        attempts.append({"index": index, "state": "ok", "n_rows": len(page_rows)})
+        attempts.append({"index": index, "state": "ok", "n_rows": len(valid_rows)})
         if len(rows_raw) < page_size or not page_rows:
             break
     else:
@@ -285,7 +299,7 @@ def persist_auction_matched(db: Any, date: str, result: dict[str, Any]) -> dict[
 
 
 def collect_auction_matched_direct(db: Any, date: str) -> dict[str, Any]:
-    """采集+落库一体（盘后 16:10 挂链调用；dry-run 由调用方短路）。
+    """采集+落库一体（09:26 早盘槽 / 16:10 自愈挂链调用；dry-run 由调用方短路）。
 
     红线护栏（2026-11-19 review B1）：Type=7 为实时端点（请求无日期参数，仅返回
     最近交易日数据）；响应 day≠请求日或缺 day 时一律不落库，防当日数据错标成

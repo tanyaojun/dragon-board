@@ -205,3 +205,22 @@ fresh-context 只读评审×3（算法正确性 / 合同展示 / 测试文档红
   剔除竞价净负板（11-16 半导体 −1.06 三只全未封）；扩围应走严格→中等（放宽姿态），
   而非→宽松（top95 一字/low 弱股结构性缺陷无法靠情绪门修复）。
 - **AMMO 2026-11-15e**（题面 vA4 不动）。测试增门禁/三档/未知档 3 例。
+
+## 13. 增补（2026-11-20 用户裁决）：强度输入改回窗内竞价观测涨幅
+
+- **事故**：11-19 jj_percent 语义切到「09:25 开盘涨幅终值链」（Type=7→TDX 应急）后，
+  本源均值门/tier_jj/jj_ratio 的输入被连带切换——09:25:20 首跑时开盘涨幅结构性
+  缺席/占位 0（TDX 当日棒 09:30 前 open=昨收占位 + 进程缓存冻结，见
+  auction-open-pct-placeholder-fix-plan-20261120.md）→ 11-20 第三源 trialN=0 整源缺席，
+  且被当日选择冻结（scheduler C）锁死全天。
+- **裁决（2026-11-20 用户「改回」）**：强度输入（公共均值门 + tier_jj + jj_ratio）
+  显式改回**窗内竞价观测涨幅**=derive 行 `percent`（pid8 序列末帧 bidding_pct 同源
+  pct 列；掉池股=掉池前观测，过程量口径披露）。§12 门禁本义即 survey 口径
+  「jj_percent=竞价涨幅（观测）」，本次是恢复本义而非新判据。
+- **实现**：roster 内 `bid_observed=fnum(percent)`；`tier_jj(r, jp=…)` 显式传参
+  （缺省仍读 jj_percent 保历史合同，显式 None=缺值不回退）；state 披露
+  `meanGate="board_bid_observed_mean>0"` + `strengthInput="percent_observed_last_frame"`。
+  jj_amount 仍走 trio 投影竞价成交额（语义未变）；jj_percent 开盘涨幅展示链不动。
+- **测试**：test_auction_strength 门禁/分离回归（开盘占位 0 不死锁第三源、观测缺
+  即使开盘在场也排除）+ tier_jj 显式 jp 3 态；leader_label/route 夹具补真实 tick
+  pct 列。run()/读口共用单实现自动同口径。

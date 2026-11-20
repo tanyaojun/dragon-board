@@ -140,8 +140,14 @@ turnover,end_time}`；主计划探针冻结 Type=7 列映射后按此落库，de
   `auction_trial_raw` 早已 drop。archiver `archive_auction_price`/`load_auction_price` 删除。
 - **Type=7 直连终值 wiring**：`auction_bidding_direct` 增 fetch/persist/collect/load
   `kpl_auction_matched`（a=DaBanList&c=HomeDingPan&Type=7&PidType=8，行键 list，复用
-  parse_mbl_rows 冻结 17 列映射；end_time 无列=None fail-visible）；盘后 1 发/日、≤MAX_PAGES、
-  `_post` ≥2s 锁；scheduler 16:10 advisory `run_auction_matched_once`（近 5 交易日、已有档跳过）。
+  parse_mbl_rows 冻结 17 列映射；end_time 无列=None fail-visible）；~~盘后 1 发/日~~
+  **2026-11-20 用户裁决增挂 09:26 早盘槽**（撮合完成后；16:10 降缺档/partial 自愈，
+  ≤2 发/日，见 auction-open-pct-placeholder-fix-plan-20261120.md）、≤MAX_PAGES、
+  `_post` ≥2s 锁；scheduler 09:26 + 16:10 advisory `run_auction_matched_once`（近 5 交易日、已有完好档跳过）。
+  **2026-11-20 首采实证推翻：Type=7 当前参数形态返回水印占位行（37 列全
+  kaipanla.com），列映射从未被真实数据冻结；行键守卫拒收零写入，垃圾档归档
+  drop；正确请求形态待 APK 资源 tab 配置定案，见
+  auction-open-pct-placeholder-fix-plan-20261120.md §3/§7（不盲探，红线 9）。**
 - **前端同步（业务语义，2026-11-19 用户裁决）**：relay_page 试盘表全部 tooltip 改业务语义
   （去 pid8/Type=7/投影状态机/源编码/勘察章节号等开发术语，保留「观测值/估算/掉池前非最终/
   缺失不补零」口径提示）；**逐行源子标签删除**（用户裁决：画蛇添足、致字段溢出）；bk_name 来源

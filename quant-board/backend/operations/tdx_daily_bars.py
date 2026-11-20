@@ -19,6 +19,9 @@ TDX_HOSTS_PATH = Path(r"D:\dragon-board\python-bridge\tdx_hosts.json")
 
 # 进程内缓存：历史日线不随时间变化（除权回补除外，罕见且可接受），同 (code, offset) 不重拉。
 # key=(code, offset)；值=bars dict 或 None（拉不到，负缓存防全池重扫拖垮挂链）。
+# **当日棒例外（2026-11-20）**：盘中当日棒随时间变化——09:30 前 open=昨收占位，
+# 09:30 连续竞价开始后才现真开盘（11-20 开盘涨幅全 0 事故根因之一：prev 轮 09:30 前
+# 缓存占位棒，open 轮命中缓存冻结 pct=0）。当日棒消费者传 refresh_today=True 穿透。
 _BARS_CACHE: dict[tuple[str, int], dict[str, dict] | None] = {}
 
 # 覆盖式渐进 offset 阶梯（2026-11-16 自 leader_wzs 下沉为单源）：15≈近3周 → 250≈近1年；
@@ -37,14 +40,20 @@ def _market_of(code: str) -> int:
 
 
 def fetch_daily_bars(code: str, offset: int = 15, max_probe: int = 15,
-                     use_cache: bool = True) -> dict[str, dict] | None:
+                     use_cache: bool = True,
+                     refresh_today: bool = False) -> dict[str, dict] | None:
     """TDX 日线 → {"YYYY-MM-DD": {"open": f, "close": f}}；全池探测至出数。
 
     拉不到返回 None（负缓存，fail-visible 由调用方决定跳过口径）；节点池探测上限
     `max_probe` 个，防全池死节点拖垮挂链（15×5s≈75s 上限）。
+
+    refresh_today=True（2026-11-20 开盘涨幅占位事故修复）：盘中当日棒消费者
+    绕过缓存读强制重取并更新缓存——当日棒 open 09:30 前=昨收占位、09:30 后=真开盘，
+    「历史日线不变」缓存假设对当日棒不成立。预算：≤1×宇宙/日额外重取，已在
+    KPL_PREV_PCT_DAILY_CAP(1200) 最坏 2×宇宙登记内（trial_quote_supplement 头注）。
     """
     key = (str(code), int(offset))
-    if use_cache and key in _BARS_CACHE:
+    if use_cache and not refresh_today and key in _BARS_CACHE:
         return _BARS_CACHE[key]
 
     def _setup(self):

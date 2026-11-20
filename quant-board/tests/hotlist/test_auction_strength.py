@@ -82,11 +82,15 @@ def _seed_tree(db, board, codes):
 
 
 def _row(jj_percent=7.0, jj_amount=3e7, first=1e7, last=5e6, **kw):
-    r = {"jj_percent": jj_percent, "jj_amount": jj_amount,
+    # 2026-11-20 裁决：roster 强度输入=窗内竞价观测涨幅（percent 末帧）；
+    # 夹具参数名沿用历史 jj_percent，值同喂 percent（观测）与 jj_percent（开盘
+    # 涨幅语义独立，roster 不再读）；kw 可覆写构造「观测≠开盘」分离场景。
+    r = {"percent": jj_percent, "jj_percent": jj_percent, "jj_amount": jj_amount,
          "first_amount": first, "last_amount": last,
          "start_time": "09:15:00", "end_time": "09:20:11"}
     if jj_percent is None:
         r.pop("jj_percent")
+        r.pop("percent")
     if first is None:
         r.pop("first_amount")
     if last is None:
@@ -395,7 +399,7 @@ def test_roster_negative_max_total_clamped():
 # ── 三档 + 公共均值门（2026-11-15 用户裁决：板块竞价涨幅均值>0，生产默认严格）──
 
 def test_roster_mean_gate_excludes_negative_board():
-    """公共门禁：中热板但 jj_percent 均值≤0 → 整板剔除（即使个股严格合格）+ 留痕。"""
+    """公共门禁：中热板但观测涨幅均值≤0 → 整板剔除（即使个股严格合格）+ 留痕。"""
     db = FakeDb()
     _seed_tree(db, "机器人", ["600100"])
     _seed_tree(db, "净负板", ["600500", "600501", "600502"])
@@ -406,7 +410,34 @@ def test_roster_mean_gate_excludes_negative_board():
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert [r["code"] for r in out] == ["600100"]
     assert state["meanFilteredBoards"] == ["净负板"]
-    assert state["meanGate"] == "board_jj_percent_mean>0" and state["tier"] == "strict"
+    assert state["meanGate"] == "board_bid_observed_mean>0" and state["tier"] == "strict"
+
+
+def test_roster_strength_input_observed_not_open_pct():
+    """11-20 事故回归：jj_percent（开盘涨幅）全占位 0/缺席不影响第三源；
+    观测 percent>0 照常过门；观测缺→即使开盘涨幅在场也排除（不伪装）。"""
+    db = FakeDb()
+    _seed_tree(db, "机器人", ["600100", "600101", "600102"])
+    rows = {"600100": _row(jj_percent=7.0, jj_amount=9e7),
+            "600101": _row(jj_percent=8.0, jj_amount=9e7),
+            "600102": _row(jj_percent=9.0, jj_amount=9e7)}
+    for r in rows.values():
+        r["jj_percent"] = 0.0   # 11-20 早盘形态：开盘涨幅全占位 0
+    out, state = AS.trial_strength_roster(db, DATE, rows)
+    assert len(out) == 3, "开盘涨幅占位 0 不得死锁第三源"
+    assert state["strengthInput"] == "percent_observed_last_frame"
+    rows2 = {"600100": _row(jj_percent=None, jj_amount=2.5e8)}
+    rows2["600100"]["jj_percent"] = 9.0   # 开盘在场但观测缺
+    out2, st2 = AS.trial_strength_roster(db, DATE, rows2)
+    assert out2 == [] and st2["reason"] == "no_qualified"
+
+
+def test_tier_jj_explicit_jp_overrides():
+    """tier_jj 显式 jp（roster 传观测值）优先；显式 None=缺值不回退 jj_percent。"""
+    base = {"preseal": False, "limit": 10.0, "jj_percent": 9.5}
+    assert AS.tier_jj(base) == "top95"               # 缺省历史合同
+    assert AS.tier_jj(base, jp=5.0) == "mid50_95"    # 显式观测值
+    assert AS.tier_jj(base, jp=None) == "no_ratio"   # 显式缺值不回退
 
 
 def test_roster_tiers_medium_loose_with_gate():

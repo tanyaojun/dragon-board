@@ -463,7 +463,7 @@ def test_trial_merge_into_push_missing_row(client):
     ticks = []
     for hm, zb in (("09:16:00", 1e7), ("09:24:00", 5e6)):
         ticks.append({"ts": _cst_ts(DATE, hm), "it": [
-            {"s": c, "bidding_pct": jp, "bidding_amount": 8e7,
+            {"s": c, "bidding_pct": jp, "pct": jp, "bidding_amount": 8e7,
              "bidding_turnover": 1.0, "zt_buy_amount": zb} for c, jp in pcts.items()]})
     seed_series(_series_col(db), DATE, ticks,
                 updated_at=f"{DATE}T09:26:09+08:00",

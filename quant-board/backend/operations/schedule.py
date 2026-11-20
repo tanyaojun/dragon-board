@@ -678,14 +678,18 @@ def run_auction_leader_settle_once(today: str | None = None) -> dict[str, Any]:
             "date": today, "settledDays": results}
 
 
-def run_auction_matched_once(today: str | None = None) -> dict[str, Any]:
-    """盯盘 Type=7 撮合终值直采（16:10 挂链，零 token；盘后 1 发/日）。
+def run_auction_matched_once(today: str | None = None, *,
+                             refresh_partial: bool = False) -> dict[str, Any]:
+    """盯盘 Type=7 撮合终值直采（09:26 早盘槽 + 16:10 自愈，零 token；≤2 发/日）。
 
     2026-11-19 裁决②：终值权威=kpl_auction_matched（掉池股撮合终值，socket 无此块）。
+    2026-11-20 用户裁决：增挂 09:26 早盘槽（撮合 09:25:00 完成后；实时端点，App
+    盯盘页早盘即用）——早盘即有终值权威，derive 不再独依赖 TDX 应急链；
+    16:10 保留缺档自愈（refresh_partial=True：partial/truncated 档允许重采覆写）。
     Type=7 为实时端点（请求无日期参数，仅返回最近交易日数据，review B1）→
     每次运行只发 1 次请求，目标=最近一个缺档日；day 匹配守卫在 collect 层防错档。
     更早缺档日本端点补不了，走 TDX 应急链（scripts/backfill_auction_price_tdx.py）。
-    已有 matched 档不重采；失败结构化返回（advisory 不阻断）。
+    已有完好 matched 档不重采（零外呼）；失败结构化返回（advisory 不阻断）。
     """
     today = today or datetime.now(_TZ).strftime("%Y-%m-%d")
     results: list[dict[str, Any]] = []
@@ -695,8 +699,22 @@ def run_auction_matched_once(today: str | None = None) -> dict[str, Any]:
         from backend.operations.auction_bidding_direct import (
             COLLECTION_AUCTION_MATCHED, collect_auction_matched_direct)
         days = [d for d in trading_dates(db, "2000-01-01", today) if d <= today][-5:]
-        missing = [d for d in days
-                   if not db[COLLECTION_AUCTION_MATCHED].count_documents({"_id": d})]
+        # 当日直入候选（2026-11-20）：交易日历采集可能滞后于当日（早盘槽首采实证
+        # 日历止于昨日→目标错选更早日→day_mismatch 空转）；非交易日误入由
+        # collect 层 day 守卫兑底（fetched_day≠请求日不落库，fail-visible）。
+        if today not in days:
+            days = sorted(days + [today])
+
+        def _needs_fetch(d: str) -> bool:
+            doc = db[COLLECTION_AUCTION_MATCHED].find_one(
+                {"_id": d}, {"partial": 1, "truncated": 1})
+            if doc is None:
+                return True
+            # 16:10 自愈槽：partial/truncated 档重采覆写；早盘槽不动既有档
+            return bool(refresh_partial
+                        and (doc.get("partial") or doc.get("truncated")))
+
+        missing = [d for d in days if _needs_fetch(d)]
         if not missing:
             return {"ok": True, "date": today, "matchedDays": [],
                     "state": "no_missing", "message": "近 5 交易日终值档齐全，零外呼"}

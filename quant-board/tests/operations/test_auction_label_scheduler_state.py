@@ -229,6 +229,13 @@ def test_b_window_constants_contract():
     assert S._AUCTION_LEADER_RETRY_AFTER == datetime.timedelta(minutes=5)
 
 
+def test_matched_morning_slot_constants_contract():
+    """2026-11-20 用户裁决：Type=7 增挂 09:26 早盘槽（撮合 09:25:00 完成后）；
+    16:10 保留缺档/partial 自愈（与结局回填同时点）。"""
+    assert S._AUCTION_MATCHED_MORNING_AT == datetime.time(9, 26)
+    assert S._AUCTION_LEADER_SETTLE_AT == datetime.time(16, 10)
+
+
 # ── C：当日人群冻结 ──────────────────────────────────────────────────────────
 
 @pytest.fixture()

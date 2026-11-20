@@ -172,3 +172,57 @@ def test_backfill_noop_writeok_and_prevclose_not_persisted(tmp_path):
     assert "prevClose" not in rec and rec["src"] == "tdx_lday"
     s2 = backfill(db, ["2026-11-18"], root=root)["2026-11-18"]
     assert s2["filled"] == 0 and s2["writeOk"], "全已存 → 无操作成功非失败"
+
+
+# ── --repair-placeholder 占位零值显式修复（2026-11-20 用户裁决③，零网络注入 fetch）──
+
+def test_repair_placeholder_overwrites_only_zero_eq_prevclose():
+    """仅覆写 pct==0 且 price==昨收的占位行；非零行不动；真平开重取确认仍 0；
+    无 prev 参照跳过披露；审计落 open_pct_state.repair。"""
+    from scripts.backfill_auction_price_tdx import repair_placeholder
+    date = "2026-11-20"
+    open_store = {date: {
+        "open_pct.600100": {"price": 11.0, "pct": 0.0, "src": "tdx_bar"},   # 占位→修
+        "open_pct.600101": {"price": 12.0, "pct": 9.09, "src": "tdx_bar"},  # 非零不动
+        "open_pct.600102": {"price": 10.0, "pct": 0.0, "src": "tdx_bar"},   # 真平开
+        "open_pct.600103": {"price": 9.0, "pct": 0.0, "src": "tdx_bar"},    # 无 prev 参照
+        "prev_pct.600100": {"prevClose": 11.0},
+        "prev_pct.600101": {"prevClose": 11.0},
+        "prev_pct.600102": {"prevClose": 10.0},
+    }}
+    db = _mkdb({date: ["600100", "600101", "600102", "600103"]}, open_store)
+    bars = {
+        "600100": {"2026-11-19": {"close": 11.0}, date: {"open": 12.1, "close": 12.1}},
+        "600102": {"2026-11-19": {"close": 10.0}, date: {"open": 10.0, "close": 10.0}},
+    }
+    r = repair_placeholder(db, date, fetch=lambda c: bars.get(c))
+    assert r["candidates"] == 2 and r["repaired"] == 2
+    assert r["skippedNoPrev"] == 1 and r["writeOk"] is True
+    doc = db["kpl_bidding_series"].find_one({"_id": date})
+    assert doc["open_pct"]["600100"]["pct"] == 10.0
+    assert doc["open_pct"]["600100"]["price"] == 12.1
+    assert doc["open_pct"]["600101"]["pct"] == 9.09, "非零行不覆盖"
+    assert doc["open_pct"]["600102"]["pct"] == 0.0, "真平开重取确认仍 0"
+    assert doc["open_pct_state"]["repair"]["repairedN"] == 2
+
+
+def test_repair_placeholder_mismatch_and_band_skip():
+    """重取前收与 prev_pct 档不符（除权嫌疑）/band 越界 → 宁缺勿错只披露不写。"""
+    from scripts.backfill_auction_price_tdx import repair_placeholder
+    date = "2026-11-20"
+    open_store = {date: {
+        "open_pct.600100": {"price": 11.0, "pct": 0.0, "src": "tdx_bar"},
+        "open_pct.600101": {"price": 11.0, "pct": 0.0, "src": "tdx_bar"},
+        "prev_pct.600100": {"prevClose": 11.0},
+        "prev_pct.600101": {"prevClose": 11.0},
+    }}
+    db = _mkdb({date: ["600100", "600101"]}, open_store)
+    bars = {
+        "600100": {"2026-11-19": {"close": 5.5}, date: {"open": 6.0}},    # 前收不符
+        "600101": {"2026-11-19": {"close": 11.0}, date: {"open": 20.0}},  # band 越界
+    }
+    r = repair_placeholder(db, date, fetch=lambda c: bars.get(c))
+    assert r["repaired"] == 0 and r["skippedMismatch"] == 1
+    assert r["bandSuspectN"] == 1 and r["writeOk"] is True
+    doc = db["kpl_bidding_series"].find_one({"_id": date})
+    assert doc["open_pct"]["600100"]["pct"] == 0.0, "嫌疑行不覆盖"

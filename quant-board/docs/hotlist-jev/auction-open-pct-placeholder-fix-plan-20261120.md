@@ -1,0 +1,148 @@
+# 竞价开盘涨幅占位零值事故归因与修复（2026-11-20）
+
+> 状态：**已实施（P0+P1+P2+P3 代码/测试/文档同轮落地；P3 数据修复待 15:00 后执行）**。
+> 触发：11-20 早盘竞价试盘页「开盘涨幅」列 177/183 行为 0（用户报告「依然全部为0」）。
+> 关联：`auction-trial-density-storage-fix-plan-20261119.md`（密度/存储，已生效非本次根因）、
+> `auction-trial-residuals-solution-plan-20261119.md`（Type=7 终值权威裁决②）、
+> `auction-leader-label-scheduler-fix-plan-20261119.md`（调度器 A/B/C，工作正常）、
+> `auction-leader-trial-strength-source-preregistration-20261115.md` §13（强度输入裁决）。
+
+## 0. 结论先行（根因三层，均库内实证）
+
+**昨日密度/存储修复已生效**：11-20 窗内 tick 226（vs 11-19 仅 16），首 tick 09:15:03，
+`bid_series_fail=0`。本次零值在**开盘涨幅供数链**，与密度无关：
+
+1. **早盘无终值权威（设计缺口）**：`kpl_auction_matched`（Type=7）原仅 16:10 盘后一发
+   → 早盘无档（11-19 档为 21:13 手工探针仅 1 行）→ derive 开盘涨幅独依赖 TDX 应急链。
+   读口实证：`open0925N=0, open0925TdxN=183`。
+2. **TDX 应急链取到占位开盘价并冻结（主因）**：
+   - TDX 盘中当日棒 **09:30 连续竞价开始前 open=昨收占位**（603324 落库 25.19==prevClose，
+     盘后重取 27.71=真开盘 +10%；000062 落库 19.77==昨收，重取 18.58）。
+   - **`_BARS_CACHE` 无 TTL**（设计假设「历史日线不随时间变化」对当日棒不成立）：
+     prev_pct 轮 09:15 起（open 未激活）已缓存早期宇宙个股日线含当日占位棒；
+     09:25 后 open 轮 `use_cache=True` 命中「成功后零重拉」→ 永远读到占位价。
+   - **「只填缺失不覆盖」**→ pct=0 当日冻结，后续轮/盘后回补均不自愈。
+   - 数据指纹：177/209 只 pct=0 且 price==prevClose 精确相等；**177 只零值股全部首现
+     09:15:03–09:25:01**（早期宇宙=被缓存）；**32 只正确值股全部首现 09:24:42–09:33:59**
+     （晚期宇宙 09:30 后首取=真开盘）；`attempts_n=385=176×2+33×1`；全部取数 09:31:55
+     完成（昨日拖到 10:48 → 昨日仅 44/342 零）。09:25–09:30 间 1 只新鲜取数同样占位
+     → 占位是服务端行为，非仅缓存问题。
+3. **下游放大（第三源选龙整源缺席 + 冻结）**：新调度器首跑 09:25:20（run_state 实证
+   attempts=1 lastOk=true，A/B/C 正常）× jj_percent 11-19 切开盘涨幅语义 × TDX 占位 0
+   → roster 公共门「jj_percent 均值>0」全板失败 → **trialN=0**（昨日旧链观测值过门，
+   选出 002042/002272）→ 仅 push 源 4 只，C 冻结锁死全天。
+
+## 1. 用户裁决（2026-11-20）
+
+① Type=7 **增挂 09:26 早盘槽**（预算 ≤2 发/日不变）；② 第三源强度输入**改回**窗内
+竞价观测涨幅；③ 今日 177 行占位零值**显式修复**。
+
+## 2. P0：TDX 应急兜底修复（主因）
+
+- `trial_quote_supplement.py`：**open 取数门 09:25→09:30**。09:30 前占位与真实平开
+  不可区分→整段不取（缺席优于伪 0，§3.1），不做「open==prevClose 判占位」启发式；
+  09:30 后首写即真值，「只填缺失不覆盖」保留不动（不再有害）。
+- `tdx_daily_bars.py`：`fetch_daily_bars` 增 **`refresh_today`** 参数——当日 open 轮
+  穿透缓存强制重取并更新缓存；prev-only 轮与历史日不穿透（历史棒定格，零重拉预算
+  保留）。预算：最坏 +1×宇宙/日，仍在 KPL_PREV_PCT_DAILY_CAP(1200) 2×宇宙登记内。
+- 展示口径不变（`tdx_bar_open` 应急标签/tooltip 业务语义已就位）；09:26–09:30 非池股
+  开盘涨幅缺席披露（Type=7 早盘槽覆盖池股）。
+
+## 3. P1：Type=7 增挂 09:26 早盘槽
+
+- `scheduler.py`：`_AUCTION_MATCHED_MORNING_AT=09:26`（撮合 09:25:00 完成后；实时端点，
+  App 盯盘页早盘即用，残留文档源码依据）；16:10 保留**缺档/partial 档自愈**
+  （`refresh_partial=True`：partial/truncated 档重采覆写；完好档跳过零外呼）。
+- `schedule.py run_auction_matched_once(refresh_partial=…)`：缺档判定改 find_one
+  partial/truncated 检查；早盘槽不动既有档（重启补跑安全=doc 存在性幂等）。
+- 预算登记：≤2 发/日（≤MAX_PAGES 页），`_post_form` 全局 ≥2s 锁不变
+  （`auction_bidding_direct.py` 头注同轮更新）。
+- day 匹配守卫不变（实时端点防错档，review B1）。
+- **首采实证推翻（2026-11-20 诊断探针，红线 9）**：Type=7 当前参数形态
+  （DaBanList&HomeDingPan&Type=7&PidType=8）返回**水印占位行**（37 列全
+  "kaipanla.com"，errcode=0/day=当日）——11-14 survey 探针本就 list 空，
+  「Type=7=撮合终值」从未被真实数据验证，11-19 wiring 属未验证假设（违反
+  「探针冻结列映射再 wiring」预登记纪律）。App 源码定案方向：
+  `BiddingZTlQuotaPresenter.a0→ox0.L2→j00.i2`（PidType/Type/Order 来自
+  tab 配置 `dynamicQuotaBean.getServerType()`，e0() 读 R.array 资源数组
+  2130903074/75/76，APK 资源未反编译）→ 正确请求形态待资源提取定案，
+  **不盲探参数组合**。
+- **行键守卫（同轮落地）**：非 6 位数字码行一律拒收→
+  `parse_error:no_valid_code_rows`（样本留痕）零写入；既有两档水印垃圾
+  （11-19/11-20，键="la.com"）mongoexport 归档
+  `data/backups/kpl_auction_matched_watermark_garbage_20261120.json` 后单集合
+  显式 drop（红线 4；derive 未受污染——垃圾键不匹配任何真实 code）。
+- 早盘槽保留（≤1 发/日观测，day 守卫+行键守卫双护栏）；源定案后自动生效。
+  探针预算披露：今日共 4 发（10:51 day_mismatch / 10:54 水印档 / 诊断探针 /
+  11:05 重启验证），超登记 ≤2 两发，原因=补完残留 3B 预登记探针（列映射冻结
+  从未竟）+行键守卫生产验证，登记于此；明日起回归 ≤2 发/日。
+
+## 4. P2：第三源强度输入改回窗内竞价观测涨幅
+
+- `auction_strength.py`：roster 强度输入（公共均值门 + tier_jj + jj_ratio）=
+  `bid_observed=fnum(percent)`（derive 行末帧观测涨幅；掉池股=掉池前观测，过程量
+  口径披露）；`tier_jj(r, jp=…)` 显式传参（缺省读 jj_percent 保历史合同，显式 None
+  不回退）；state 披露 `meanGate="board_bid_observed_mean>0"` +
+  `strengthInput="percent_observed_last_frame"`。
+- jj_amount 仍走 trio 投影竞价成交额（语义未变）；jj_percent 开盘涨幅展示链不动；
+  run()/读口共用单实现自动同口径；调度槽/窗上界/C 冻结均不动。
+- 预登记 §13 同轮增补（门禁本义=survey 观测口径，恢复而非新判据）。
+
+## 5. P3：今日占位零值显式修复
+
+- `scripts/backfill_auction_price_tdx.py` 增 **`--repair-placeholder`**：仅覆写
+  pct==0.0 且 price==prev_pct 档昨收的行；修复源=`fetch_daily_bars(use_cache=False)`
+  网络重取（本地 lday 盘后可能未下载今日棒，11-20 实证缺）；src=tdx_bar 与 live 同源；
+  band 校验镜像 live；重取前收与 prev_pct 档交叉核对（不符=除权嫌疑跳过披露）；
+  审计落 `open_pct_state.repair`。**当日 15:00 前禁跑同规**（live archiver 盘中仍会
+  为新宇宙股写 open_pct 整 map，$set 竞态真实存在）。
+- 执行命令（15:00 后）：
+  `.\.venv\Scripts\python.exe -m scripts.backfill_auction_price_tdx --repair-placeholder 2026-11-20`
+- **今日展示修复依赖 P3**（Type=7 源未定案，matched 不可用，见 §3 首采实证）；
+  明日早盘 09:26–09:30 非池股开盘涨幅缺席披露，09:30 后 TDX 兜底真值。
+
+## 6. 测试（零真实 jev/零网络，全 monkeypatch/假库）
+
+- supplement：09:30 门三时点（09:00/09:26/09:31）+ refresh_today 传递（当日 open 轮
+  True / prev-only 轮 False / 历史日 False）。
+- tdx_daily_bars：refresh_today 穿透占位棒缓存并更新（假 TdxHq_API）。
+- roster：开盘占位 0 不死锁第三源 / 观测缺即使开盘在场也排除 / tier_jj 显式 jp 三态 /
+  meanGate 新标签；leader_label/route 夹具补真实 tick pct 列。
+- matched：partial 档早盘槽零外呼 / 16:10 refresh_partial 重采覆写 / truncated 同规 /
+  完好档零外呼；09:26 槽常量合同。
+- backfill repair：仅覆写占位行 / 真平开重取确认仍 0 / 非零不动 / 无 prev 参照跳过 /
+  前收不符与 band 越界宁缺勿错。
+- 域套件 202 passed；全量 pytest 见 §8 实施记录。
+
+## 7. 残留登记
+
+1. **今日 leader 人群已冻结**（仅 push 4 只，trialN=0）：不 force 重跑（已烧 35k token，
+   重跑属开火路径需预登记+预算确认）；P2 明日起生效。
+2. **Type=7 终值源未定案（新增，阻断项）**：当前参数形态=水印占位行（§3）；
+   正确 PidType/Type 在 APK 资源 tab 配置数组（serverType/serverPidType），
+   需提取 APK 资源（aapt/apktool）定案后另立预登记探针冻结列映射再启用；
+   不盲探参数（红线 9）。在此之前开盘涨幅终值权威空缺，TDX 应急兜底
+   （09:30 后）+ 掉池股撮合终值仍缺（原残留 3 未消解）。
+3. **TDX 当日棒 09:30 更新时点**为多日实证规则（11-19/11-20），非协议源码定案；
+   若后续实证 09:30 后仍占位（节点差异），refresh_today+band 校验仍兜底，另立归因。
+4. 历史日（11-18 及以前）open_pct 缺席/零值不追溯（当日披露口径不变）。
+
+## 8. 实施记录（2026-11-20）
+
+- 代码：P0（supplement 门+refresh_today / tdx_daily_bars 参数）、P1（scheduler 09:26
+  槽 + schedule refresh_partial + direct 预算注）、P2（auction_strength 强度输入）、
+  P3（backfill --repair-placeholder）。
+- 测试：新增/改写见 §6 + 水印拒收例；域套件 202+25 passed；全量 pytest：
+  5355 passed / 6 skipped，仅 1 例环境敏感用例（test_jiuyan_industry_stocks
+  weekly_guard：写真实 logs/stocktree-当日.log 靠 mtime 判互斥，全量序内被
+  在跑 :8001/测试序触碰致漂移；单跑通过，未触碰函数，与本改无关；首轮另 3 例
+  同类单跑均过）。
+- 文档：本文 + 预登记 §13 + 残留文档 wiring 条 supersede（红线 5 同轮）。
+- 重启：:8000/:8001 盘中三次重启（10:4x 首载 P0/P1/P2 → 10:5x :8001 载日历
+  滞后修正 → 11:05 双进程载行键守卫终版）；:8002 不动（推送链零改动）。
+  09:26 槽补跑实证链：首跑目标错选 11-18（交易日历止于昨日）→当日直入候选
+  修正后二跑命中今日→水印档暴露→行键守卫+归档 drop→终版重启三跑
+  `parse_error:no_valid_code_rows` 零写入（status 结构化披露✓，集合不存在✓）。
+  :8000 读口 /auction-trial 正常（今日 pct0925 仍占位 0，待 15:00 后 P3 修复）。
+- P3 数据修复：待 15:00 后执行（命令见 §5），结果待填。
+- 提交：main 单提交（18 文件，仅本轮明确路径；协作者 kpl_collector_service 等 3 文件不混入；hash 见 git log，避免自引用漂移）。
