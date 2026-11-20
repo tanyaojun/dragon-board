@@ -1102,35 +1102,31 @@ def test_codes_rerun_no_match_still_skips(env, monkeypatch):
             pass
 
 
-def test_trial_strength_excluded_admin_dual_not_swallow_trial(env, monkeypatch):
-    """P2-1：双源行被行政桶剔除后，同 code 的 trial 候选须以 trial_new 入并集
-    （不得被排除前 by_code 的 overlap 判定吞掉）。另保一只存活双源股（全排除
-    仍 skip 是既有裁决语义，不在本例范围）。"""
+def test_push_admin_bucket_retained(env, monkeypatch):
+    """2026-11-20 用户裁决：KPL 直播推送龙头不排除行政桶——推送股 board=其他
+    保留入标（板块 doc+龙头 doc 照常建，jev 照常判定）；同 code trial 候选
+    走 overlap 不重复入并集；第三源 trial 行政桶剔除语义不在本例范围。"""
     db, calls = env
     push = db["kpl_live_daily"].docs[DATE]["auctionPush"]
     push["stocks"][0]["board"] = "其他"
     push["stocks"][0]["boardRaw"] = "其他"
-    push["stocks"].append({"code": "600999", "name": "存活股", "pct": 2.0,
-                           "board": "机器人", "boardRaw": "机器人"})
     rows = {"603135": _srow(jj_percent=7.0, jj_amount=8e7),
             "600100": _srow(jj_percent=8.0, jj_amount=8e7),
             "600101": _srow(jj_percent=9.0, jj_amount=8e7)}
-    boards = {"机器人": ["603135", "600100", "600101", "600999"]}
+    boards = {"机器人": ["603135", "600100", "600101"]}
     gen = _trial_strength_setup(monkeypatch, db, rows, boards)
     next(gen)
     try:
         res = L.run(DATE, confirm_budget=True)
         col = db[L.COLLECTION]
-        assert res["selection"]["overlapTrialN"] == 0
+        assert res["selection"]["overlapTrialN"] == 1   # 603135 推送在场→overlap
         assert res["selection"]["trialN"] == 3
-        assert res["selection"]["unionN"] == 4      # 存活双源 1 + trial_new 3
+        assert res["selection"]["unionN"] == 3          # 推送 1（行政桶保留）+ trial_new 2
         d = col.docs[f"{DATE}:603135"]
-        assert d["selectionSources"] == ["auction_trial_strength"]
-        assert d["boardSource"] == "jiuyan_root_trial"
-        assert d["board"] == "机器人"
-        sec = col.docs[f"{DATE}:board:机器人"]
-        assert [s["code"] for s in sec["segmentRows"]] == ["600999"]  # trial 隔离
-        assert len(calls) == 5                      # 1 板块 + 4 个股
+        assert "auction_push" in d["selectionSources"]
+        assert d["board"] == "其他"                     # 行政桶 board 保留
+        sec = col.docs[f"{DATE}:board:其他"]
+        assert [s["code"] for s in sec["segmentRows"]] == ["603135"]
     finally:
         try:
             next(gen)

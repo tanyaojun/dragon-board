@@ -357,3 +357,17 @@ open_pct 种子 → _seed_matched（kpl_auction_matched）；relay 断言 TdxN �
   均值门过滤（补源 120 只多为低开/跌开，板内终值均值≤0；试盘虚高开盘低走=
   诱多形态被拦，过程口径与终值口径的实质分歧点）；labels 行 pct0925 读口暂未
   join（trial-only 行才有，现状设计）。提交：main 单提交。
+
+## 13. 用户裁决（2026-11-20 晚）：KPL 直播推送龙头不排除行政桶
+
+- **裁决**：推送通道龙头 board 命中公告/新股/其他/ST 等行政桶时**保留入标**
+  （板块 doc 照常建、jev 照常判定）；第三源 trial 行政桶剔除不变。
+- 背景：当日重跑暴露推送股 002242 九阳股份（家电→root 其他）被行政桶剔除
+  （labelMissing=True）——推送是 KPL 编辑人工选择的龙头，行政桶归属不该截断。
+- 实现：auction_leader_label 删除双源行行政桶剔除块（旧评审 P2-1 by_code 同步
+  剔除随排除一并作废——推送股全保留后 overlap 判定天然不被排除干扰）。
+- 测试：P2-1 例改写为 push_admin_bucket_retained（推送行政桶股保留入标、
+  overlap 不重复、板块 doc 其他 segment=[603135]）；第三源剔除例不变。
+  全量 5374 passed / 0 failed。
+- 生产：002242 单股重跑（--codes --force，2 docs ok，9235 tokens）→ 五只推送
+  龙头全齐（002242 choice=verylow_lt25，labelMissing=False）。

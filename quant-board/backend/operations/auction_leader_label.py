@@ -858,14 +858,10 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                                  "candidates": res["candidates"],
                                  "t1Final": res["t1Final"],
                                  "t1Date": prev_date}
-        excluded = [r for r in rows if r["board"] and digest.is_not_a_theme(r["board"])]
-        if excluded:
-            print(f"{date} 排除非题材行政桶 {len(excluded)} 只（{'、'.join(sorted({r['board'] for r in excluded}))}）——仅日志留痕")
-            rows = [r for r in rows if not (r["board"] and digest.is_not_a_theme(r["board"]))]
-            # 评审 P2-1（2026-11-15）：by_code 同步剔除——被排除双源行不得在第三源
-            # overlap 判定中吞掉同 code 的合法 trial 候选（应作 trial_new 入并集）
-            for r in excluded:
-                by_code.pop(r["code"], None)
+        # 2026-11-20 用户裁决：KPL 直播推送龙头不排除行政桶——推送股 board 命中
+        # 公告/新股/其他/ST 等行政桶时保留入标（板块 doc 照常建，jev 照常判定）。
+        # 旧评审 P2-1（by_code 同步剔除防吞 trial 候选）随排除一并作废：推送股
+        # 全保留后 overlap 判定天然不被排除干扰；第三源 trial 行政桶剔除不变。
         if codes:
             rows = [r for r in rows if r["code"] in codes]
         # 评审 P1-2（2026-11-15）：codes 单股重跑时早退推迟到第三源并集之后——
