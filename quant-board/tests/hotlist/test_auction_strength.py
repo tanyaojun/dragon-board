@@ -422,6 +422,24 @@ def test_form_tag_lock():
     assert AS.form_tag(_frow(pct0925=9.92)) == "lock"        # ≥lim×0.99 锁死
 
 
+def test_form_tag_lock_drawdown_guard_20261121():
+    """撤单塔方守卫（2026-11-21 用户裁决，阈值锚=002420 11-20 天地板反例）：
+    撮合涨停但全窗撤幅>50% → flee（002420：5.95亿排单瞬擞 94.4% 伪装锁死）；
+    603324 真封单撤 20.2% 保持 lock；dd 缺（时间线缺）不硬剔维持 lock。"""
+    # 002420 缩微样板：撮合 9.97 涨停 + 全窗峰值 5.95亿 → 末帧 3348万（撒 94.4%）
+    assert AS.form_tag(_frow(pct0925=9.97, openZlAmount=None,
+                             max_amount=5.9551e8, last_amount=3.348e6)) == "flee"
+    # 603324 样板：max 2.87亿 → last 2.29亿（撒 20.2%）→ lock
+    assert AS.form_tag(_frow(pct0925=10.0, openZlAmount=None,
+                             max_amount=2.87e8, last_amount=2.29e6 * 100)) == "lock"
+    # 边界：恰好 50% → lock（守卫只剔塔方）
+    assert AS.form_tag(_frow(pct0925=10.0, openZlAmount=None,
+                             max_amount=2e8, last_amount=1e8)) == "lock"
+    # dd 不可判（max_amount 缺）→ 维持 lock（确认信号，不硬判）
+    assert AS.form_tag(_frow(pct0925=10.0, openZlAmount=None,
+                             max_amount=None)) == "lock"
+
+
 def test_form_tag_flee_windows():
     # 竞价期未打开（openZl 缺）→ 全窗峰值：600156-11-20 撤 79% → flee
     assert AS.form_tag(_frow(openZlAmount=None, pct0925=-8.2, amtAccel=None)) == "flee"
