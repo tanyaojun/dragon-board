@@ -373,17 +373,27 @@ def _in_tencent_supplement_window(now: Any = None) -> bool:
 
 def supplement_matched_from_tencent(db: Any, date: str, *,
                                     covered_codes: Any = (),
-                                    now: Any = None) -> dict[str, Any]:
+                                    now: Any = None,
+                                    allow_eod: bool = False) -> dict[str, Any]:
     """MBL 榜外股开盘撮合价/涨幅补源 → 终值合同行（不触 MBL rows 主源）。
 
     缺口=试盘宇宙（序列∪MBL raw）− MBL covered；603030 类掉池股由此补齐
     （MBL 成员制不回收 + pid8 掉池断流的双盲区，读数榜对拍实证存在真值）。
     窗外/宇宙读失败/腾讯失败/无码 → 结构化 state 零行（fail-visible，不伪装）。
     行合同与 matched 同形 {pct,price,amount,turnover,end_time=None}；来源披露在
-    doc.supplement_state（库）与 derive open0925Src="tencent_open"（读口逐股）。"""
+    doc.supplement_state（库）与 derive open0925Src="tencent_open"（读口逐股）。
+
+    allow_eod（2026-11-20 用户裁决：当日盘后补跑）：窗外改用今开(field5)/
+    昨收(field4) 现算 pct=(今开-昨收)/昨收×100（两字段全天有效=开盘撮合价
+    语义不漂移；603030 本日人工对拍 -9.83% 实证）；amount/turnover 盘后
+    field37/38=全天累计≠竞价语义 → 一律 None 不伪装。state.mode="eod_open_field5"
+    落 supplement_state 审计。窗内仍走 field32 live 语义（mode=live_window_field32）。"""
+    eod = False
     if not _in_tencent_supplement_window(now):
-        return {"state": "out_of_window", "source": "tencent_open",
-                "n_requested": 0, "n_rows": 0, "rows": {}, "missing": []}
+        if not allow_eod:
+            return {"state": "out_of_window", "source": "tencent_open",
+                    "n_requested": 0, "n_rows": 0, "rows": {}, "missing": []}
+        eod = True
     try:
         universe = _trial_universe(db, date)
     except Exception as exc:  # noqa: BLE001 — 宇宙读失败不外呼，结构化透出
@@ -406,18 +416,26 @@ def supplement_matched_from_tencent(db: Any, date: str, *,
             continue
         items = (snap or {}).get("items") or {}
         for c in chunk:
-            it = items.get(c)
-            pct = _f(it.get("bidding_pct")) if it else None
+            it = items.get(c) or {}
+            if eod:
+                # EOD：今开/昨收现算（field32 盘后语义不成立）；额/换手不伪装
+                op, pc = _f(it.get("open_price")), _f(it.get("prev_close"))
+                pct = (op - pc) / pc * 100 if (op and pc and op > 0 and pc > 0) else None
+                price = op
+                amount = turnover = None
+            else:
+                pct = _f(it.get("bidding_pct"))
+                price = _f(it.get("price"))
+                amount = _f(it.get("bidding_amount"))
+                turnover = _f(it.get("bidding_turnover"))
             if pct is None:
                 unparsed.append(c)   # 撮合价未更新/畸形行 → 缺席不猜
                 continue
-            rows[c] = {"pct": pct,
-                       "price": _f(it.get("price")) if it else None,
-                       "amount": _f(it.get("bidding_amount")) if it else None,
-                       "turnover": _f(it.get("bidding_turnover")) if it else None,
-                       "end_time": None}
+            rows[c] = {"pct": pct, "price": price, "amount": amount,
+                       "turnover": turnover, "end_time": None}
     state = "ok" if rows else "no_items"
     return {"state": state, "source": "tencent_open",
+            "mode": "eod_open_field5" if eod else "live_window_field32",
             "n_requested": len(missing), "n_rows": len(rows), "rows": rows,
             "missing": unparsed,
             "fetchedAt": datetime.now(_TZ_CST).isoformat(timespec="seconds")}
@@ -451,7 +469,7 @@ def persist_auction_matched(db: Any, date: str, result: dict[str, Any],
         {"supplement_rows": 1, "supplement_state": 1, "supplementUpdatedAt": 1}) or {}
     if supplement is not None:
         doc["supplement_state"] = {k: supplement.get(k)
-                                   for k in ("state", "source", "n_requested",
+                                   for k in ("state", "source", "mode", "n_requested",
                                              "n_rows", "missing", "fetchedAt")}
         if supplement.get("rows"):
             doc["supplement_rows"] = supplement["rows"]

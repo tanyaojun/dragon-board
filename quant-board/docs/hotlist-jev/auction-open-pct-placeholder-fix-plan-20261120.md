@@ -344,4 +344,16 @@ open_pct 种子 → _seed_matched（kpl_auction_matched）；relay 断言 TdxN �
   终值口径 tooltip「MBL撮合终值+腾讯补源」。
 - 测试：补源函数 5 例（ok/窗口门/无缺口/分批/落库保留）+ 端到端 1 例 +
   derive 2 例（补源消费/主源优先）+ relay 披露；全量 **5374 passed / 0 failed**。
-- 生产验证：（待填）。提交：main 单提交。
+- **EOD 模式（同日用户指令：当日盘后补跑+重跑龙头）**：窗外 allow_eod=True 改用
+  今开(field5)/昨收(field4) 现算 pct（两字段全天有效=开盘撮合价语义不漂移，
+  603030 人工对拍实证）；field32 盘后=实时涨跌≠开盘涨幅不消费；amount/turnover
+  盘后=全天累计≠竞价语义一律 None 不伪装；state.mode="eod_open_field5" 落
+  supplement_state 审计。
+- 生产验证：EOD 补源 **120/120 全量零缺席**（603030→-9.83 与人工对拍逐值吻合），
+  读口 open0925N=183（MBL 63+腾讯补 120）/Missing=0；龙头 force 重跑 ok（4 龙头
+  +3 板块 7 docs 全 ok，35160 tokens）：selection.caliber=**terminal**、
+  terminalGate={terminal_arrived, coveredN:183, absentN:0}；终值口径榜
+  terminalUniverseN=183/ExcludedN=0 但 selectedN=0——半导体/机器人两热板终值
+  均值门过滤（补源 120 只多为低开/跌开，板内终值均值≤0；试盘虚高开盘低走=
+  诱多形态被拦，过程口径与终值口径的实质分歧点）；labels 行 pct0925 读口暂未
+  join（trial-only 行才有，现状设计）。提交：main 单提交。

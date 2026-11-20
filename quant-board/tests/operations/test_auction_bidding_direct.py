@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+import pytest
+
 import sys
 from pathlib import Path
 
@@ -671,6 +673,34 @@ def test_supplement_batch_split(monkeypatch):
     sup = M.supplement_matched_from_tencent(FakeMatchedDb(), "2026-11-20",
                                             covered_codes=[], now=_sup_now())
     assert calls == [100, 100, 50] and sup["n_rows"] == 250
+
+
+def test_supplement_eod_mode_out_of_window(monkeypatch):
+    """EOD 补源（2026-11-20 用户裁决）：窗外 allow_eod=True 用今开/昨收现算 pct
+    （全天有效语义），额/换手盘后不成立→None 不伪装；mode 审计披露。"""
+    import datetime as _dt
+    monkeypatch.setattr(M, "_trial_universe",
+                        lambda db_, date_: ["603030", "600001"])
+    monkeypatch.setattr(M, "_tencent_snapshot", lambda codes: {"items": {
+        "603030": {"bidding_pct": -7.8, "price": 2.05,          # 盘后实时值（不得消费）
+                   "bidding_amount": 9e8, "bidding_turnover": 9.9,
+                   "open_price": 2.11, "prev_close": 2.34},
+        "600001": {"open_price": None, "prev_close": 5.0}}})    # 无今开 → 缺席
+    sup = M.supplement_matched_from_tencent(
+        FakeMatchedDb(), "2026-11-20", covered_codes=[],
+        now=_dt.datetime(2026, 11, 20, 14, 30,
+                         tzinfo=_dt.timezone(_dt.timedelta(hours=8))),
+        allow_eod=True)
+    assert sup["state"] == "ok" and sup["mode"] == "eod_open_field5"
+    r = sup["rows"]["603030"]
+    assert r["pct"] == pytest.approx((2.11 - 2.34) / 2.34 * 100)
+    assert r["price"] == 2.11
+    assert r["amount"] is None and r["turnover"] is None   # 盘后不伪装竞价语义
+    assert sup["missing"] == ["600001"]
+    # allow_eod=False 维持窗外零外呼
+    sup2 = M.supplement_matched_from_tencent(
+        FakeMatchedDb(), "2026-11-20", covered_codes=[], now=None)
+    assert sup2["state"] == "out_of_window"
 
 
 def test_persist_supplement_write_and_preserve():

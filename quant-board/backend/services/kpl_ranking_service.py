@@ -962,6 +962,10 @@ def get_auction_snapshot_tencent(codes: List[str]) -> Dict[str, Any]:
             continue                            # 原料残缺：不猜（fail-visible）
         item: Dict[str, Any] = {"source": "tencent_auction"}
         item["price"] = price   # 2026-11-20 增量字段：现价（窗内=竞价撮合价），matched 补源消费
+        # 2026-11-20 EOD 补源增量字段：今开/昨收全天有效（开盘撮合价不随连续竞价漂移）；
+        # field32 涨跌% 盘后=实时涨跌≠开盘涨幅，EOD 模式一律用 (今开-昨收)/昨收 现算
+        item["open_price"] = _f(5)
+        item["prev_close"] = prev_close
         if pct is not None:
             item["bidding_pct"] = pct
         if amt_wan is not None:
