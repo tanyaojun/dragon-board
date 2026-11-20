@@ -317,7 +317,12 @@ class TestSubscriberSemantics:
         monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
         svc._session()
         hq_cmds = [f for f in fake.sent if int.from_bytes(f[7:9], "big") == 3006]
-        assert len(hq_cmds) == 3   # ceil(450/200)
+        assert len(hq_cmds) == 1   # 裁决 (a)：setup 内联仅首 chunk
+        assert svc.status()["pending_group_frames"] >= 2   # 余 chunk 入队
+        while svc.status()["pending_group_frames"]:
+            svc._drain_group_frames(fake, iter(range(100, 200)).__next__)
+        hq_cmds = [f for f in fake.sent if int.from_bytes(f[7:9], "big") == 3006]
+        assert len(hq_cmds) == 3   # ceil(450/200)：首 chunk 内联+余 2 chunk 续发
         covered = []
         from backend.services import kpl_daban_protocol as daban
         for f in hq_cmds:
@@ -1867,8 +1872,36 @@ class TestZeroPacing20261119:
         assert len(fake.sent) == 12, "pid8 7 页+其余 5 页签各 1 页"
         svc.set_subscriptions(["801044", "801045"])
         svc._drain_group_frames(fake, iter(range(100, 200)).__next__)
-        assert len(fake.sent) == 14, "3001+3006 各一 chunk 续发"
+        assert len(fake.sent) == 13, "裁决 (a)：每 tick 一帧（3001 首 chunk）"
+        svc._drain_group_frames(fake, iter(range(100, 200)).__next__)
+        assert len(fake.sent) == 14, "次 tick 续发 3006"
         assert sleeps == []
+
+    def test_setup_multi_chunk_rest_queued(self, monkeypatch):
+        """裁决 (a)：setup 内联只发 3001/3006 首 chunk，余 chunk 入队每 tick
+        续发（同瞬多 chunk burst 服务端批内丢根因修复）。"""
+        ids = [f"80{i:04d}" for i in range(250)] + [f"{600000 + i}" for i in range(200)]
+        svc = KplCollectorService(
+            FakeCodec(), device_id="d", user_id="0", token="",
+            stock_ids=ids, host="127.0.0.1", port=1)
+        svc.set_subscriptions(ids)   # 分块 prio/rest（多 chunk 面前提）
+        monkeypatch.setattr("backend.services.kpl_collector_service.time.sleep",
+                            lambda s: None)
+        auth_resp_payload = b"\xaa" + proto.pb_bytes(1, b"10.0.0.1:1234")
+        fake = self._TickSocket([
+            _make_260(),
+            _echo(1, 610, 0x11, auth_resp_payload),
+            _echo(2, 602, 0x01, b"\xaa\x02\x03"),
+            _echo(3, 2301, 0x09, b"\xaa\x02\x03"),
+            _echo(4, 2303, 0x01, b"\xaa\x08\x00"),
+            _echo(5, 2304, 0x01, b"\xaa\x08\x00"),
+        ], ticks=0)
+        monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
+        svc._session()
+        cmds = [int.from_bytes(f[7:9], "big") for f in fake.sent if len(f) >= 15]
+        assert cmds.count(proto.CMD_GROUP_QUOTAS) == 1, "setup 内联仅 3001 首 chunk"
+        assert cmds.count(proto.CMD_HQ_ID_LIST) == 1, "setup 内联仅 3006 首 chunk"
+        assert svc.status()["pending_group_frames"] > 0, "余 chunk 入队待每 tick 续发"
 
     def test_pre_setup_post_not_double_sent(self, monkeypatch):
         """§3.13 竞态守卫：setup 前落地的动态面 POST 入队帧被 setup 内联基线
@@ -2892,17 +2925,17 @@ class TestUnsub402:
         assert rq["key"] == "600001" and rq["lane"] == "zt_reason"
 
     def test_unsub_no_debounce_full_queue_chunks(self):
-        """2026-11-18 用户裁决拆防抖：整队按单帧 20 id 协议上限分块一次发完，
-        无 ≥5s 间隔（App 屏 onPause 即发 402）。旧防抖判据作废。"""
+        """2026-11-18 用户裁决拆防抖：整队一次发完无 ≥5s 间隔；2026-11-20
+        §3.14 探针钉死单帧单 subId（App mn0.j(int) 同款；多 id 合帧服务端
+        不缩面）。旧 20 id/帧分块判据作废。"""
         svc = _mk_svc(unsub_enabled=True)
-        svc._pending_unsub = list(range(1, 26))   # 25 id → 20+5 两帧一次发完
+        svc._pending_unsub = list(range(1, 26))   # 25 id → 25 帧一次发完
         fake = FakeSocket([])
         svc._drain_unsub(fake, _seq_gen())
-        assert len(fake.sent) == 2
-        assert proto.parse_unsub_id_req_pb(fake.sent[0][13:]) == list(range(1, 21))
-        assert proto.parse_unsub_id_req_pb(fake.sent[1][13:]) == list(range(21, 26))
+        assert len(fake.sent) == 25
+        for i, fr in enumerate(fake.sent, start=1):
+            assert proto.parse_unsub_id_req_pb(fr[13:]) == [i]
         assert svc._pending_unsub == []
-        assert proto.parse_unsub_id_req_pb(fake.sent[1][13:]) == list(range(21, 26))
 
     def test_unsub_empty_pool_unsub_all(self):
         svc = _mk_svc(unsub_enabled=True)

@@ -5748,13 +5748,8 @@ function lbSyncSubscription(){
       if (c && !codes.includes(c)) codes.push(c);
     }
   if (!codes.length) return;
-  if (KPL.universeIds.length){ kplSyncStockSubscription(codes); return; }   // 共享签名缓存（板块宇宙已引导）
-  const sig = 'lb:' + codes.join(',');                                      // 板块宇宙未引导：直接订阅个股清单
-  if (sig === KPL.lastSubSig) return;
-  KPL.lastSubSig = sig;
-  jpost(KPL_API + '/subscriptions', {stock_ids: codes})
-    .then(r => { if (!r.ok){ KPL.lastSubSig = ''; lbBanner('个股实时订阅被拒：' + ((r.subscriptions && r.subscriptions.reason) || '')); } })
-    .catch(e => { KPL.lastSubSig = ''; lbBanner('个股实时订阅失败：' + (e.message || e)); });
+  KPL.lbFace = codes;   // §3.14 (d)：连板可见清单入订阅面（事件驱动合流 POST）
+  kplSyncFace();
 }
 function lbEnter(){
   if (!KPL.today){   // 直达连板行情页时补当日（KPL.today 由 kplViewEnter 设置；空则
@@ -6370,7 +6365,10 @@ const KPL = {
   stockSort: {key: 'lead', dir: 1},       // 成分股表头排序；默认领涨升序（切板块/切日期重置）
   stockEnsureP: null,   // 取批串行化在飞链（2026-11 review：防并发双拼）
   stockResolvedKey: '', stockEffDate: null, stockResolving: false,
-  universeIds: [],      // 引导出的板块订阅宇宙（成分股代码并入订阅时必须带上）
+  universeIds: [],      // 板块宇宙元数据（§3.14 (d) 后不再入订阅面；树/行业诊断用）
+  uniRows: [],          // §3.14 (d)：排行 HTTP 行（表体基线，推送只作实时覆盖）
+  stockFace: [],        // §3.14 (d)：右侧成分股当前显示页代码（可见页订阅面成员）
+  lbFace: [],           // §3.14 (d)：连板视图可见清单代码（订阅面成员）
   universeHy: 0,        // 引导宇宙中 881 行业板块数（0=引导时板块树未就绪/未引导）
   lastQuotesTs: 0,      // 最近一条 quotes 事件的服务端 ts（流健康判定；回放旧 ts 不算当下到流）
   hyRepairAt: 0, hyRepairN: 0, hyNote: '',   // 行业补引导节流/次数/结构化原因（fail-visible）
@@ -6520,7 +6518,7 @@ function kplConnect(){
   let ws;
   try { ws = new WebSocket(KPL_WS_URL); } catch (e){ kplSetWsPill('error'); kplBanner('WS 创建失败：' + e.message); return; }
   KPL.ws = ws;
-  ws.onopen = () => { if (KPL.ws !== ws) return; kplSetWsPill('connected'); kplBootstrap(); };
+  ws.onopen = () => { if (KPL.ws !== ws) return; kplSetWsPill('connected'); KPL.lastSubSig = ''; kplBootstrap(); };   // §3.14 (d)：重连后强制重发可见页面（后端离屏已回落默认面）
   ws.onmessage = m => { try { kplHandleEvent(JSON.parse(m.data)); } catch (e){ /* 非 JSON 忽略 */ } };
   ws.onclose = () => {
     if (KPL.ws !== ws) return;
@@ -6673,18 +6671,15 @@ async function kplBootstrap(){
       ids = ids.concat(hyIds.filter(id => !ids.includes(id)));
       hyCount = hyIds.length;
     }
-    const r = await jpost(KPL_API + '/subscriptions',
-                          {stock_ids: ids, priority_ids: rankIds});
-    if (!r.ok) throw new Error((r.subscriptions && r.subscriptions.reason) || '订阅更新被拒');
-    KPL.universeIds = ids;                // 成分股并入订阅时必须带上板块宇宙
-    KPL.universeHy = hyCount;             // 树未就绪=0，看门狗据此补引导
-    kplRenderSectors();                   // 空态诊断随引导结果即时刷新（不留陈旧文案）
-    if (STATE.view === 'lianban') lbSyncSubscription();   // 引导晚于直发：补发被替换语义覆盖掉的个股清单（2026-10-29 评审）
-    if (!r.running) kplEnsureRunning();   // 采集器停着时订阅照收，需拉起才有流
+    // §3.14 (d)：宇宙降级元数据（不再入订阅面）；订阅面=可见页（渲染触发 kplSyncFace）
+    KPL.universeIds = ids;
+    KPL.universeHy = hyCount;             // 树未就绪=0，行业诊断用
+    kplRenderSectors();                   // 空态诊断即时刷新 + 触发可见页订阅
+    if (STATE.view === 'lianban') lbSyncSubscription();   // 引导晚于直发：补发可见清单
     if (KPL.hist.stocks && KPL.hist.stocks.length && KPL.mode === 'live')
       kplSyncStockSubscription(KPL.hist.stocks.map(r => r.code));   // 引导晚于点选的补发
     KPL.sticky = '';
-    kplBanner(`订阅清单已引导（${ids.length} 板块含子级），行情 ~2s 内到流`, 'ok');
+    kplBanner(`可见页订阅架构就绪（宇宙 ${ids.length} 板块作元数据），行情随可见页到流`, 'ok');
   } catch (e){
     KPL.bootstrapped = false;   // 看门狗 10s 后重试
     kplBanner('板块清单引导失败：' + (e.message || e) + '（每 10s 自动重试）', '', true);
@@ -6704,7 +6699,7 @@ function kplHyState(){
   const streamAlive = !!KPL.lastQuotesTs && (Date.now() / 1000 - KPL.lastQuotesTs) < 45;
   // 需补引导：树已知有行业但一条 881 都没收到，且（当下有流=订阅面缺行业；
   // 或引导时树未就绪 universeHy=0=无流时也先把行业订上，进交易时段即有流）
-  const needRepair = KPL.mode === 'live' && hyN > 0 && received === 0
+  const needRepair = KPL.mode === 'live' && KPL.tab === 'hy' && hyN > 0 && received === 0
     && (streamAlive || KPL.universeHy === 0);
   return {hyN, received, streamAlive, guided: KPL.universeHy, needRepair};
 }
@@ -6719,17 +6714,15 @@ function kplHyEmptyNote(st){
   return '行业板块已引导 ' + st.guided + '/' + st.hyN + ' 个入订阅，等待 WS 推送 881 行情'
     + '（缺流每 30s 自动补引导，到流后自动填充）';
 }
-// 补引导=merge 语义并入行业（不替换清单：多页签共享订阅面，替换会抹掉别页个股）
+// 补引导=§3.14 (d) 可见页架构下强制面同步（行业页签视口已含 881 行；
+// 旧 merge 宇宙语义退役——面替换+402 缩面由后端承担）
 async function kplHyRepair(){
   const hyIds = Object.keys(KPL.plateTree || {}).filter(id => /^881\d{3}$/.test(id));
   if (!hyIds.length) return false;
-  const uni = KPL.universeIds.slice();
-  for (const id of hyIds) if (!uni.includes(id)) uni.push(id);
-  const r = await jpost(KPL_API + '/subscriptions', {stock_ids: uni, priority_ids: uni, merge: true});
-  if (!r.ok) throw new Error((r.subscriptions && r.subscriptions.reason) || '订阅更新被拒');
-  KPL.universeIds = uni;
   KPL.universeHy = hyIds.length;
   KPL.hyNote = '';
+  KPL.lastSubSig = '';   // 强制重发可见页面
+  kplSyncFace();
   kplRenderSectors();   // 空态诊断即时刷新（无流时段没有 quotes 事件触发重渲染）
   return true;
 }
@@ -6764,6 +6757,12 @@ function kplWatchdogTick(){
   if (kplStallCount >= 2){ kplStallCount = 0; KPL.bootstrapped = false; kplBootstrap(); }
 }
 setInterval(kplWatchdogTick, 10000);
+// §3.14 (d)：左表滚动 → 视口可见行变更 → 事件驱动重订（300ms 合流）
+(function(){
+  const tbl = $('kplSectorTable');
+  const kw = tbl && tbl.closest('.kpl-wrap');
+  if (kw) kw.addEventListener('scroll', kplSyncFace, {passive: true});
+})();
 async function kplFetchSectorUniverse(){
   const ms = Date.now();
   for (let back = 0; back < 7; back++){
@@ -6774,6 +6773,7 @@ async function kplFetchSectorUniverse(){
       // 盘前日期可能返回全零垃圾行（plate_id="0"），过滤后须仍有有效板块才算数
       const ids = (r.ok && r.items) ? r.items.map(it => it.plate_id).filter(id => isKplSector(id)) : [];
       if (ids.length){
+        KPL.uniRows = r.items.filter(it => isKplSector(it.plate_id));   // §3.14 (d)：表体基线行
         // 二级板块名单同源抓取（2026-10-28）：list_son/list_soninfo 服务端下发，App 同款；
         // sons_unpaired 时结构化透出状态栏（sticky），不静默丢弃
         KPL.sons = r.sons || {};
@@ -6792,14 +6792,18 @@ function kplSectorRows(){
   // 行业页签：881xxx 行业板块（App「行业」同款）；历史模式无行业读口 → 空态
   if (KPL.tab === 'hy'){
     if (KPL.mode === 'history') return [];
+    // §3.14 (d)：表体=树 881 元数据基线（可见页架构下推送只覆盖订阅面，
+    // 表体不能依赖推送否则鸡生蛋问题）；实时列有流覆盖、无流 '--'
     const rows = [];
-    for (const it of KPL.items.values()){
-      if (!/^881\d{3}$/.test(String(it.id))) continue;
-      rows.push({plate_id: it.id, name: it.name,
-                 pct: kq(it, KQ.PCT), main_net: kq(it, KQ.MAIN_NET),
-                 volume_ratio: kq(it, KQ.VR), amount: kq(it, KQ.AMOUNT),
-                 strength: kq(it, KQ.STRENGTH),
-                 zt: KPL.ztDay ? (KPL.ztCount.get((it.name || '').trim()) ?? 0) : null,
+    for (const [pid, m] of Object.entries(KPL.plateTree || {})){
+      if (!/^881\d{3}$/.test(pid)) continue;
+      const it = KPL.items.get(pid);
+      const nm = (it && it.name) || m.name || pid;
+      rows.push({plate_id: pid, name: nm,
+                 pct: it ? kq(it, KQ.PCT) : null, main_net: it ? kq(it, KQ.MAIN_NET) : null,
+                 volume_ratio: it ? kq(it, KQ.VR) : null, amount: it ? kq(it, KQ.AMOUNT) : null,
+                 strength: it ? kq(it, KQ.STRENGTH) : null,
+                 zt: KPL.ztDay ? (KPL.ztCount.get((nm || '').trim()) ?? 0) : null,
                  _live: it});
     }
     const {key, dir} = KPL.sort;
@@ -6810,17 +6814,23 @@ function kplSectorRows(){
     return rows;
   }
   if (KPL.mode === 'history') return KPL.hist.ranking;
-  const rows = [];
-  for (const it of KPL.items.values()){
-    if (!isKplSector(it.id) || /^881\d{3}$/.test(String(it.id))) continue;   // 881 归行业页签
-    rows.push({plate_id: it.id, name: it.name,
-               pct: kq(it, KQ.PCT), main_net: kq(it, KQ.MAIN_NET),
-               volume_ratio: kq(it, KQ.VR), amount: kq(it, KQ.AMOUNT),
-               strength: kq(it, KQ.STRENGTH),
-               // zt_stocks 名单到流后，「不在名单」= 0 封板（比 "--" 诚实）；到流前才是未知
-               zt: KPL.ztDay ? (KPL.ztCount.get((it.name || '').trim()) ?? 0) : null,
-               _live: it});
-  }
+  // §3.14 (d)：表体=排行 HTTP 基线（uniRows + sons 子板块行），推送只作实时覆盖
+  const base = [...(KPL.uniRows || [])];
+  for (const list of Object.values(KPL.sons || {}))
+    for (const r of (list || []))
+      if (r && r.plate_id && !base.some(b => b.plate_id === r.plate_id)) base.push(r);
+  const rows = base.map(r => {
+    const it = KPL.items.get(String(r.plate_id));
+    const nm = (it && it.name) || r.name;
+    return {plate_id: r.plate_id, name: nm,
+            pct: it ? kq(it, KQ.PCT) : (r.pct ?? null),
+            main_net: it ? kq(it, KQ.MAIN_NET) : (r.main_net ?? null),
+            volume_ratio: it ? kq(it, KQ.VR) : (r.volume_ratio ?? null),
+            amount: it ? kq(it, KQ.AMOUNT) : (r.amount ?? null),
+            strength: it ? kq(it, KQ.STRENGTH) : (r.strength ?? null),
+            zt: KPL.ztDay ? (KPL.ztCount.get((nm || '').trim()) ?? 0) : null,
+            _live: it};
+  });
   const {key, dir} = KPL.sort;
   rows.sort((a, b) => {
     const va = a[key] == null ? -Infinity : a[key], vb = b[key] == null ? -Infinity : b[key];
@@ -6869,6 +6879,42 @@ function kplSectorBlocks(){
   });
   return tops.map(r => ({top: r, kids: kids[r.plate_id] || []}));
 }
+// §3.14 裁决 (d) 架构主线：订阅面=App 同款可见页（左表视口可见行 + 右侧成分股
+// 当前显示页 + 连板可见清单）；面变更事件驱动重订，后端 402 缩旧面（跨批累加
+// 语义实弹钉死 §3.13 四轮，不缩面=面无限累加违红线 10 面预算）。宇宙降级元数据。
+// 推送=全面 change-driven（start/count 不限推送，实弹证）→ 面预算=面 id 本身。
+function kplViewportIds(){
+  const tbl = $('kplSectorTable');
+  const wrap = tbl && tbl.closest('.kpl-wrap');   // 多视图共用 .kpl-wrap 类：取本表容器
+  if (!wrap || !tbl) return [];
+  const wr = wrap.getBoundingClientRect();
+  const ids = [];
+  for (const tr of tbl.querySelectorAll('tr[data-pid]')){
+    const r = tr.getBoundingClientRect();
+    if (r.bottom > wr.top && r.top < wr.bottom) ids.push(tr.getAttribute('data-pid'));
+  }
+  return ids;
+}
+let kplFaceTimer = 0;
+function kplSyncFace(){
+  if (KPL.mode !== 'live') return;
+  clearTimeout(kplFaceTimer);
+  kplFaceTimer = setTimeout(() => {
+    const face = kplViewportIds();
+    for (const c of (KPL.stockFace || [])) if (!face.includes(c)) face.push(c);
+    for (const c of (KPL.lbFace || [])) if (!face.includes(c)) face.push(c);
+    if (!face.length) return;
+    const sig = face.join(',');
+    if (sig === KPL.lastSubSig) return;
+    KPL.lastSubSig = sig;
+    jpost(KPL_API + '/subscriptions', {stock_ids: face, priority_ids: face})
+      .then(r => {
+        if (!r.ok){ KPL.lastSubSig = ''; kplBanner('可见页订阅被拒：' + ((r.subscriptions && r.subscriptions.reason) || '')); return; }
+        if (!r.running) kplEnsureRunning();   // 采集器停着时订阅照收，需拉起才有流
+      })
+      .catch(e => { KPL.lastSubSig = ''; kplBanner('可见页订阅失败：' + (e.message || e)); });
+  }, 300);   // UI 事件合流（scroll/render 连发），非数据链门控
+}
 function kplRenderSectors(){
   const hist = KPL.mode === 'history';
   const q = ($('kplSectorSearch').value || '').trim().toLowerCase();
@@ -6883,7 +6929,7 @@ function kplRenderSectors(){
     + kth('量比', 'volume_ratio') + '</tr></thead><tbody>';
   const rowHtml = (r, seq, isChild) => {
     const on = KPL.selected === r.plate_id ? ' class="on"' : '';
-    return `<tr${on} onclick="kplSelect('${r.plate_id}')"${isChild ? ' style="background:#fbfcfe"' : ''}>`
+    return `<tr${on} data-pid="${r.plate_id}" onclick="kplSelect('${r.plate_id}')"${isChild ? ' style="background:#fbfcfe"' : ''}>`
       + `<td class="kpl-uni" style="${isChild ? 'padding-left:18px' : ''}">${seq}</td>`
       + `<td${isChild ? ' style="color:var(--muted)"' : ''}>${isChild ? '<span style="color:var(--muted2)">└</span> ' : ''}${esc(r.name || '--')}</td>`
       + `<td class="kpl-uni" title="${r.zt == null
@@ -6920,6 +6966,7 @@ function kplRenderSectors(){
     kplLoadStocks();
   }
   kplUpdateStats();
+  kplSyncFace();   // §3.14 (d)：渲染/翻页/排序/页签 → 可见页面事件驱动重订
 }
 function kplSetTab(t){
   if (KPL.tab === t) return;
@@ -7035,13 +7082,8 @@ async function kplStockEnsureViewRun(){
 // 盘中成分股行情实时化（2026-10-27 用户需求）：把当前页个股代码并入 socket 订阅
 // （3001 混合流原生支持板块+个股），行情列由 WS 覆盖；HTTP 快照只兜未覆盖列。
 function kplSyncStockSubscription(codes){
-  if (!KPL.universeIds.length) return;
-  const full = [...KPL.universeIds, ...codes];
-  const sig = full.join(',');
-  if (sig === KPL.lastSubSig) return;
-  KPL.lastSubSig = sig;   // 签名=实际下发的完整清单（板块宇宙+个股页）
-  jpost(KPL_API + '/subscriptions', {stock_ids: full, priority_ids: KPL.universeIds})
-    .catch(e => { KPL.lastSubSig = ''; kplBanner('成分股实时订阅失败：' + (e.message || e)); });
+  KPL.stockFace = (codes || []).slice();   // §3.14 (d)：可见页架构（不再并宇宙）
+  kplSyncFace();
 }
 // 表头排序（2026-11-10）：键序即列序；默认领涨升序（龙一在前，无身位/缺位恒垫后）。
 // 排序作用于当前已加载缓冲区（懒加载分批，翻页按需续取）；列值与渲染共用
@@ -7114,6 +7156,8 @@ function kplRenderStocks(){
   if (KPL.stockViewPage >= totalViewPages) KPL.stockViewPage = totalViewPages - 1;   // 越界回缩
   if (KPL.stockViewPage < 0) KPL.stockViewPage = 0;
   const rows = batch.slice(KPL.stockViewPage * KPL_STOCK_VIEW_SIZE, (KPL.stockViewPage + 1) * KPL_STOCK_VIEW_SIZE);
+  KPL.stockFace = rows.map(r => r.code);   // §3.14 (d)：成分股可见页入订阅面
+  kplSyncFace();
   const hasMore = KPL.stockViewPage < totalViewPages - 1 || KPL.stockBatchHasMore;
   const fb = KPL.stockEffDate && KPL.stockEffDate !== KPL.date ? '已回退 ' + KPL.stockEffDate : '当日快照';
   $('kplStockPager').innerHTML = (!KPL.selected || (KPL.stockViewPage <= 0 && !hasMore)) ? '' :

@@ -272,7 +272,8 @@ async def subscriptions(request: Request) -> JSONResponse:
         body = {}
     result = svc.set_subscriptions((body or {}).get("stock_ids") or [],
                                    (body or {}).get("priority_ids") or [],
-                                   merge=bool((body or {}).get("merge")))
+                                   merge=bool((body or {}).get("merge")),
+                                   window=(body or {}).get("window"))
     status_code = 200 if result.get("ok") else 400
     return JSONResponse(content={"ok": result.pop("ok", False), "subscriptions": result,
                                  **svc.status()}, status_code=status_code)

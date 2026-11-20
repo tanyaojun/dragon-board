@@ -118,11 +118,13 @@ function kplRenderSectors(){ renders++; }   // R4：引导/补引导后空态诊
 function kplFetchPlateTree(){ return Promise.resolve(); }   // R5：看门狗树读重试 stub
 function kplConnect(){ throw new Error('不应触发重连（items 已≥20）'); }
 function kplEnsureRunning(){ throw new Error('不应触发拉起（running=true）'); }
+let faceSyncs = 0;
+function kplSyncFace(){ faceSyncs++; }   // §3.14 (d)：可见页面同步 recorder（替代 merge POST 观测）
 function mkKPL(over){
   const items = new Map();
   for (let i = 0; i < 20; i++) items.set('8010' + i, {id: '8010' + i, name: '板' + i, quotas: []});
   return Object.assign({
-    ws: {readyState: 1}, mode: 'live', items,
+    ws: {readyState: 1}, mode: 'live', items, tab: 'hy',
     plateTree: {'801001': {parent: '0'}, '881001': {parent: '0'}, '881002': {parent: '0'}},
     universeIds: ['801001'], universeHy: 2,
     lastQuotesTs: 0, hyRepairAt: 0, hyRepairN: 0, hyNote: '',
@@ -151,55 +153,55 @@ def _node_script(js: str) -> str:
   kplWatchdogTick(); await flush();
   results.s1 = {calls: calls.length, needRepair: kplHyState().needRepair,
                 note: kplHyEmptyNote(kplHyState())};
-  // S2 有流但 881 缺流：30s 节流补引导（merge），封顶 3 次后结构化透出
-  calls.length = 0;
+  // S2 有流但 881 缺流（hy 页签）：30s 节流补引导=(d) 强制面同步，封顶 3 次后结构化透出
+  calls.length = 0; faceSyncs = 0;
   KPL = mkKPL({lastQuotesTs: NOW / 1000 - 5});
   kplWatchdogTick(); await flush();
-  const first = calls[0];
+  const first = {faceSync: faceSyncs === 1, noPost: calls.length === 0};
   KPL.lastQuotesTs = NOW / 1000 - 5; kplWatchdogTick(); await flush();   // 10s 后：节流内不重发
-  const nAt10s = calls.length;
+  const nAt10s = faceSyncs;
   NOW += 31000; KPL.lastQuotesTs = NOW / 1000 - 5; kplWatchdogTick(); await flush();   // 模拟持续到流
   NOW += 31000; KPL.lastQuotesTs = NOW / 1000 - 5; kplWatchdogTick(); await flush();
-  const nAt3 = calls.length;
+  const nAt3 = faceSyncs;
   NOW += 31000; KPL.lastQuotesTs = NOW / 1000 - 5; kplWatchdogTick(); await flush();   // 第 4 窗口：封顶不再发
-  results.s2 = {first, nAt10s, nAt3, nAfterCap: calls.length,
+  results.s2 = {first, nAt10s, nAt3, nAfterCap: faceSyncs,
                 hyNote: KPL.hyNote, note: kplHyEmptyNote(kplHyState()),
                 universeHy: KPL.universeHy, renders};
   // S3 881 到流：不需补引导
-  calls.length = 0;
+  calls.length = 0; faceSyncs = 0;
   KPL = mkKPL({lastQuotesTs: NOW / 1000 - 5});
   KPL.items.set('881001', {id: '881001', name: '行业', quotas: []});
   kplWatchdogTick(); await flush();
-  results.s3 = {calls: calls.length, needRepair: kplHyState().needRepair,
+  results.s3 = {calls: faceSyncs, needRepair: kplHyState().needRepair,
                 received: kplHyState().received};
-  // S4 引导时树未就绪（universeHy=0）+ 无流：也先把行业订上，且只订一次
-  calls.length = 0;
+  // S4 引导时树未就绪（universeHy=0）+ 无流：也先强制面同步，且只一次
+  calls.length = 0; faceSyncs = 0;
   KPL = mkKPL({universeHy: 0, lastQuotesTs: NOW / 1000 - 3600});
   kplWatchdogTick(); await flush();
-  const n1 = calls.length;
+  const n1 = faceSyncs;
   NOW += 31000; kplWatchdogTick(); await flush();
-  results.s4 = {n1, n2: calls.length, universeHy: KPL.universeHy,
-                merge: calls[0] && calls[0].merge};
-  // S5 merge 不抹别页已订个股（universe 含别页并入的代码）
-  calls.length = 0;
+  results.s4 = {n1, n2: faceSyncs, universeHy: KPL.universeHy,
+                faceSync: faceSyncs === 1};
+  // S5 (d)：补引导不再 POST 宇宙 merge 清单（面替换+402 缩面由后端承担）
+  calls.length = 0; faceSyncs = 0;
   KPL = mkKPL({universeIds: ['801001', '600000'], lastQuotesTs: NOW / 1000 - 5});
   kplWatchdogTick(); await flush();
-  results.s5 = {ids: calls[0] && calls[0].stock_ids};
+  results.s5 = {noPost: calls.length === 0, faceSync: faceSyncs === 1};
   // S6 历史模式：tick 不动作；空态口径=仅实时模式
-  calls.length = 0;
+  calls.length = 0; faceSyncs = 0;
   KPL = mkKPL({mode: 'history'});
   kplWatchdogTick(); await flush();
-  results.s6 = {calls: calls.length, note: kplHyEmptyNote(kplHyState())};
+  results.s6 = {calls: calls.length + faceSyncs, note: kplHyEmptyNote(kplHyState())};
   // S8 引导从未成功（universeIds 空）：不发仅行业清单，交给 stall 路径全量引导
-  calls.length = 0;
+  calls.length = 0; faceSyncs = 0;
   KPL = mkKPL({universeIds: [], universeHy: 0, lastQuotesTs: NOW / 1000 - 5});
   kplWatchdogTick(); await flush();
-  results.s8 = {calls: calls.length};
-  // S7 手动重新引导：复位计数并下发 merge；宇宙为空时回退全量引导
-  calls.length = 0; bootstrapCalls = 0;
+  results.s8 = {calls: calls.length + faceSyncs};
+  // S7 手动重新引导：复位计数并强制面同步；宇宙为空时回退全量引导
+  calls.length = 0; faceSyncs = 0; bootstrapCalls = 0;
   KPL = mkKPL({hyRepairN: 3, hyNote: 'x', lastQuotesTs: NOW / 1000 - 5});
   kplHyRetry(); await flush();
-  const manual = {n: calls.length, merge: calls[0] && calls[0].merge,
+  const manual = {n: faceSyncs, noPost: calls.length === 0,
                   reset: KPL.hyRepairN === 0 && KPL.hyNote === ''};
   KPL = mkKPL({universeIds: []});
   kplHyRetry(); await flush();
@@ -222,26 +224,25 @@ def test_hy_selfheal_behavior_in_node(js: str, tmp_path):
     # S1：回放不算到流 → 零补引导；空态显式无流原因与引导覆盖
     assert r["s1"]["calls"] == 0 and r["s1"]["needRepair"] is False
     assert "无实时行情到流" in r["s1"]["note"] and "2/2" in r["s1"]["note"]
-    # S2：merge 补引导含行业+原宇宙；30s 节流；封顶 3 次；超限结构化透出
+    # S2：(d) 补引导=强制面同步（不再 merge POST）；30s 节流；封顶 3 次；超限结构化透出
     s2 = r["s2"]
-    assert s2["first"]["merge"] is True
-    assert "881001" in s2["first"]["stock_ids"] and "801001" in s2["first"]["stock_ids"]
+    assert s2["first"]["faceSync"] is True and s2["first"]["noPost"] is True
     assert s2["nAt10s"] == 1 and s2["nAt3"] == 3 and s2["nAfterCap"] == 3
     assert "上游仍未推" in s2["hyNote"] and s2["note"] == s2["hyNote"]
     assert s2["renders"] >= 3, "R4：每次补引导成功都应刷新空态诊断"
     # S3：881 到流 → 自愈闭环复位
     assert r["s3"]["calls"] == 0 and r["s3"]["needRepair"] is False and r["s3"]["received"] == 1
-    # S4：树曾未就绪 → 无流也先订上行业，且不再重复刷
+    # S4：树曾未就绪 → 无流也先强制面同步，且不再重复刷
     assert r["s4"]["n1"] == 1 and r["s4"]["n2"] == 1
-    assert r["s4"]["universeHy"] == 2 and r["s4"]["merge"] is True
-    # S5：merge 保留别页个股
-    assert "600000" in r["s5"]["ids"] and "881002" in r["s5"]["ids"]
+    assert r["s4"]["universeHy"] == 2 and r["s4"]["faceSync"] is True
+    # S5：(d) 不再 POST 宇宙 merge 清单（面替换+402 缩面后端承担）
+    assert r["s5"]["noPost"] is True and r["s5"]["faceSync"] is True
     # S6：历史模式口径不变
     assert r["s6"]["calls"] == 0 and "仅实时模式" in r["s6"]["note"]
     # S8：引导未成功 → 零补引导（R2）
     assert r["s8"]["calls"] == 0
-    # S7：手动出口复位+merge；宇宙空回退全量引导
-    assert r["s7"]["manual"]["n"] == 1 and r["s7"]["manual"]["merge"] is True
+    # S7：手动出口复位+面同步；宇宙空回退全量引导
+    assert r["s7"]["manual"]["n"] == 1 and r["s7"]["manual"]["noPost"] is True
     assert r["s7"]["manual"]["reset"] is True and r["s7"]["bootstrapCalls"] == 1
 
 

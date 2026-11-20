@@ -705,12 +705,18 @@ adb 兑底轨无设备在线 → 无法存活。回退后实弹：死循环止�
 fc_ok/rt_ok/pid 池恢复、**板块推送部分恢复（34 sector/40s，订阅面 710）**——
 多 chunk 全量覆盖仍缺（burst 内部分 chunk 无 ack=pending 19）。
 
-**待用户裁决（多 chunk 全量交付）**：
-(a) group chunk 每 tick 续发一帧（2s recv 网格自然间隔、不加人工 sleep；App
-    订阅随页开事件逐个入队从无同瞬多 chunk，本项=重建 App 自然事件间距）；
-(b) 同 subId 订阅帧间显式小间距（部分推翻裁决 A，须裁决）；
-(c) EXEC 作答能力工程（pcemu 白盒 exec 提取或模拟器上线走 adb 轨）→ 唯一 hint 可行；
-(d) 订阅面预算回 App 同款可见页（≤200 id 单 chunk，翻页事件驱动重订，红线 10 面裁决）。
+**裁决 (a) 落地（2026-11-20 午间用户裁决）**：group chunk 每 tick 续发一帧
+（`_drain_group_frames` 每 tick pop 一帧；setup 内联仅 3001/3006 首 chunk，
+余 chunk 入队同 lane 续发）——2s recv 网格自然间距、零人工 sleep（裁决 A
+不变）；App 订阅随页开事件逐个入队从无同瞬多 chunk，本项=重建 App 自然
+事件间距。实弹（午间休市推流窗；KPL_ENFORCE_TRADING_HOURS=0 仅验证进程
+临时 override，.env.local 未改，验证后归还干净进程）：1519 id 面
+（8 chunk×2 cmd=16 帧）16 tick 排空、**60s 内 1519/1519 全量在推（839 板块
++680 行业/其它）**、pending_group=0、sessions=1、261=0、death={}；对照三轮
+同面仅 34 在推。setup 2103 12 帧同瞬 burst 仍部分无 ack（pending 17），由
+daban_refresh 3s 重请求天然重试兕底（fc_ok/bid_series 正常增长），不另加
+间距（裁决 A）。(b)(c)(d) 选项随裁决 (a) 落地关闭。
+**同日午间用户再裁决：(d) 作架构主线 + (a) 作残余多 chunk 投递节奏 → §3.14。**
 
 **披露**：① 今日 09:00–修复生效间 fc/rt/2103 非 pid8 语料缺口不可恢复（推送未落库，
 fail-visible 计数在 corpus_persist）；bid_series 不受影响。② 面变更后旧 chunk 槽
@@ -719,11 +725,12 @@ fail-visible 计数在 corpus_persist）；bid_series 不受影响。② 面变�
 
 **守卫**（全 mock）：`tests/hotlist/test_kpl_pid8_refresh.py` 重写（12 帧节拍/帧形态/
 全页签泛化/无 pid8 页签集照常/注册表合并零淘汰/动态面入队续发+同面短路+fail-fast/
-列表型 hint=cmd 防复活）；`TestZeroPacing20261119` 扩 daban_refresh+
+列表型 hint=cmd 防复活/多 chunk 面每 tick 一帧全量排空/setup 余 chunk 入队）；
+`TestZeroPacing20261119` 扩 daban_refresh+
 dynamic_group 零 sleep、setup 前竞态 POST 不重复发守卫。
 另根除间歇 flake：`_SERIES_INDEXED_DBS` 旧 id(db) set 键在 FakeDb GC 后 id 复用致
 假缓存命中跳过建索引（xdist worker 顺序依赖）→ 改 id→db 强引用 dict。
-实跑：KPL 专项 193 passed；services+api 647 passed；hotlist+operations 2316 passed,
+实跑：KPL 专项 195 passed；services+api+hotlist+operations 2969 passed,
 6 skipped（全绿）。
 
 **重启后实弹观测判据**：pid=1/2/6 快照数秒–~50s 内出现（初始 push 延迟 11-17 实测）；
@@ -1752,3 +1759,42 @@ DabanPoolArchiver 循环在涨停池通道后执行，与 gene/notice 同款并�
   `lhb3004_probe_events.jsonl`（68 帧）、`lhbhis_probe_results.jsonl`、
   `lhb_snapshot_probe_events.jsonl`、`lhb_page_screenshot.png`、侦察笔记
   `d:\dragon-board\.tmp_review\lhb_recon_notes_20261028.md`。
+
+### 3.14 裁决 (d)+(a)：可见页订阅面架构主线（2026-11-20 午间）
+
+**架构**：订阅面=App 同款可见页——relay 页左表**视口可见行** + 右侧成分股
+**当前显示页**（20 行）+ 连板可见清单；面变更（滚动/翻页/排序/页签/点选）
+事件驱动 POST（300ms UI 合流，非数据链门控）；宇宙（822 板块）降级**元数据**：
+表体基线=排行 HTTP 行（`uniRows`+sons）+ 树 881 名，推送只作实时覆盖
+（修鸡生蛋：表体若依赖推送则可见页面无法自引导）。后端残余多 chunk
+（面 >200 id）按裁决 (a) 每 tick 一帧续发。
+
+**机制实弹钉死（探针验证源码假设，红线 9）**：
+1. 3001 `start/count` 可见窗（App `mn0.b`/`SelectedStockChildPresenter.k()`
+   同款字段号 1/2/3/4/10）**不限制推送**：count=30 实弹 60s 推 937 id →
+   推送=全面 change-driven；窗字段保留为 App 同款 req 形态（count=min(窗,
+   chunk) 防 2000；count 帽 200=面预算结构化拒）。
+2. 服务端订阅语义：同批 upsert、跨批累加（§3.13 四轮 16 帧跨 tick 全量在推）。
+3. 402 单帧单 subId（App `mn0.j(int)` 同款；多 id 合帧实弹不缩面）；列表型
+   ack subId=cmd 回声共享（U6/M3 同源）→ 面变更=**整族 402**（subId=3001/3006）
+   + 新面重订（`list_face_shrink_candidates`，merge 并集不 churn，离屏 reset
+   缩回默认面）。**实弹：402 ack 回声正常但 3001 组推送不缩**（面 B 后仍推
+   823 旧 id）→ 组面 union 疑为连接级（仅会话重建清除，假设待验）。
+
+**残留（待用户裁决）**：组面 union 在长寿会话内累加至宇宙上界（推送预算=
+宇宙 change-rate，与 (d) 前全宇宙订阅同量级；自然重连/TTL 清除）。选项：
+(i) 面变更触发会话重建（churn 代价：滚动→重建螺旋风险）；(ii) 接受有界
+union + 自然重连清除（App 会话亦频繁重连）；(iii) 组退订语义 deeper 逆向。
+per-stock 402 精准退订不受影响（生产验证自 11-18）。
+
+**预算披露**：402 会话帧预算 20→64（(d) 翻页频）；`_UNSUB_MAX_IDS` 20→1
+（App 逐帧同款）；3001 面 id/帧 ≤200 不变（1106）。
+
+**守卫**（全 mock）：窗字段/移窗重发/同面同窗零入队/count 帽/无窗旧合同/
+多 chunk count=min；整族 402/merge 不缩/reset 缩面/off 不缩/共享 id 去重；
+402 单 id 逐帧；relay node 守卫改 (d) 口径（hy 补引导=强制面同步不再 merge
+POST、lb 可见清单入面）；`test_3006_hq_subscription_chunked` 改首 chunk 内联+
+余续发口径。**浏览器 e2e 留证**（playwright-cli，:8008）：表体 243 行基线、
+face=32（视口 12+成分股 20）、滚动换面 ✓、hy 页签 13×881 入面 ✓、点选成分股
+20 入面 ✓、回 jx 面替换 ✓；console 3 error 均为重启窗口期 :8000 代理 502
+（环境性瞬态）。实跑：KPL 五文件 226 passed；全量 2961 passed, 6 skipped。

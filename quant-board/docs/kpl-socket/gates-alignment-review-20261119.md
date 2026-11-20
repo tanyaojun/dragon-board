@@ -217,5 +217,20 @@ timeout→state12 非 server-reject）、红线全过、两张力项零误伤。
   （唯一 hint 仅 per-stock 保留）后死循环止、fc/rt/pid 池恢复、板块部分恢复
   （34/710，pending 19 无 ack）。多 chunk 全量交付四选项待用户裁决（README §3.13）。
   终跑：KPL 193 / services+api 647 / hotlist+operations 2316+6 skipped 全绿。
+- **四轮（同日午间）：裁决 (a) 落地**。group chunk 每 tick 续发一帧（setup 内联
+  仅首 chunk、余 chunk 入队）；2s recv 网格自然间距=App 页开事件间距，零人工
+  sleep（裁决 A 不变）。实弹：1519 id 面 16 帧 16 tick 排空、60s 全量 1519/1519
+  在推（三轮同面仅 34）、pending_group=0、sessions=1、261=0。setup 2103 burst
+  部分无 ack 由 3s 重请求兕底（不另加间距）。守卫：每 tick 一帧全量排空/
+  setup 余 chunk 入队/3006 分块合同改续发口径。终跑：KPL 195 / 全量 2969+6
+  skipped 全绿。(b)(c)(d) 选项关闭。
+- **五轮（同日午间）：用户再裁决 (d) 架构主线 + (a) 残余节奏 → README §3.14**。
+  前端可见页面（视口行+成分股显示页+连板清单）事件驱动重订；宇宙降级元数据
+  （表体基线 HTTP+推送覆盖，修鸡生蛋）。机制实弹：start/count 不限推送；
+  402 单 id 逐帧（App mn0.j）整族退订 ack 正常但 3001 组推送不缩 → 组面
+  union 疑连接级（残留待裁决：会话重建/接受有界 union/deeper 逆向）。
+  预算披露 402 帧 20→64、单帧 20→1 id。守卫+node 守卫改 (d) 口径；浏览器
+  e2e 留证（滚动换面/hy 881/成分股 20/面替换）。终跑：KPL 226 / 全量 2961+6
+  skipped 全绿。
 - **披露**：今日早盘 fc/rt/2103 非 pid8 语料缺口不可恢复；旧 chunk 槽泄漏至会话
   重建（402 列表型 diff 仍关，既有裁决）。

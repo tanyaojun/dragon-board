@@ -67,6 +67,47 @@ def _cmds(sock):
     return [struct.unpack(">H", fr[7:9])[0] for fr in sock.frames]
 
 
+def _pb_varints(buf):
+    """极简 pb varint 字段读（守卫 3001 start/count/sort 字段号 3/4/2）。"""
+    out = {}
+    i = 0
+    while i < len(buf):
+        key = buf[i]
+        i += 1
+        fn, wt = key >> 3, key & 7
+        if wt == 0:
+            v = shift = 0
+            while True:
+                b = buf[i]
+                i += 1
+                v |= (b & 0x7F) << shift
+                shift += 7
+                if not b & 0x80:
+                    break
+            out[fn] = v
+        elif wt == 2:
+            ln = shift = 0
+            while True:
+                b = buf[i]
+                i += 1
+                ln |= (b & 0x7F) << shift
+                shift += 7
+                if not b & 0x80:
+                    break
+            i += ln
+        else:
+            break
+    return out
+
+
+def _gq_fields(sock):
+    out = []
+    for fr in sock.frames:
+        if struct.unpack(">H", fr[7:9])[0] == proto.CMD_GROUP_QUOTAS:
+            out.append(_pb_varints(proto.parse_incoming(fr)["payload"]))
+    return out
+
+
 def test_default_on(monkeypatch):
     # 2026-11-19 用户裁决：socket 无客户端频控，App 3s 即接受证据→默认 on
     s = K(Codec())
@@ -181,6 +222,9 @@ def test_dynamic_face_change_queues_and_sends(svc):
     assert svc.status()["pending_group_frames"] == 2, "3001 一 chunk + 3006 一 chunk"
     sock = FakeSock()
     svc._drain_group_frames(sock, _seq())
+    assert _cmds(sock) == [proto.CMD_GROUP_QUOTAS], "裁决 (a)：每 tick 一帧"
+    assert svc.status()["pending_group_frames"] == 1
+    svc._drain_group_frames(sock, _seq())
     assert _cmds(sock) == [proto.CMD_GROUP_QUOTAS, proto.CMD_HQ_ID_LIST]
     assert svc.status()["pending_group_frames"] == 0
     # 同面重复 POST（relay 周期刷新）→ 零入队（防跑步机）
@@ -221,5 +265,116 @@ def test_list_type_hints_are_cmd():
     s.set_subscriptions(["801044", "801045"])
     sock2 = FakeSock()
     s._drain_group_frames(sock2, _seq())
+    s._drain_group_frames(sock2, _seq())
     assert _ext_hint(sock2.frames[0]) == proto.CMD_GROUP_QUOTAS
     assert _ext_hint(sock2.frames[1]) == proto.CMD_HQ_ID_LIST
+
+
+def test_group_chunks_one_per_tick_full_face():
+    """裁决 (a) 2026-11-20：多 chunk 面每 tick 续发一帧（2s recv 网格自然间距
+    =App 页开事件间距），无同瞬 burst（服务端批内丢 chunk 根因修复）。"""
+    s = K(Codec())
+    ids = [f"80{i:04d}" for i in range(250)] + [f"{600000 + i}" for i in range(200)]
+    s.set_subscriptions(ids)
+    sig = s._group_face_signature()
+    n = len(sig[0]) + len(sig[1])
+    assert n > 2, "多 chunk 面前提"
+    assert s.status()["pending_group_frames"] == n
+    sock = FakeSock()
+    for k in range(1, n + 1):
+        s._drain_group_frames(sock, _seq())
+        assert len(sock.frames) == k, f"tick {k} 应恰发一帧"
+        assert s.status()["pending_group_frames"] == n - k
+    assert _cmds(sock)[:len(sig[0])] == [proto.CMD_GROUP_QUOTAS] * len(sig[0])
+    assert _cmds(sock)[len(sig[0]):] == [proto.CMD_HQ_ID_LIST] * len(sig[1])
+
+
+def test_window_fields_and_resend_on_window_change():
+    """§3.14 裁决 (d)：3001 携可见窗 start/count/sort（App mn0.b 同款）；
+    同面移窗=重发（组内 upsert）；同面同窗零入队；count=min(窗,chunk) 防 2000；
+    无窗=全量旧合同；count>200 结构化拒（面预算红线 10）。"""
+    s = K(Codec())
+    face = ["801044", "801045"]
+
+    def drain_all(sock):
+        while s.status()["pending_group_frames"]:
+            s._drain_group_frames(sock, _seq())
+
+    r = s.set_subscriptions(face, window={"start": 0, "count": 30, "sort": 2})
+    assert r["ok"] and s.status()["group_window"] == [0, 30, 2]
+    sock = FakeSock()
+    drain_all(sock)
+    gq = _gq_fields(sock)
+    assert gq and all((f[3], f[4], f[2]) == (0, 2, 2) for f in gq), \
+        "count=min(30, len(chunk)=2) 防 2000；sort 透传"
+    s.set_subscriptions(face, window={"start": 30, "count": 30})
+    assert s.status()["pending_group_frames"] == 2, "同面移窗重发（App 滚动语义）"
+    sock2 = FakeSock()
+    drain_all(sock2)
+    assert all(f[3] == 30 for f in _gq_fields(sock2))
+    s.set_subscriptions(face, window={"start": 30, "count": 30})
+    assert s.status()["pending_group_frames"] == 0, "同面同窗零入队"
+    s.set_subscriptions(face)
+    assert s.status()["pending_group_frames"] == 2, "窗拆除=面变更重发"
+    sock3 = FakeSock()
+    drain_all(sock3)
+    assert all((f[3], f[4]) == (0, 2) for f in _gq_fields(sock3)), "无窗=全量旧合同"
+    bad = s.set_subscriptions(face, window={"start": 0, "count": 500})
+    assert bad["ok"] is False and "200" in bad["reason"], "面预算帽结构化拒"
+
+
+def test_window_count_per_chunk_capped():
+    """多 chunk 面每 chunk count=min(窗, len(chunk))（末 chunk 不足窗时不超 len）。"""
+    s = K(Codec())
+    ids = [f"80{i:04d}" for i in range(450)]
+    s.set_subscriptions(ids, window={"start": 10, "count": 30})
+    sock = FakeSock()
+    while s.status()["pending_group_frames"]:
+        s._drain_group_frames(sock, _seq())
+    gq = _gq_fields(sock)
+    assert len(gq) == 3
+    assert all(f[3] == 10 and f[4] == 30 for f in gq)
+
+
+def _ack_list_entry(s, seq, sub_id, cmd, key):
+    s._sub_registry.register(SubEntry(
+        cmd=cmd, req=b"", ext=b"", seq=seq, lane="dynamic_group",
+        key=key, sent_at=0.0))
+    s._sub_registry.on_ack(seq, sub_id=sub_id, topic=b"", now=0.0)
+
+
+def test_list_face_shrink_402_on_face_change():
+    """§3.14 (d)：面变更 → 旧列表型整族 402（subId=cmd 回声共享→族退订+
+    新面重订=App 翻页面替换）；merge 并集语义不缩；离屏 reset 缩回默认面。
+    跨批累加语义防漏核心。"""
+    s = K(Codec(), unsub_enabled=True)
+    _ack_list_entry(s, 1, 101, proto.CMD_GROUP_QUOTAS, "801044,801045")
+    _ack_list_entry(s, 2, 102, proto.CMD_GROUP_QUOTAS, "801046,801047")
+    _ack_list_entry(s, 3, 103, proto.CMD_HQ_ID_LIST, "600156")
+    s.set_subscriptions(["801045", "801046", "801047", "600156"])
+    assert set(s._pending_unsub) == {101, 102, 103}, "整族退订（面替换语义）"
+    assert s._stats.get("list_face_shrink_n") == 1
+    # merge 并集：旧面 ⊆ 并集 → 不缩
+    s._pending_unsub.clear()
+    s.set_subscriptions(["801044"], merge=True)
+    assert s._pending_unsub == []
+    # 离屏 reset：缩回默认面 + 默认面事件驱动重发（先模拟 ack 回填 subId）
+    s._pending_unsub.clear()
+    _ack_list_entry(s, 10, 3001, proto.CMD_GROUP_QUOTAS, "801044,801045,801046,801047,600156")
+    s.reset_subscriptions_to_default()
+    assert 3001 in s._pending_unsub, "reset 缩旧面（App onPause 402 同款）"
+    assert s.status()["pending_group_frames"] > 0, "默认面重发入队"
+
+
+def test_list_face_shrink_off_when_unsub_disabled():
+    """unsub_enabled=False（探针过渡开关）→ 不缩面（旧行为）；共享 subId
+    列表型=族退订预期行为（M3 护栏仅护 per-stock 精准退订）。"""
+    s = K(Codec(), unsub_enabled=False)
+    _ack_list_entry(s, 1, 101, proto.CMD_GROUP_QUOTAS, "801044")
+    s.set_subscriptions(["600156"])
+    assert s._pending_unsub == []
+    s2 = K(Codec(), unsub_enabled=True)
+    _ack_list_entry(s2, 1, 101, proto.CMD_GROUP_QUOTAS, "801044")
+    _ack_list_entry(s2, 2, 101, proto.CMD_GROUP_QUOTAS, "801045")   # 共享 subId=cmd 回声
+    s2.set_subscriptions(["600156"])
+    assert s2._pending_unsub == [101], "族退订去重单 id"

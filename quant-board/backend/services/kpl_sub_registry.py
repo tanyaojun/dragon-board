@@ -257,6 +257,30 @@ class SubRegistry:
         for e in entries:
             e.state = STATE_UNSUB_SENT
 
+    def list_face_shrink_candidates(self, cmds: tuple,
+                                    keep_ids: set) -> List[int]:
+        """§3.14 裁决 (d)：列表型面变更 → 整族 402 退订 subIds（面替换语义）。
+
+        服务端订阅语义实弹钉死（§3.13 四轮）：同批 upsert、跨批累加 →
+        可见页架构面变更不缩面=面无限累加（红线 10 面预算）。列表型 ack
+        subId=cmd 回声共享（U6/M3 同源）→ 逐 chunk 精准退订不可能；族退订
+        （subId=3001/3006）+ 新面重订=App 翻页面替换同款。旧面 ⊆ 保留面
+        （merge 并集）→ 空（不 churn）。pending 无 subId 条目留待会话重建
+        （fail-visible 由注册表 stats 承载）。"""
+        entries = [e for e in self._entries
+                   if e.cmd in cmds and e.state in (STATE_PENDING, STATE_ACKED)]
+        if not entries:
+            return []
+        old_ids: set = set()
+        for e in entries:
+            old_ids |= set((e.key or "").split(",")) - {""}
+        if old_ids <= keep_ids:
+            return []
+        ids = sorted({e.sub_id for e in entries if e.sub_id is not None})
+        for e in entries:
+            e.state = STATE_UNSUB_SENT
+        return ids
+
     def on_unsub_ack(self, sub_ids: List[int]) -> int:
         """kind5 ack（UnsubIdReq 回声）：按 subId 移除注册表条目（App qn0.q）。"""
         idset = set(int(s) for s in sub_ids)

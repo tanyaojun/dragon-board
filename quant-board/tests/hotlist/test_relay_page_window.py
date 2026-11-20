@@ -1690,8 +1690,8 @@ def test_lianban_kpl_socket_subscription_and_guards(js: str):
     """行情列接入 KPL socket：个股并入共享订阅缓存；3006 口径护栏不猜数。"""
     sub = _fn(js, "lbSyncSubscription")
     assert "lbCode(s.code)" in sub, "订阅码必须经 lbCode 归一化（实测全集带交易所前缀 sz001219）"
-    assert "kplSyncStockSubscription" in sub, "板块宇宙已引导时应复用共享订阅缓存"
-    assert "stock_ids: codes" in sub, "宇宙未引导时应直接订阅个股清单"
+    assert "KPL.lbFace = codes" in sub, "§3.14 (d)：连板可见清单入订阅面"
+    assert "kplSyncFace()" in sub, "§3.14 (d)：事件驱动合流 POST（不再直发/并宇宙）"
     stocks = _fn(js, "lbRenderStocks")
     assert "lbCode(s.code)" in stocks, "hq 查找键必须用归一化 6 位码"
     assert "KPL.hq.get" in stocks, "行情列应读 3006 KPL.hq 实时覆盖"

@@ -479,6 +479,10 @@ class KplCollectorService:
         self._pending_group_frames: List[Dict[str, Any]] = []
         self._group_q_lock = threading.Lock()
         self._group_face_sig: Optional[tuple] = None   # setup 内联后设基线
+        # §3.14 裁决 (d)：3001 推送可见窗 (start,count,sort)；None=全量推。
+        # App mn0.b/SelectedStockChildPresenter.k() 同款：订阅清单=页签全量、
+        # 推送窗=可见页；滚动/排序同 subId 重发移窗（组内 upsert 不累加）。
+        self._group_window: Optional[Tuple[int, int, int]] = None
         # 竞价序列：2026-11-18 窗门控+节流已拆，pid=8 推送即全量落库（§3.9）
         # 龙虎榜快照缓存（task-4 读口）：2112/3004 均**空帧抑制**（同 2103 规：空 items
         # 不覆盖非空快照，仅刷 ts + last_empty_seen；2112 以 total=0 为语义清空）
@@ -773,12 +777,16 @@ class KplCollectorService:
         页开即订语义：面变更即入队 chunk 帧由读循环续发（零节流裁决 A）；面不变
         不重发（relay 周期同清单 POST 不形成跑步机）。API 线程只入队（锁保护），
         socket 单写者=会话线程不变；send 失败 fail-fast 重连重建。
+
+        2026-11-20 裁决 (a)：**每 tick 续发一帧**（2s recv 网格自然间距、不加
+        人工 sleep，裁决 A 零节流不变）——App 订阅随页开事件逐个入队、从无
+        同瞬多 chunk；headless 同瞬多 chunk burst 在服务端批内丢部分 chunk
+        （实弹 pending 无 ack，§3.13 三轮），每 tick 一帧=重建 App 自然事件间距。
         """
         with self._group_q_lock:
-            batch = self._pending_group_frames
-            self._pending_group_frames = []
-        if not batch:
-            return
+            if not self._pending_group_frames:
+                return
+            batch = [self._pending_group_frames.pop(0)]   # 裁决 (a)：每 tick 一帧
         try:
             self._drain_send(sock, next_seq, batch, "dynamic_group")
         except OSError as exc:
@@ -797,7 +805,18 @@ class KplCollectorService:
         chunks3001 = list(self._sub_prio + self._sub_rest) or [list(self._stock_ids)]
         chunks3006 = list(self._chunks(self._effective_stock_ids()))
         return (tuple(tuple(c) for c in chunks3001),
-                tuple(tuple(c) for c in chunks3006))
+                tuple(tuple(c) for c in chunks3006),
+                self._group_window)
+
+    def _gq_req(self, chunk: List[str]) -> bytes:
+        """3001 req 单一出口（§3.14 (d)）：可见窗 start/count/sort（App mn0.b
+        同款字段号 1/2/3/4/10）；count=min(窗, len(chunk)) 防 2000（count>len
+        实测相关）；无窗=全量（count=len，旧合同）。"""
+        w = self._group_window
+        if w is None:
+            return proto.build_group_quotas_req_pb(chunk)
+        return proto.build_group_quotas_req_pb(
+            chunk, sort_type=w[2], start=w[0], count=min(w[1], len(chunk)))
 
     def _queue_group_face_change(self) -> None:
         """面变更 → 入队 3001/3006 chunk 帧（§3.13 事件驱动订阅）；同面短路。"""
@@ -810,7 +829,7 @@ class KplCollectorService:
         frames: List[Dict[str, Any]] = []
         for chunk in chunks3001:
             frames.append({"cmd": proto.CMD_GROUP_QUOTAS,
-                           "req": proto.build_group_quotas_req_pb(chunk),
+                           "req": self._gq_req(chunk),
                            "ext": bytes([0x02]) + struct.pack(">H", proto.CMD_GROUP_QUOTAS),
                            "key": ",".join(chunk), "lane": "dynamic_group"})
         for chunk in chunks3006:
@@ -1352,7 +1371,8 @@ class KplCollectorService:
             self._sub_rest = []
 
     def set_subscriptions(self, stock_ids: List[str], priority_ids: Optional[List[str]] = None,
-                          merge: bool = False) -> Dict[str, Any]:
+                          merge: bool = False,
+                          window: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
         """动态更新订阅清单（下一个 3001 构造即生效，轮询间隔 ~2s）。
 
         priority_ids：优先块（顶级板块等高频行情），轮询时与普通块交替发——
@@ -1374,7 +1394,23 @@ class KplCollectorService:
             prio = old_prio + [p for p in prio if p not in old_prio_set]
         self._stock_ids = ids
         self._sub_prio_all = prio
+        # §3.14 (d)：可见窗（start/count/sort）；count 帽 200=面预算（红线 10）；
+        # 无窗字段=全量推（旧合同）；非法结构化拒（fail-visible 不猜不补）
+        if window is not None:
+            try:
+                w = (int(window.get("start", 0)), int(window.get("count", 0)),
+                     int(window.get("sort", 2)))
+            except (TypeError, ValueError):
+                return {"ok": False, "reason": "window fields must be int",
+                        "count": len(self._stock_ids)}
+            if w[0] < 0 or not 1 <= w[1] <= 200:
+                return {"ok": False, "reason": "window count must be 1..200 (surface budget)",
+                        "count": len(self._stock_ids)}
+            self._group_window = w
+        else:
+            self._group_window = None
         self._resplit()
+        self._shrink_list_face(ids)   # §3.14 (d)：旧面 chunk 402 缩面（跨批累加防漏）
         self._queue_group_face_change()   # §3.13 事件驱动：面变更即入队 3001/3006
         self._sub_source = "dynamic"
         return {"ok": True, "count": len(self._stock_ids),
@@ -1439,6 +1475,7 @@ class KplCollectorService:
             # pid8 3s 重请求 lane 观测（2026-11-19 密度修复，fail-visible）
             "daban_refresh": self._daban_refresh_status(),
             "pending_group_frames": len(self._pending_group_frames),
+            "group_window": list(self._group_window) if self._group_window else None,
             "corpus_persist": dict(self._corpus_persist_stats),
             "anti_cheat_rounds": self._stats.get("anti_cheat_rounds", 0),
             # 会话寿命观测（2026-11-09 抖动根因修复验证）：setup=连接到订阅完成耗时，
@@ -1501,7 +1538,10 @@ class KplCollectorService:
             before = {"count": len(self._stock_ids), "prio": len(self._sub_prio_all)}
             self._stock_ids = list(self._default_stock_ids)
             self._sub_prio_all = []
+            self._group_window = None   # §3.14 (d)：离屏回落默认面=全量推旧合同
             self._resplit()
+            self._shrink_list_face(self._stock_ids)   # (d)：离屏缩面（App onPause 402）
+            self._queue_group_face_change()   # 默认面事件驱动重发（防累加残留）
             self._sub_source = "default"
             after = {"count": len(self._stock_ids), "prio": 0}
         return {"ok": True, "before": before, "after": after,
@@ -1958,8 +1998,14 @@ class KplCollectorService:
             # 反作弊挑战（README 记载 261 从未下发；pc codec 无 EXEC 作答能力→
             # 死循环；adb 兑底轨无设备在线）。多 chunk 共存待用户裁决（§3.13）。
             ext3 = bytes([0x02]) + struct.pack(">H", proto.CMD_GROUP_QUOTAS)
-            for chunk in (self._sub_prio + self._sub_rest) or [self._stock_ids]:
-                gq = proto.build_group_quotas_req_pb(chunk)
+            rest_group_frames: List[Dict[str, Any]] = []   # 裁决 (a)：余 chunk 入队每 tick 续发
+            for ci, chunk in enumerate((self._sub_prio + self._sub_rest) or [self._stock_ids]):
+                gq = self._gq_req(chunk)
+                if ci:   # 裁决 (a)：首 chunk 内联，余 chunk 入队（防同瞬 burst 批内丢）
+                    rest_group_frames.append({
+                        "cmd": proto.CMD_GROUP_QUOTAS, "req": gq, "ext": ext3,
+                        "key": ",".join(chunk), "lane": "dynamic_group"})
+                    continue
                 enc_gq = self._codec.enc(gq)
                 gq_seq = next_seq()
                 gq_frame = proto.build_frame(proto.CMD_GROUP_QUOTAS, gq_seq, enc_gq or gq, d=0,
@@ -1981,6 +2027,11 @@ class KplCollectorService:
             face6 = self._effective_stock_ids()   # 浏览器面 ∪ 竞价 lane（窗内）
             for ci, chunk in enumerate(self._chunks(face6)):
                 hq = b"".join(proto.pb_bytes(1, sid.encode()) for sid in chunk)
+                if ci:   # 裁决 (a)：同 3001，余 chunk 入队每 tick 续发
+                    rest_group_frames.append({
+                        "cmd": proto.CMD_HQ_ID_LIST, "req": hq, "ext": ext6,
+                        "key": ",".join(chunk), "lane": "dynamic_group"})
+                    continue
                 enc_hq = self._codec.enc(hq)
                 hq_seq = next_seq()
                 hq_frame = proto.build_frame(proto.CMD_HQ_ID_LIST, hq_seq, enc_hq or hq, d=0,
@@ -1990,10 +2041,10 @@ class KplCollectorService:
                 self._sub_registry.register(SubEntry(
                     cmd=proto.CMD_HQ_ID_LIST, req=hq, ext=ext6, seq=hq_seq,
                     lane="setup", key=",".join(chunk), sent_at=time.time()))
-            # §3.13：setup 内联即基线面——清 setup 前竞态入队帧（与内联重复），
-            # 设签名基线（其后同面 POST 不重发）
+            # §3.13：setup 内联即基线面——丢弃 setup 前竞态入队帧（与内联重复），
+            # 设签名基线（其后同面 POST 不重发）；基线余 chunk 入队每 tick 续发（裁决 (a)）
             with self._group_q_lock:
-                self._pending_group_frames = []
+                self._pending_group_frames = list(rest_group_frames)
             self._group_face_sig = self._group_face_signature()
             # 分波订阅（KPL_SUB_STAGED=1）：wave2 收集非竞价 2103 页 + lhb 帧
             staged_wave2_frames: List[Dict[str, Any]] = []
@@ -2238,7 +2289,7 @@ class KplCollectorService:
                             rot_chunks.append(self._stock_ids)
                         chunk = rot_chunks[rot_idx[0] % len(rot_chunks)]
                         rot_idx[0] += 1
-                        gq2 = proto.build_group_quotas_req_pb(chunk)
+                        gq2 = self._gq_req(chunk)
                         enc2 = self._codec.enc(gq2)
                         if enc2:
                             ka_frame = proto.build_frame(proto.CMD_GROUP_QUOTAS, next_seq(), enc2, d=0,
@@ -2449,8 +2500,26 @@ class KplCollectorService:
 
     # ---- 402 退订（2026-11-17 P2，flag 门控默认关；探针 P3 钉死前不启用）----
 
-    _UNSUB_MAX_IDS = 20       # 单帧 subIds 上限（超出下一帧续发）
-    _UNSUB_MAX_FRAMES = 20    # 会话级 402 帧预算上限（方案 §5，review m6；off 长寿会话防超）
+    _UNSUB_MAX_IDS = 1        # 单帧单 subId（App mn0.j(int) 同款逐帧；多 id 合帧
+                              # 实弹服务端不缩面，2026-11-20 §3.14 探针钉死）
+    _UNSUB_MAX_FRAMES = 64    # 会话级 402 帧预算上限（§3.14 (d) 可见页架构翻页频
+                              # → 20→64 上调披露；红线 10 预登记预算，非门控）
+
+    def _shrink_list_face(self, keep: List[str]) -> None:
+        """§3.14 裁决 (d)：面变更 → 402 整族退旧列表型面（App 翻页面替换同款，
+        mn0.j/qn0.q；subId=cmd 回声共享→族退订+新面重订）。跨批累加语义
+        （§3.13 四轮实弹）下不缩面=面无限累加违红线 10 面预算。仅
+        unsub_enabled 时生效（生产=1）；pending 无 sub_id 条目留待会话重建。"""
+        if not self._unsub_enabled:
+            return
+        ids = self._sub_registry.list_face_shrink_candidates(
+            (proto.CMD_GROUP_QUOTAS, proto.CMD_HQ_ID_LIST), set(keep))
+        for sid in ids:
+            if sid not in self._pending_unsub:
+                self._pending_unsub.append(sid)
+        if ids:
+            self._stats["list_face_shrink_n"] = \
+                self._stats.get("list_face_shrink_n", 0) + 1
 
     def _sync_unsub_surface(self) -> None:
         """池成员收缩 → 402 退订计划（2103 pid=1 页更新后调用）。
@@ -2550,6 +2619,8 @@ class KplCollectorService:
             return
         while self._pending_unsub:
             if self._unsub_frames_sent >= self._UNSUB_MAX_FRAMES:
+                self._stats["unsub_budget_exhausted_n"] = \
+                    self._stats.get("unsub_budget_exhausted_n", 0) + 1
                 return   # 会话级帧预算耗尽（m6，频控预算非门控）；余量下一会话重建
             ids = self._pending_unsub[:self._UNSUB_MAX_IDS]
             self._pending_unsub = self._pending_unsub[self._UNSUB_MAX_IDS:]
