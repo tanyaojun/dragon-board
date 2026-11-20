@@ -16,9 +16,9 @@
   F 验收四项（pid8 3s 重请求 lane 开火后）：
     ① 首 tick ≤09:15:10          ② 窗内观测事件 ≥150
     ③ gap 中位 ≤4s、max ≤15s（会话轮转上限）
-    ④ --matched：603324 类首开/首加与本地 kpl_auction_matched（KPL 直连盯盘 Type=7
-      终值档，residual-3 wiring 后落地）对拍；首开差 ≤5%、首加同笔。纯本地零外呼；
-      档未落地时结构化披露不伪 0（2026-11-19 全直连裁决清理 wzs 代理）
+    ④ --matched：603324 类开盘涨幅/开盘价与本地 kpl_auction_matched（MBL 撮合后
+      冻结快照终值档，2026-11-20 App 源码定案）对拍；涨幅差 ≤0.02pp、价相对差 ≤1%。
+      纯本地零外呼；档未落地时结构化披露不伪 0
   另：posture 翻转率 vs 涨停开盘 3/4 基线（首末帧比较，§7.9 语义）保留作健康度代理
 """
 from __future__ import annotations
@@ -201,7 +201,7 @@ def main() -> int:
           f" 源头{'✅' if src_ok else '❌'}"
           f" 日档{'✅' if missing in ([], None) else '❌'}")
 
-    # ④ 本地终值档对拍（kpl_auction_matched，KPL 直连盯盘 Type=7；纯本地零外呼）
+    # ④ 本地终值档对拍（kpl_auction_matched，MBL 撮合后冻结快照；纯本地零外呼）
     if args.matched:
         v4 = _matched_compare(date, args.matched_code, drows)
         print(f"    ④matched对拍: {'✅' if v4 else '❌'}")
@@ -209,44 +209,46 @@ def main() -> int:
 
 
 def _matched_compare(date: str, code: str, drows: dict) -> bool:
-    """603324 类首开/首加 vs 本地 kpl_auction_matched（KPL 直连盯盘 Type=7 终值档）。
+    """603324 类开盘涨幅/开盘价 vs 本地 kpl_auction_matched（MBL 撮合终值档）。
 
-    2026-11-19 全直连裁决：wzs 代理对拍清理，锚改为 KPL 直连终值档（residual-3
-    wiring 后落地）。纯本地零外呼；档未落地/无该股 → 结构化披露不伪 0。
-    值层收敛判据（plan §6）：首开差 ≤5%、首加同笔（相对差 ≤5% 容差）。
+    2026-11-20 App 源码定案：终值源=MorningBiddingList 撮合后冻结快照（原盯盘
+    Type=7 幻影退役）。纯本地零外呼；档未落地/无该股 → 结构化披露不伪 0。
+    判据：开盘涨幅绝对差 ≤0.02pp；开盘价相对差 ≤1%（price 仅快照<09:30 在场，
+    缺席时只对涨幅，结构化披露）。
     """
     try:
         doc = _db()["kpl_auction_matched"].find_one({"_id": date})
     except Exception as exc:  # noqa: BLE001 — 体检只报告
-        print(f"\n[W] matched 对拍 {code}：❌ 读档失败 {type(exc).__name__}: {exc}")
+        print(f"
+[W] matched 对拍 {code}：❌ 读档失败 {type(exc).__name__}: {exc}")
         return False
     if not doc:
-        print(f"\n[W] matched 对拍 {code}：❌ kpl_auction_matched {date} 未落地"
-              f"（待直连盯盘 Type=7 wiring，不伪 0）")
+        print(f"
+[W] matched 对拍 {code}：❌ kpl_auction_matched {date} 未落地"
+              f"（09:26 槽/16:10 自愈待落，不伪 0）")
         return False
     row = (doc.get("rows") or {}).get(code) or {}
-    w_first, w_add = row.get("first_amount"), row.get("first_add")
     mine = drows.get(code) or {}
-    m_first, m_add = mine.get("first_amount"), mine.get("first_add")
-    print(f"\n[W] matched 对拍 {code}（本地 KPL 直连终值档）：")
-    print(f"    matched: first={w_first} first_add={w_add}（start={row.get('start_time')}）")
-    print(f"    我方: first={m_first} first_add={m_add}（start={mine.get('start_time')}）")
+    w_pct, w_pr = row.get("pct"), row.get("price")
+    m_pct, m_pr = mine.get("pct0925"), mine.get("p0925")
+    print(f"
+[W] matched 对拍 {code}（MBL 撮合终值档，mode={doc.get('mode')}）：")
+    print(f"    matched: pct={w_pct} price={w_pr}（snapshotAt={doc.get('snapshotAt')}）")
+    print(f"    我方: pct0925={m_pct} p0925={m_pr}（src={mine.get('open0925Src')}）")
     ok = True
-    if w_first and m_first is not None:
-        diff = abs(m_first - w_first) / w_first
-        ok = ok and diff <= 0.05
-        print(f"    首开相对差={diff:.2%} {'✅≤5%' if diff <= 0.05 else '❌>5%'}")
+    if w_pct is not None and m_pct is not None:
+        diff = abs(float(m_pct) - float(w_pct))
+        ok = ok and diff <= 0.02
+        print(f"    开盘涨幅绝对差={diff:.3f}pp {'✅≤0.02' if diff <= 0.02 else '❌>0.02'}")
     else:
         ok = False
-        print("    首开缺一方值 ❌（不伪 0）")
-    if w_add is not None and m_add is not None:
-        denom = max(abs(w_add), 1.0)
-        diff = abs(m_add - w_add) / denom
-        ok = ok and diff <= 0.05
-        print(f"    首加相对差={diff:.2%} {'✅同笔' if diff <= 0.05 else '❌非同笔'}")
+        print("    开盘涨幅缺一方值 ❌（不伪 0）")
+    if w_pr is not None and m_pr is not None:
+        diff = abs(float(m_pr) - float(w_pr)) / max(abs(float(w_pr)), 0.01)
+        ok = ok and diff <= 0.01
+        print(f"    开盘价相对差={diff:.2%} {'✅≤1%' if diff <= 0.01 else '❌>1%'}")
     else:
-        ok = False
-        print("    首加缺一方值 ❌（不伪 0）")
+        print("    开盘价一方缺席（快照≥09:30 price 缺席披露，仅对涨幅）")
     return ok
 
 

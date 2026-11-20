@@ -200,20 +200,34 @@ def collect_mbl_frame_series(db: Any, date: str, now: Any = None) -> dict[str, A
     return {"state": "ok", "frameN": len(frames) + 1, "n_rows": len(raw_rows)}
 
 
-# ══════ 盯盘 Type=7 撮合终值直采（2026-11-19 裁决②：全面对齐 App、单主链）══════
-# 终值权威源：掉池股离 pid8 池后 socket 无撮合终值，App 自身用盯盘 HTTP(Type=7) 补此块。
-# 合同复用 Type=4 冻结族（同 HomeDingPan 统一数组位 17 列，MITM 定案）：a=DaBanList&
-# c=HomeDingPan&Type=7&PidType=8；响应行键 list（survey §6 实抓 {list,day,ttag}）。
-# 盘后（≥09:25 撮合后）col5/2/8/7 = 撮合终值 竞价涨幅/价/成交额/换手；17 列无 end_time
-# 列→end_time=None（fail-visible，derive 回退 pid8 观测末帧披露）。
-# 频控预算（红线 10；2026-11-20 用户裁决增挂早盘槽）：09:26 早盘 1 发 + 16:10 缺档/
-# partial 自愈（已有完好档跳过零外呼），≤2 次/日（≤MAX_PAGES 页），走 _post_form 全局 ≥2s 锁；
-# 页面/读口只读库不触发上游。跨会话合同：rows[code]={pct,price,amount,turnover,end_time}。
+# ══════ 竞价撮合终值权威（2026-11-20 App 源码定案：Type=7 幻影退役）══════
+# 原「盯盘 Type=7」假设被首采实证推翻（DaBanList&Type=7&PidType=8 返回水印占位行）。
+# App 源码定案（红线 9，证据链）：竞价页=MorningBiddingFragment→MorningBiddingModel
+# 默认 g="0"(PidType)/h=4(Type)/i=1(Order)/d=20(st)→ui0.b→j00.D1("HomeDingPan",
+# "MorningBiddingList", PidType/Type/Order/Index/st)；列映射=assets/
+# MorningBiddingDynamicQuota（[5]竞价涨幅/[8]竞价成交额/[12]实际流通/[16]状态）
+# +ui0.d（indexDatas=原始行数组）——与 2026-11-16 MITM 冻结的 MBL 17 列合同完全吻合。
+# 即：终值权威源=本采集器已在用的 MorningBiddingList（Type=4 PidType=0 Order=1），
+# 09:25 撮合后 col5/8/7 冻结为撮合终值；col2 价/col3 实时涨幅仅 09:30 前=开盘价/开盘涨幅
+# （09:30 后变实时值，不得作开盘口径）。掉池股早退值=App 同屏口径（App 自身亦如此，
+# 全面对齐不超 App；原残留 3「Wzs 差异」=Wzs 另源，不在对齐范围）。
+# 供给形态（零新增外呼优先）：①投影—— labeling 链每日 ~09:26 已落 kpl_morning_bidding_raw
+# 冻结快照（fetchedAt≥09:25 即撮合后），纯库投影为终值档；②直采兑底——raw 缺档/撮合前
+# 快照时直请 MorningBiddingList（实时端点，仅返回最近交易日，day 守卫防错档）。
+# 频控预算（红线 10）：09:26 早盘槽 + 16:10 缺档/partial 自愈，常态投影零外呼；
+# 直采兑底 ≤2 次/日（≤MAX_PAGES 页），走 _post_form 全局 ≥2s 锁；页面/读口只读库。
+# 跨会话合同：rows[code]={pct,price,amount,turnover,end_time}（pct=col5 撮合终值；
+# price 仅快照时点<09:30 在场，否则 None 缺席披露）。
 COLLECTION_AUCTION_MATCHED = "kpl_auction_matched"
 
 
 def fetch_auction_matched_list(page_size: int = 100, max_pages: int = MAX_PAGES) -> dict[str, Any]:
-    """盯盘 Type=7 分页拉全量（盘后终值；rows<page_size 即末页）。失败结构化返回。"""
+    """MorningBiddingList 撮合后分页拉全量（App 源码默认参数；rows<page_size 即末页）。
+
+    2026-11-20 定案：原 DaBanList&Type=7&PidType=8 为幻影参数（水印占位行），
+    真源=竞价页 MorningBiddingList（PidType=0 Type=4 Order=1，与 MBL 窗内采集同合同）。
+    失败结构化返回。
+    """
     all_rows: dict[str, dict] = {}
     attempts: list[dict] = []
     meta: dict[str, Any] = {}
@@ -221,9 +235,8 @@ def fetch_auction_matched_list(page_size: int = 100, max_pages: int = MAX_PAGES)
     for page in range(max_pages):
         index = page * page_size
         params = _base_params()
-        params.update({"a": "DaBanList", "c": "HomeDingPan", "Type": 7,
-                       "PidType": 8, "Order": 1, "st": page_size, "Index": index,
-                       "Is_st": 1})
+        params.update({"a": "MorningBiddingList", "c": "HomeDingPan", "Type": 4,
+                       "PidType": 0, "Order": 1, "st": page_size, "Index": index})
         try:
             data = _post(KBL_MBL_HOST, params)
         except Exception as exc:  # noqa: BLE001 — 红线 9：结构化记录不重试
@@ -237,18 +250,17 @@ def fetch_auction_matched_list(page_size: int = 100, max_pages: int = MAX_PAGES)
             return {"state": f"kpl_errcode:{errcode}", "rows": all_rows,
                     "n_rows": len(all_rows), "pages": page, "attempts": attempts,
                     "message": str(data.get("msg") or "")[:120]}
-        rows_raw = data.get("list")
+        rows_raw = data.get("info")
         if not isinstance(rows_raw, list):
-            rows_raw = data.get("info")   # 同族回退键（fail-visible 记录）
+            rows_raw = data.get("list")   # 同族回退键（fail-visible 记录）
         if not isinstance(rows_raw, list):
-            attempts.append({"index": index, "state": "parse_error:list_not_list"})
-            return {"state": "parse_error:list_not_list", "rows": all_rows,
+            attempts.append({"index": index, "state": "parse_error:info_not_list"})
+            return {"state": "parse_error:info_not_list", "rows": all_rows,
                     "n_rows": len(all_rows), "pages": page, "attempts": attempts}
         page_rows = parse_mbl_rows(rows_raw)
-        # 行键守卫（2026-11-20 探针实证）：Type=7 当前参数形态返回水印占位行
-        # （37 列全 "kaipanla.com"，parse 后键="la.com"）——非 6 位数字码行一律
-        # 拒收（fail-visible 结构化，不写垃圾进终值权威档；红线 9：正确请求形态
-        # 待 APK 资源 tab 配置（serverType/serverPidType 数组）定案，不盲探参数）。
+        # 行键守卫（2026-11-20 探针实证留存的防御）：错误端点/参数形态可能返回
+        # 水印占位行（37 列全 "kaipanla.com"，parse 后键="la.com"）——非 6 位数字码
+        # 行一律拒收（fail-visible 结构化，不写垃圾进终值权威档）。
         valid_rows = {c: r for c, r in page_rows.items()
                       if len(c) == 6 and c.isdigit()}
         if rows_raw and not valid_rows:
@@ -269,24 +281,63 @@ def fetch_auction_matched_list(page_size: int = 100, max_pages: int = MAX_PAGES)
             "pages": len(attempts), "attempts": attempts, "truncated": truncated, **meta}
 
 
-def _matched_terminal_rows(rows: dict[str, dict]) -> dict[str, dict]:
-    """17 列具名行 → 跨会话终值合同 {pct,price,amount,turnover,end_time}（缺列如实 None）。"""
+def _matched_terminal_rows(rows: dict[str, dict], *,
+                           price_valid: bool = True) -> dict[str, dict]:
+    """17 列具名行 → 跨会话终值合同 {pct,price,amount,turnover,end_time}（缺列如实 None）。
+
+    pct=col5 竞价涨幅（09:25 撮合后冻结终值，全天有效）；price=col2 仅快照时点
+    <09:30 在场（=开盘价），09:30 后 col2 变实时价→price_valid=False 缺席披露。
+    """
     out: dict[str, dict] = {}
     for c6, r in (rows or {}).items():
-        out[c6] = {"pct": r.get("bidding_pct"), "price": r.get("price"),
+        out[c6] = {"pct": r.get("bidding_pct"),
+                   "price": r.get("price") if price_valid else None,
                    "amount": r.get("bidding_amount"), "turnover": r.get("bidding_turnover"),
                    "end_time": None}   # 17 列无时点列，fail-visible
     return out
 
 
+def project_matched_from_mbl_raw(db: Any, date: str) -> dict[str, Any] | None:
+    """零外呼投影：labeling 链 ~09:26 冻结快照 kpl_morning_bidding_raw → 终值档候选。
+
+    fetchedAt≥09:25（撮合后）才具终值语义；<09:30 快照 price 在场（=开盘价），
+    ≥09:30 快照仅 pct/amount/turnover 终值（price 缺席）。raw 缺档/撮合前快照/非 ok
+    返回 None（调用方直采兑底）。纯库读，不触发上游（单主链：raw 为唯一上游快照）。
+    """
+    doc = db[COLLECTION_MBL_RAW].find_one({"_id": date})
+    if not doc or doc.get("state") != "ok":
+        return None
+    rows = doc.get("rows") or {}
+    if not rows:
+        return None
+    try:
+        snap = datetime.fromisoformat(str(doc.get("fetchedAt")))
+    except (TypeError, ValueError):
+        return None
+    if snap.tzinfo is None:
+        snap = snap.replace(tzinfo=_TZ_CST)
+    hm = snap.astimezone(_TZ_CST).hour * 60 + snap.astimezone(_TZ_CST).minute
+    if hm < 9 * 60 + 25:
+        return None   # 撮合前快照≠终值（fail-visible：不伪装）
+    return {"state": "ok", "rows": rows, "n_rows": len(rows), "pages": None,
+            "day": doc.get("day"), "time": doc.get("time"),
+            "mode": "mbl_raw_projection", "snapshotAt": str(doc.get("fetchedAt")),
+            "priceValid": hm < 9 * 60 + 30, "truncated": False,
+            "attempts": [{"state": "projection", "n_rows": len(rows),
+                          "snapshotAt": str(doc.get("fetchedAt"))}]}
+
+
 def persist_auction_matched(db: Any, date: str, result: dict[str, Any]) -> dict[str, Any]:
     """终值日档落库（_id=date）。ok 照写（含空档事实）；部分 rows 也写(partial)；
     非 ok 且 0 行不写（不覆盖既有好档）。"""
-    rows = _matched_terminal_rows(result.get("rows") or {})
+    price_valid = bool(result.get("priceValid", True))
+    rows = _matched_terminal_rows(result.get("rows") or {}, price_valid=price_valid)
     state = result.get("state")
     partial = bool(state and state != "ok")
     now = datetime.now(_TZ_CST).isoformat(timespec="seconds")
-    doc = {"_id": date, "date": date, "source": "kpl_direct_dingpan_type7",
+    doc = {"_id": date, "date": date, "source": "kpl_mbl_postmatch_terminal",
+           "mode": result.get("mode") or "direct_fetch",
+           "snapshotAt": result.get("snapshotAt"), "priceValid": price_valid,
            "rows": rows, "n_rows": len(rows), "pages": result.get("pages"),
            "day": result.get("day"), "time": result.get("time"),
            "state": state, "partial": partial,
@@ -298,16 +349,29 @@ def persist_auction_matched(db: Any, date: str, result: dict[str, Any]) -> dict[
             "partial": partial, "state": state}
 
 
-def collect_auction_matched_direct(db: Any, date: str) -> dict[str, Any]:
+def collect_auction_matched_direct(db: Any, date: str, *,
+                                   allow_projection: bool = True) -> dict[str, Any]:
     """采集+落库一体（09:26 早盘槽 / 16:10 自愈挂链调用；dry-run 由调用方短路）。
 
-    红线护栏（2026-11-19 review B1）：Type=7 为实时端点（请求无日期参数，仅返回
-    最近交易日数据）；响应 day≠请求日或缺 day 时一律不落库，防当日数据错标成
-    历史日污染终值权威档（fail-visible 结构化返回）。
+    供给顺序（2026-11-20 App 源码定案）：①零外呼投影（raw 冻结快照≥09:25）→
+    ②直采 MorningBiddingList 兑底（实时端点，仅返回最近交易日）。
+    红线护栏（review B1）：响应 day≠请求日或缺 day 时一律不落库，防当日数据
+    错标成历史日污染终值权威档（fail-visible 结构化返回）。
     """
-    result = fetch_auction_matched_list()
+    result: dict[str, Any] | None = None
+    if allow_projection:
+        result = project_matched_from_mbl_raw(db, date)
+        if result is not None and str(result.get("day") or "") != date:
+            result = None   # raw 档 day 元数据与请求日不符→不投影，直采兑底
+    if result is None:
+        result = fetch_auction_matched_list()
+        if result.get("state") == "ok":
+            now = datetime.now(_TZ_CST)
+            result["mode"] = "direct_fetch"
+            result["priceValid"] = (now.hour * 60 + now.minute) < 9 * 60 + 30
     out = {k: result.get(k) for k in ("state", "n_rows", "pages", "day", "time",
-                                      "message") if result.get(k) is not None}
+                                      "message", "mode", "snapshotAt")
+           if result.get(k) is not None}
     out["attempts"] = result.get("attempts") or []
     out["truncated"] = bool(result.get("truncated"))
     fetched_day = str(result.get("day") or "")
@@ -315,11 +379,11 @@ def collect_auction_matched_direct(db: Any, date: str) -> dict[str, Any]:
     if result.get("state") == "ok" or result.get("rows"):
         if not fetched_day:
             out["state"] = "day_missing"
-            out["message"] = "Type=7 响应缺 day 元数据，无法核对归属日，不落库（fail-visible）"
+            out["message"] = "MBL 响应缺 day 元数据，无法核对归属日，不落库（fail-visible）"
         elif fetched_day != date:
             out["state"] = "day_mismatch"
             out["requested"] = date
-            out["message"] = "Type=7 仅返回最近交易日数据，请求日≠返回日不落库（防错档污染）"
+            out["message"] = "MBL 实时端点仅返回最近交易日数据，请求日≠返回日不落库（防错档污染）"
         else:
             out["persistState"] = persist_auction_matched(db, date, result)
     return out

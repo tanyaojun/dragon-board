@@ -224,3 +224,19 @@ fresh-context 只读评审×3（算法正确性 / 合同展示 / 测试文档红
 - **测试**：test_auction_strength 门禁/分离回归（开盘占位 0 不死锁第三源、观测缺
   即使开盘在场也排除）+ tier_jj 显式 jp 3 态；leader_label/route 夹具补真实 tick
   pct 列。run()/读口共用单实现自动同口径。
+
+## 14. 增补（2026-11-20 第二轮）：终值权威真源 App 源码定案（Type=7 幻影退役）
+
+- 用户指令「type=7源，先从KPL APP 破译源码中找答案」→ 证据链：
+  `MorningBiddingFragment`→`MorningBiddingModel`（g="0"/h=4/i=1/d=20 默认）→
+  `ui0.b`→`j00.D1("HomeDingPan","MorningBiddingList",PidType/Type/Order/Index/st)`；
+  列映射=`apk_unzip/assets/MorningBiddingDynamicQuota`（[5]竞价涨幅/[8]竞价成交额/
+  [12]实际流通/[16]状态）+`ui0.d`（indexDatas=原始行数组）——与 2026-11-16 MITM
+  冻结 MBL 17 列合同完全吻合。原「盯盘 Type=7」无源码依据（BiddingZTlQuotaPresenter
+  为另一页「竞价涨停额度」，默认 k=18/m=8，亦非 7）。
+- 终值语义实证（零新增外呼）：今日 raw 快照 09:26:20 与 TDX 真开盘重叠 32 股
+  ±0.02pp 零偏差。供给=投影优先（零外呼）+直采兜底（≤2 发/日）；price 仅快照
+  <09:30 在场。源标签 dingpan_postmatch→mbl_terminal（derive/relay/测试同轮）。
+- 口径裁决（待用户追认）：掉池股早退值=App 同屏口径（全面对齐不超 App）；
+  原「不得用 MBL 早退值」裁决前提（存在更优 Type=7 源）已被证伪。
+- 详见 auction-open-pct-placeholder-fix-plan-20261120.md §3/§9。

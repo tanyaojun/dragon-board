@@ -575,7 +575,7 @@ _THEME_LEADER_LHB_BACKFILL_SLOTS = (
 
 # 竞价龙头晨间投喂时点（vA1，2026-11-13 预登记 A1；2026-11-19 用户裁决 1+2 前移）：
 # 09:25:20 = 9:25 撮合冻结 + pid8 首帧实测 09:25:13 在库（3006 竞价 lane 已于
-# 2026-11-19 退役，时点依据=pid8 首帧 + Type=7 终值档）；run 内并行取数 + 40s join 预算保 09:26 deadline（实测旧 09:26 槽因 run 串行
+# 2026-11-19 退役，时点依据=pid8 首帧 + MBL 撮合终值档）；run 内并行取数 + 40s join 预算保 09:26 deadline（实测旧 09:26 槽因 run 串行
 # 耗时投喂完成 09:28:28–09:29:14，见预登记增补三）。失败重试每日最多 3 次、间隔 ≥5 分钟
 # （重试日 ≥09:30:20 出 MBL 窗 → MBL 审计层 parallel_pending/skipped 披露，不阻断）。
 _AUCTION_LEADER_LABEL_AT = datetime.time(9, 25, 20)
@@ -587,10 +587,11 @@ _AUCTION_LEADER_MAX_ATTEMPTS = 3
 _AUCTION_LEADER_RETRY_AFTER = datetime.timedelta(minutes=5)
 # 当日结局回填时点（16:10 盘后：daban pool 日档已收全；零 token，lookback 自愈）
 _AUCTION_LEADER_SETTLE_AT = datetime.time(16, 10)
-# 盯盘 Type=7 早盘槽（2026-11-20 用户裁决）：09:25:00 撮合完成后 09:26 一发
-# （实时端点，App 盯盘页早盘即用，残留文档源码依据）——早盘即有终值权威，
-# derive 开盘涨幅不再独依赖 TDX 应急（TDX 取数门 09:30，09:26–09:30 非池股缺席披露）。
-# 16:10 保留缺档/partial 档自愈（已有完好档跳过零外呼）；预算 ≤2 发/日，_post_form ≥2s 锁。
+# 竞价撮合终值早盘槽（2026-11-20 用户裁决 + App 源码定案）：09:25:00 撮合完成后
+# 09:26 采集 MorningBiddingList 撮合后冻结快照（原 Type=7 幻影退役）——常态零外呼
+# 投影 labeling 链 raw 快照，缺档直采兜底 ≤1 发；早盘即有终值权威，derive 开盘涨幅
+# 不再独依赖 TDX 应急（TDX 取数门 09:30，09:26–09:30 非覆盖股缺席披露）。
+# 16:10 保留缺档/partial 档自愈（已有完好档跳过零外呼）；直采预算 ≤2 发/日，_post_form ≥2s 锁。
 _AUCTION_MATCHED_MORNING_AT = datetime.time(9, 26)
 
 
@@ -879,7 +880,7 @@ async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
                                         json.dumps(theme_result, ensure_ascii=False,
                                                    default=str)[:200])
                             break
-                # 盯盘 Type=7 撮合终值早盘槽（2026-11-20 用户裁决，09:26，advisory）；
+                # 竞价撮合终值早盘槽（MBL 撮合后快照，2026-11-20 用户裁决，09:26，advisory）；
                 # 重启补跑安全：run 内已有完好档跳过零外呼（doc 存在性幂等）。
                 if now.time() >= _AUCTION_MATCHED_MORNING_AT:
                     mtm_key = "auction_matched_morning"
@@ -976,7 +977,7 @@ async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
                             logger.info("auction leader settle %s: %s", trading_date,
                                         json.dumps(st_result, ensure_ascii=False,
                                                    default=str)[:300])
-                # 盯盘 Type=7 撮合终值（2026-11-19 裁决②；2026-11-20 增挂 09:26 早盘槽，
+                # 竞价撮合终值（MBL 撮合后快照；2026-11-19 裁决②；2026-11-20 增挂 09:26 早盘槽，
                 # 16:10 降缺档/partial 档自愈，refresh_partial=True，advisory）
                 if now.time() >= _AUCTION_LEADER_SETTLE_AT:
                     mt_key = "auction_matched"

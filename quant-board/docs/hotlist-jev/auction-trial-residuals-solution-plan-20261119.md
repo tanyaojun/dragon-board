@@ -146,8 +146,11 @@ turnover,end_time}`；主计划探针冻结 Type=7 列映射后按此落库，de
   `_post` ≥2s 锁；scheduler 09:26 + 16:10 advisory `run_auction_matched_once`（近 5 交易日、已有完好档跳过）。
   **2026-11-20 首采实证推翻：Type=7 当前参数形态返回水印占位行（37 列全
   kaipanla.com），列映射从未被真实数据冻结；行键守卫拒收零写入，垃圾档归档
-  drop；正确请求形态待 APK 资源 tab 配置定案，见
-  auction-open-pct-placeholder-fix-plan-20261120.md §3/§7（不盲探，红线 9）。**
+  drop。同日第二轮 App 源码定案（用户指令）：Type=7 纯属幻影，真源=竞价页
+  MorningBiddingList（PidType=0 Type=4 Order=1，assets/MorningBiddingDynamicQuota
+  列映射与既有 MBL 17 列合同吻合）；终值供给=raw 冻结快照零外呼投影+直采兜底，
+  掉池股早退值=App 同屏口径（待追认）。见
+  auction-open-pct-placeholder-fix-plan-20261120.md §3/§9（不盲探，红线 9）。**
 - **前端同步（业务语义，2026-11-19 用户裁决）**：relay_page 试盘表全部 tooltip 改业务语义
   （去 pid8/Type=7/投影状态机/源编码/勘察章节号等开发术语，保留「观测值/估算/掉池前非最终/
   缺失不补零」口径提示）；**逐行源子标签删除**（用户裁决：画蛇添足、致字段溢出）；bk_name 来源

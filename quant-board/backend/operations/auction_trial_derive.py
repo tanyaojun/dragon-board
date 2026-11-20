@@ -8,10 +8,11 @@
 （冻结委买额）精确一致 → 委买额同语义。
 
 派生口径（仅消费 roster 实读字段，其余不猜不补 0）：
-- jj_percent = 09:25 撮合开盘涨幅终值权威=KPL 直连盯盘 Type=7（kpl_auction_matched，
-  2026-11-19 裁决②全面对齐 App）→ TDX 盘中开盘棒应急兜底（仅披露不作共权威）；
-  不回退 MBL/bid/末帧（早退值≠开盘）；jjSource/jjFrozen 逐行披露
-- pct0925/p0925（开盘涨幅列）= Type=7 终值 → TDX 盘中开盘棒应急（kpl_bidding_series
+- jj_percent = 09:25 撮合开盘涨幅终值权威=MBL 撮合后冻结快照（kpl_auction_matched，
+  2026-11-20 App 源码定案：MorningBiddingList 撮合后 col5；原 Type=7 幻影退役）
+  → TDX 盘中开盘棒应急兜底（仅披露不作共权威）；不回退窗内 MBL/bid/末帧观测值
+  （过程量≠开盘）；掉池股早退值=App 同屏口径（披露）；jjSource/jjFrozen 逐行披露
+- pct0925/p0925（开盘涨幅列）= MBL 撮合终值 → TDX 盘中开盘棒应急（kpl_bidding_series
   .open_pct，非成员制全宇宙覆盖，archiver 顺带 prev_pct 取数零新增外呼）；3006 退役；
   **不回退 MBL/bid/序列末帧**（成员制掉池股早退值≠开盘，11-16 预登记缺陷定案；
   002652 锚：早退 9.77% vs 真开盘 0.00%）；缺位如实 None + open0925Src 披露
@@ -42,8 +43,8 @@
   桥接：11-13 真值验证无 bk_name → mappedN=0 第三源静默死亡；注入后 mappedN/
   归属/入选与 WzsLinker 真值形态完全等价，见 tests test_historical_equivalence_1113）
 
-终值/撮合权威=KPL 直连盯盘 Type=7（kaipanla，复用 auction_bidding_direct；2026-11-19
-用户裁决全直连）；wzslinker 代理退出接入路径（随时断链=单点故障）。过程序列=pid8 socket。
+终值/撮合权威=MBL 撮合后冻结快照（kaipanla MorningBiddingList，复用 auction_bidding_direct；
+2026-11-20 App 源码定案，原盯盘 Type=7 幻影退役）；wzslinker 代理退出接入路径。过程序列=pid8 socket。
 """
 from __future__ import annotations
 
@@ -156,10 +157,12 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
                     "plate": str((i or {}).get("plate") or "").strip() or None}
     except Exception:  # noqa: BLE001 — bid 读失败不阻断（MBL/序列仍可用）
         bid_frozen = {}
-    # 终值权威=KPL 直连盯盘 Type=7（kpl_auction_matched，2026-11-19 裁决②：全面
-    # 对齐 App、单主链；wzs 代理退出、3006 退役）。主计划会话预登记探针冻结列映射后
-    # 落库；未落库时向前兼容回退应急链（TDX，仅披露不作共权威）。
-    # 跨会话合同：rows[code]={pct,price,amount,turnover,end_time}（终值语义，掉池股亦有）。
+    # 终值权威=MBL 撮合后冻结快照（kpl_auction_matched，2026-11-20 App 源码定案：
+    # MorningBiddingList 撮合后 col5/8/7；原 Type=7 幻影退役；全面对齐 App、单主链）。
+    # 供给=raw 冻结快照零外呼投影/直采兜底（auction_bidding_direct）；未落库时
+    # 向前兼容回退应急链（TDX，仅披露不作共权威）。
+    # 跨会话合同：rows[code]={pct,price,amount,turnover,end_time}（pct=撮合终值；
+    # price 仅快照<09:30 在场；掉池股早退值=App 同屏口径披露）。
     matched: dict = {}
     try:
         mdoc = db["kpl_auction_matched"].find_one({"_id": date}, {"rows": 1}) or {}
@@ -228,24 +231,24 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
         bf = bid_frozen.get(c6) or {}
         ob = open_bar.get(c6) or {}
         mt = matched.get(c6) or {}
-        # 开盘涨幅（09:25 撮合开盘）：终值权威=Type=7 → TDX 应急兜底（披露）；
-        # 不回退 MBL/bid/末帧（成员制早退值≠开盘，缺陷定案见头注）
+        # 开盘涨幅（09:25 撮合开盘）：终值权威=MBL 撮合终值 → TDX 应急兜底（披露）；
+        # 不回退窗内 MBL/bid/末帧观测值（过程量≠开盘，缺陷定案见头注）
         open_pct = _f(mt.get("pct"))
         open_pr = _f(mt.get("price"))
-        open_src = "dingpan_postmatch" if open_pct is not None else None
+        open_src = "mbl_terminal" if open_pct is not None else None
         if open_pct is None:
             open_pct = _f(ob.get("pct"))
             # 半缺位形态防制：仅当 pct 在场才顺带取 price
             if open_pct is not None:
                 open_pr = _f(ob.get("price"))
                 open_src = "tdx_bar_open"
-        if open_src == "dingpan_postmatch":
+        if open_src == "mbl_terminal":
             open_n += 1
         elif open_src == "tdx_bar_open":
             open_tdx_n += 1
         # jj_percent 与开盘涨幅同链（终值语义独立于 trio 投影，见头注）
         jj_pct = _f(mt.get("pct"))
-        jj_src = "dingpan_postmatch" if jj_pct is not None else None
+        jj_src = "mbl_terminal" if jj_pct is not None else None
         if jj_pct is None:
             jj_pct = _f(ob.get("pct"))
             jj_src = "tdx_bar_open" if jj_pct is not None else None
@@ -253,11 +256,11 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
         # 缺位不烘 0）；投影无该股（全源读失败降级）→ 旧链观测兜底 + 披露
         fact = trio_facts.get(c6)
         if _f(mt.get("amount")) is not None or _f(mt.get("turnover")) is not None:
-            # Type=7 终值优先（掉池股撮合终值，socket 无此块）
+            # MBL 撮合终值优先（掉池股早退值=App 同屏口径，socket 无此块）
             jj_amt = _f(mt.get("amount"))
-            jj_amt_src = "dingpan_postmatch" if jj_amt is not None else None
+            jj_amt_src = "mbl_terminal" if jj_amt is not None else None
             jj_tur = _f(mt.get("turnover"))
-            jj_tur_src = "dingpan_postmatch" if jj_tur is not None else None
+            jj_tur_src = "mbl_terminal" if jj_tur is not None else None
         elif fact is not None:
             jj_amt = fact["bidding_amount"]
             jj_amt_src = fact["bidding_amount_src"]

@@ -181,9 +181,9 @@ def test_derive_jj_terminal_matched_priority():
     rows, state = M.derive_trial_rows_from_series(
         FakeSeriesDb(_doc(), _mbl_rows(), matched=matched), "2026-11-17")
     r = rows["605255"]
-    assert r["jj_percent"] == 0.0 and r["jjSource"] == "dingpan_postmatch"
-    assert r["jj_amount"] == 1.925e7 and r["jjAmountSrc"] == "dingpan_postmatch"
-    assert r["jj_turnover"] == 0.58 and r["jjTurnoverSrc"] == "dingpan_postmatch"
+    assert r["jj_percent"] == 0.0 and r["jjSource"] == "mbl_terminal"
+    assert r["jj_amount"] == 1.925e7 and r["jjAmountSrc"] == "mbl_terminal"
+    assert r["jj_turnover"] == 0.58 and r["jjTurnoverSrc"] == "mbl_terminal"
     assert r["jjFrozen"] is True and r["end_time"] == "09:25:00"
     assert state["frozenJoinedN"] == 1
     assert r["last_amount"] == 8.98e6
@@ -411,14 +411,14 @@ def test_derive_filters_early_ticks():
 
 # ── 09:15/09:25 价格存档权威（2026-11-18 用户裁决：掉池股真 09:25 = 撮合开盘涨幅）──
 
-def test_derive_jj_authority_dingpan_postmatch():
+def test_derive_jj_authority_mbl_terminal():
     """Type=7 终值在 → jj_percent/p0925/pct0925 权威（掉池股亦有）；09:15 仍=pid8
     首帧（3006 退役）。锚：002652 09:25=0.00%（早退值 9.77 错，终值纠正）。"""
     matched = {"605255": {"price": 4.40, "pct": 0.0}}
     rows, state = M.derive_trial_rows_from_series(
         FakeSeriesDb(_doc(), _mbl_rows(), matched=matched), "2026-11-17")
     r = rows["605255"]
-    assert r["jj_percent"] == 0.0 and r["jjSource"] == "dingpan_postmatch"
+    assert r["jj_percent"] == 0.0 and r["jjSource"] == "mbl_terminal"
     assert r["p0925"] == 4.40 and r["pct0925"] == 0.0
     assert r["pct0915"] == 4.0 and r["jj915Src"] == "series_first"
     assert state["open0925N"] == 1 and state["open0925MissingN"] == 0
@@ -489,5 +489,5 @@ def test_derive_open0925_matched_priority_over_tdx():
         FakeSeriesDb(doc, _mbl_rows(), matched=matched), "2026-11-17")
     r = rows["605255"]
     assert r["pct0925"] == 2.27 and r["p0925"] == 4.50
-    assert r["open0925Src"] == "dingpan_postmatch"
+    assert r["open0925Src"] == "mbl_terminal"
     assert state["open0925N"] == 1 and state["open0925TdxN"] == 0

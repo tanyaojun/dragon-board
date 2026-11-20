@@ -48,7 +48,7 @@
 - 展示口径不变（`tdx_bar_open` 应急标签/tooltip 业务语义已就位）；09:26–09:30 非池股
   开盘涨幅缺席披露（Type=7 早盘槽覆盖池股）。
 
-## 3. P1：Type=7 增挂 09:26 早盘槽
+## 3. P1：撮合终值早盘槽（09:26）+ Type=7 幻影退役、真源 App 源码定案
 
 - `scheduler.py`：`_AUCTION_MATCHED_MORNING_AT=09:26`（撮合 09:25:00 完成后；实时端点，
   App 盯盘页早盘即用，残留文档源码依据）；16:10 保留**缺档/partial 档自愈**
@@ -62,17 +62,38 @@
   （DaBanList&HomeDingPan&Type=7&PidType=8）返回**水印占位行**（37 列全
   "kaipanla.com"，errcode=0/day=当日）——11-14 survey 探针本就 list 空，
   「Type=7=撮合终值」从未被真实数据验证，11-19 wiring 属未验证假设（违反
-  「探针冻结列映射再 wiring」预登记纪律）。App 源码定案方向：
-  `BiddingZTlQuotaPresenter.a0→ox0.L2→j00.i2`（PidType/Type/Order 来自
-  tab 配置 `dynamicQuotaBean.getServerType()`，e0() 读 R.array 资源数组
-  2130903074/75/76，APK 资源未反编译）→ 正确请求形态待资源提取定案，
-  **不盲探参数组合**。
+  「探针冻结列映射再 wiring」预登记纪律）。
+- **真源 App 源码定案（2026-11-20 第二轮，用户指令「先从破译源码找答案」）**：
+  KPL 竞价页=`MorningBiddingFragment`→`MorningBiddingModel`（默认 **g="0"(PidType)
+  /h=4(Type)/i=1(Order)/d=20(st)**）→`ui0.b`→`j00.D1("HomeDingPan",
+  "MorningBiddingList", PidType/Type/Order/Index/st)`；历史=`HisHomeDingPan`+Date。
+  列映射=**APK assets/MorningBiddingDynamicQuota**（[5]竞价涨幅/[8]竞价成交额/
+  [7]竞价换手/[12]实际流通/[16]状态）+`ui0.d`（indexDatas=原始行数组）——与
+  2026-11-16 MITM 冻结的 MBL 17 列合同**完全吻合**。即：终值权威源=本采集器
+  已在用的 **MorningBiddingList**（Type=4 PidType=0 Order=1），09:25 撮合后
+  col5/8/7 冻结为撮合终值；col2 价/col3 实时涨幅仅 09:30 前=开盘价/开盘涨幅。
+  「盯盘 Type=7」纯属幻影（BiddingZTlQuotaPresenter 是另一页「竞价涨停额度」，
+  其 k=18/m=8 默认亦非 7；survey 的 Type=7 归因无源码依据）。
+- **终值语义本地实证（零新增外呼）**：今日 raw 冻结快照 fetchedAt=09:26:20，
+  与 TDX 09:30 后真开盘涨幅重叠 32 股**逐值吻合（±0.02pp 零偏差）**；
+  603324 price=27.71/pct=10、000062 price=18.58/pct=-6.02 均与 TDX 真值一致。
+- **供给形态（单主链零新增外呼优先）**：①**投影**——labeling 链每日 ~09:26 已落
+  `kpl_morning_bidding_raw` 冻结快照，fetchedAt≥09:25 即纯库投影为终值档
+  （`project_matched_from_mbl_raw`；<09:30 快照 price 在场，≥09:30 price 缺席披露）；
+  ②**直采兜底**——raw 缺档/撮合前快照/day 不符时直请 MorningBiddingList
+  （≤2 发/日预算不变）。source=`kpl_mbl_postmatch_terminal`，mode/snapshotAt/
+  priceValid 落档披露。derive/relay 源标签 `dingpan_postmatch`→`mbl_terminal`
+  （「MBL撮合终值」）同轮同步。
+- **掉池股早退值=App 同屏口径（口径裁决，待用户追认）**：App 自身竞价页对掉池股
+  亦显示早退值（全面对齐不超 App）；原残留 3「Wzs 19.25M 差异」=Wzs 另源，不在
+  对齐范围。002652 类早退锚（早退 9.77% vs 真开盘 0.00%）作为口径披露保留，
+  不再作「不得用 MBL」的依据（该裁决前提=存在更优 Type=7 源，已被证伪）。
 - **行键守卫（同轮落地）**：非 6 位数字码行一律拒收→
   `parse_error:no_valid_code_rows`（样本留痕）零写入；既有两档水印垃圾
   （11-19/11-20，键="la.com"）mongoexport 归档
   `data/backups/kpl_auction_matched_watermark_garbage_20261120.json` 后单集合
   显式 drop（红线 4；derive 未受污染——垃圾键不匹配任何真实 code）。
-- 早盘槽保留（≤1 发/日观测，day 守卫+行键守卫双护栏）；源定案后自动生效。
+- 早盘槽保留（常态投影零外呼；直采兜底 day 守卫+行键守卫双护栏）。
   探针预算披露：今日共 4 发（10:51 day_mismatch / 10:54 水印档 / 诊断探针 /
   11:05 重启验证），超登记 ≤2 两发，原因=补完残留 3B 预登记探针（列映射冻结
   从未竟）+行键守卫生产验证，登记于此；明日起回归 ≤2 发/日。
@@ -98,8 +119,11 @@
   为新宇宙股写 open_pct 整 map，$set 竞态真实存在）。
 - 执行命令（15:00 后）：
   `.\.venv\Scripts\python.exe -m scripts.backfill_auction_price_tdx --repair-placeholder 2026-11-20`
-- **今日展示修复依赖 P3**（Type=7 源未定案，matched 不可用，见 §3 首采实证）；
-  明日早盘 09:26–09:30 非池股开盘涨幅缺席披露，09:30 后 TDX 兜底真值。
+- **今日展示修复=投影+P3 双路**：重启后 09:26 槽补跑从 raw（09:26:20）零外呼
+  投影今日终值档（89 股；试盘页 183 行中 63 行命中）→ derive 即显真值
+  （603324 +10.0@27.71、000062 −6.02@18.58、002771 +1.04、000678 +0.84 ✓）；
+  非覆盖 120 行（含 leader 603030）占位 0 待 15:00 后 P3 修复。明日早盘
+  09:26–09:30 非覆盖股开盘涨幅缺席披露，09:30 后 TDX 兜底真值。
 
 ## 6. 测试（零真实 jev/零网络，全 monkeypatch/假库）
 
@@ -118,11 +142,10 @@
 
 1. **今日 leader 人群已冻结**（仅 push 4 只，trialN=0）：不 force 重跑（已烧 35k token，
    重跑属开火路径需预登记+预算确认）；P2 明日起生效。
-2. **Type=7 终值源未定案（新增，阻断项）**：当前参数形态=水印占位行（§3）；
-   正确 PidType/Type 在 APK 资源 tab 配置数组（serverType/serverPidType），
-   需提取 APK 资源（aapt/apktool）定案后另立预登记探针冻结列映射再启用；
-   不盲探参数（红线 9）。在此之前开盘涨幅终值权威空缺，TDX 应急兜底
-   （09:30 后）+ 掉池股撮合终值仍缺（原残留 3 未消解）。
+2. **MBL 覆盖面与早退口径（Type=7 已定案退役，见 §3）**：终值档覆盖=竞价榜
+   宇宙（今日 89/209），非覆盖股 09:26–09:30 缺席、09:30 后 TDX 兜底；掉池股
+   早退值=App 同屏口径（待用户追认）；历史日 matched 回填可走 HisHomeDingPan
+   MorningBiddingList&Date（源码依据 ui0.b，未实施，另立预登记）。
 3. **TDX 当日棒 09:30 更新时点**为多日实证规则（11-19/11-20），非协议源码定案；
    若后续实证 09:30 后仍占位（节点差异），refresh_today+band 校验仍兜底，另立归因。
 4. 历史日（11-18 及以前）open_pct 缺席/零值不追溯（当日披露口径不变）。
@@ -146,3 +169,24 @@
   :8000 读口 /auction-trial 正常（今日 pct0925 仍占位 0，待 15:00 后 P3 修复）。
 - P3 数据修复：待 15:00 后执行（命令见 §5），结果待填。
 - 提交：main 单提交（18 文件，仅本轮明确路径；协作者 kpl_collector_service 等 3 文件不混入；hash 见 git log，避免自引用漂移）。
+
+## 9. 第二轮实施记录（2026-11-20 午间，Type=7 真源定案）
+
+- 用户指令：「type=7源，先从KPL APP 破译源码中找答案」→ 源码证据链定案（§3）：
+  真源=MorningBiddingList（竞价页默认 PidType=0 Type=4 Order=1 st=20），
+  列映射=assets/MorningBiddingDynamicQuota+ui0.d，与既有 MBL 17 列 MITM 合同吻合；
+  Type=7/DaBanList 幻影退役。**零新增外呼**（终值语义用今日既有 raw+TDX 真值
+  32/32 对拍实证；未发任何验证探针——源码+既有数据已足）。
+- 代码：`auction_bidding_direct.py`（fetch 参数/行键 info、投影函数、price 时点门、
+  source/mode/snapshotAt/priceValid 落档、collect 投影优先）；`auction_trial_derive.py`
+  （mbl_terminal 标签+头注）；`relay_page/index.html`（SRC 映射/状态行/注释）；
+  `schedule.py`/`scheduler.py`/`auction_window_check.py`（④对拍改开盘涨幅/价判据）/
+  `auction_leader_ammo.py`/`kpl_daban_archiver.py`/`backfill_auction_price_tdx.py` 措辞同步。
+- 测试：matched 族改写（MBL 参数/info 键/投影零外呼/撮合前拒投影/≥09:30 price 缺席/
+  day 不符兜底/水印守卫留存）+ derive/relay 标签更名；域套件 230 passed；
+  全量 pytest：5357 passed / 6 skipped（仅 weekly_guard 环境敏感例，单跑过，同 §8）。
+- 重启与生产验证：11:40 双进程重启（:8002 不动）；09:26 槽补跑=**零外呼投影**
+  （mode=mbl_raw_projection，n_rows=89，priceValid=true，snapshotAt=09:26:20）；
+  读口 /auction-trial：open0925N=63/TdxN=120/MissingN=0，mbl_terminal 63 行真值
+  （603324/000062/002771/000678 逐值核对✓）；非覆盖 120 行待 P3。
+- 提交：main 单提交（hash 见 git log）。

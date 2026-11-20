@@ -680,16 +680,17 @@ def run_auction_leader_settle_once(today: str | None = None) -> dict[str, Any]:
 
 def run_auction_matched_once(today: str | None = None, *,
                              refresh_partial: bool = False) -> dict[str, Any]:
-    """盯盘 Type=7 撮合终值直采（09:26 早盘槽 + 16:10 自愈，零 token；≤2 发/日）。
+    """竞价撮合终值采集（09:26 早盘槽 + 16:10 自愈，零 token；常态投影零外呼）。
 
-    2026-11-19 裁决②：终值权威=kpl_auction_matched（掉池股撮合终值，socket 无此块）。
-    2026-11-20 用户裁决：增挂 09:26 早盘槽（撮合 09:25:00 完成后；实时端点，App
-    盯盘页早盘即用）——早盘即有终值权威，derive 不再独依赖 TDX 应急链；
-    16:10 保留缺档自愈（refresh_partial=True：partial/truncated 档允许重采覆写）。
-    Type=7 为实时端点（请求无日期参数，仅返回最近交易日数据，review B1）→
-    每次运行只发 1 次请求，目标=最近一个缺档日；day 匹配守卫在 collect 层防错档。
-    更早缺档日本端点补不了，走 TDX 应急链（scripts/backfill_auction_price_tdx.py）。
-    已有完好 matched 档不重采（零外呼）；失败结构化返回（advisory 不阻断）。
+    2026-11-19 裁决②：终值权威=kpl_auction_matched。2026-11-20 App 源码定案：
+    真源=MorningBiddingList 撮合后冻结快照（原盯盘 Type=7 幻影退役，水印占位行实证）；
+    供给优先零外呼投影（labeling 链 ~09:26 已落 kpl_morning_bidding_raw），raw 缺档/
+    撮合前快照时直采兜底（实时端点，仅返回最近交易日，review B1 day 守卫防错档）。
+    2026-11-20 用户裁决：增挂 09:26 早盘槽——早盘即有终值权威，derive 不再独依赖
+    TDX 应急链；16:10 保留缺档自愈（refresh_partial=True：partial/truncated 档重采覆写）。
+    直采兜底每次运行只发 1 次请求，目标=最近一个缺档日；更早缺档日走 TDX 应急链
+    （scripts/backfill_auction_price_tdx.py）。已有完好 matched 档不重采（零外呼）；
+    失败结构化返回（advisory 不阻断）。
     """
     today = today or datetime.now(_TZ).strftime("%Y-%m-%d")
     results: list[dict[str, Any]] = []

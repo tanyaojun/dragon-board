@@ -2,7 +2,7 @@
 """TDX 日线回补 kpl_bidding_series.open_pct（历史日 09:25 开盘涨幅应急兜底）。
 
 2026-11-19 裁决①/②：kpl_auction_price（3006 s0915/s0925）退役；终值权威=
-kpl_auction_matched（KPL 直连盯盘 Type=7），TDX open_pct 降应急兜底（仅披露）。
+kpl_auction_matched（MBL 撮合后冻结快照，2026-11-20 App 源码定案），TDX open_pct 降应急兜底（仅披露）。
 本脚本为历史日补 open_pct 应急源（收盘后本地 TDX 日线零外呼）；09:15=pid8
 series_first，无本地回补源（fail-visible，不伪造）。
 

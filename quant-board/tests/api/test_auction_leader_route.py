@@ -501,7 +501,7 @@ def _seed_trial_series(db, date=DATE, codes=None):
             {"s": c, "bidding_pct": pcts.get(c, 5.0), "bidding_amount": 6e7,
              "bidding_turnover": 1.2, "zt_buy_amount": zb,
              "price": 10.0, "pct": pcts.get(c, 5.0), "real_float": 5e9} for c in use]})
-    # 裁决②：jj_percent 终值链=Type=7→TDX 应急；种子补 open_pct 保持断言不变
+    # 裁决②：jj_percent 终值链=MBL 撮合终值→TDX 应急；种子补 open_pct 保持断言不变
     seed_series(_series_col(db), date, ticks,
                 updated_at=f"{date}T09:26:09+08:00",
                 window=["09:15:00", "09:27:00"],

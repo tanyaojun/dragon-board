@@ -237,19 +237,21 @@ def test_persist_fields_attempts_native_and_fetched_at_ts():
     assert doc["fetchedAt"].endswith("+08:00") and doc["updatedAt"].endswith("+08:00")
 
 
-def test_fetch_matched_type7_params_and_list_key(monkeypatch):
-    """裁决②：Type=7 直采 a=DaBanList&c=HomeDingPan&Type=7&PidType=8，行键 list。"""
+def test_fetch_matched_mbl_params_and_info_key(monkeypatch):
+    """2026-11-20 App 源码定案：终值直采=MorningBiddingList（PidType=0 Type=4
+    Order=1，MorningBiddingModel 默认 g/h/i），行键 info（MBL 同族合同）。
+    原 DaBanList&Type=7&PidType=8 幻影参数退役（水印占位行实证）。"""
     seen = {}
 
     def fake_post(url, params):
         seen.update(params)
-        return {"errcode": "0", "list": [_row("603324")], "day": "2026-11-19"}
+        return {"errcode": "0", "info": [_row("603324")], "day": "2026-11-19"}
 
     monkeypatch.setattr(M, "_post", fake_post)
     res = M.fetch_auction_matched_list()
     assert res["state"] == "ok" and res["n_rows"] == 1
-    assert seen["a"] == "DaBanList" and seen["c"] == "HomeDingPan"
-    assert seen["Type"] == 7 and seen["PidType"] == 8
+    assert seen["a"] == "MorningBiddingList" and seen["c"] == "HomeDingPan"
+    assert seen["Type"] == 4 and seen["PidType"] == 0 and seen["Order"] == 1
 
 
 def test_matched_terminal_contract_and_roundtrip():
@@ -268,8 +270,20 @@ def test_matched_terminal_contract_and_roundtrip():
     assert M.load_auction_matched(db, "2099-01-01") is None
 
 
+class _EmptyRaw:
+    """raw 集合空视图（投影读 kpl_morning_bidding_raw 不得命中 matched 档）。"""
+
+    def find_one(self, q, projection=None):
+        return None
+
+
 class FakeMatchedDb(FakeMblDb):
     """带 count_documents/find_one 的假库（run_auction_matched_once 缺档/partial 判定用）。"""
+
+    def __getitem__(self, name):
+        if name == M.COLLECTION_MBL_RAW:
+            return _EmptyRaw()
+        return self
 
     def count_documents(self, q):
         return 1 if q.get("_id") in self.docs else 0
@@ -280,10 +294,10 @@ class FakeMatchedDb(FakeMblDb):
 
 
 def test_collect_matched_day_mismatch_no_write(monkeypatch):
-    """review B1：Type=7 实时端点无日期参数（仅返回最近交易日），请求日≠返回日
+    """review B1：MBL 实时端点无日期参数（仅返回最近交易日），请求日≠返回日
     一律不落库，防当日数据错标成历史日污染终值权威档（fail-visible）。"""
     monkeypatch.setattr(M, "_post", lambda url, params: {
-        "errcode": "0", "list": [_row("603324")], "day": "2026-11-19"})
+        "errcode": "0", "info": [_row("603324")], "day": "2026-11-19"})
     db = FakeMatchedDb()
     out = M.collect_auction_matched_direct(db, "2026-11-18")
     assert out["state"] == "day_mismatch" and out["fetchedDay"] == "2026-11-19"
@@ -294,7 +308,7 @@ def test_collect_matched_day_mismatch_no_write(monkeypatch):
 def test_collect_matched_day_missing_no_write(monkeypatch):
     """响应缺 day 元数据无法核对归属日 → 不落库（fail-visible）。"""
     monkeypatch.setattr(M, "_post", lambda url, params: {
-        "errcode": "0", "list": [_row("603324")]})
+        "errcode": "0", "info": [_row("603324")]})
     db = FakeMatchedDb()
     out = M.collect_auction_matched_direct(db, "2026-11-19")
     assert out["state"] == "day_missing" and db.docs == {}
@@ -308,7 +322,7 @@ def _patch_run(monkeypatch, db, dates):
 
     def fake_post(url, params):
         calls.append(params)
-        return {"errcode": "0", "list": [_row("603324")], "day": "2026-11-19"}
+        return {"errcode": "0", "info": [_row("603324")], "day": "2026-11-19"}
 
     monkeypatch.setattr(M, "_post", fake_post)
     monkeypatch.setattr(S.repository_factory, "get_runtime_mongodb_database",
@@ -385,7 +399,7 @@ def test_run_matched_once_today_not_in_calendar_still_targeted(monkeypatch):
     calls = _patch_run(monkeypatch, db, ["2026-11-17", "2026-11-18", "2026-11-19"])
     monkeypatch.setattr(M, "_post", lambda url, params: (
         calls.append(params),
-        {"errcode": "0", "list": [_row("603324")], "day": "2026-11-20"})[1])
+        {"errcode": "0", "info": [_row("603324")], "day": "2026-11-20"})[1])
     out = S.run_auction_matched_once(today="2026-11-20")
     assert len(calls) == 1
     assert out["matchedDays"][0]["date"] == "2026-11-20"
@@ -394,14 +408,94 @@ def test_run_matched_once_today_not_in_calendar_still_targeted(monkeypatch):
 
 
 def test_collect_matched_watermark_rows_rejected(monkeypatch):
-    """2026-11-20 探针实证：Type=7 当前参数形态返回水印占位行（37 列全
+    """2026-11-20 探针实证留存防御：错误端点/参数形态返回水印占位行（37 列全
     kaipanla.com，parse 键="la.com"）→ parse_error:no_valid_code_rows 零写入
     （不写垃圾进终值权威档，fail-visible 样本留痕）。"""
     monkeypatch.setattr(M, "_post", lambda url, params: {
-        "errcode": "0", "list": [["kaipanla.com"] * 37], "day": "2026-11-19"})
+        "errcode": "0", "info": [["kaipanla.com"] * 37], "day": "2026-11-19"})
     db = FakeMatchedDb()
     out = M.collect_auction_matched_direct(db, "2026-11-19")
     assert out["state"] == "parse_error:no_valid_code_rows"
     assert db.docs == {}, "水印档不写库"
     assert out["attempts"][-1]["n_raw"] == 1
     assert "kaipanla.com" in out["attempts"][-1]["sample"]
+
+
+class FakeRawDb(FakeMatchedDb):
+    """matched + raw 双集合假库（投影族测试）。"""
+
+    def __init__(self, raw_doc=None):
+        super().__init__()
+        self.raw_doc = raw_doc
+
+    def __getitem__(self, name):
+        if name == M.COLLECTION_MBL_RAW:
+            outer = self
+
+            class _Raw:
+                def find_one(self, q, projection=None):
+                    return dict(outer.raw_doc) if outer.raw_doc else None
+
+            return _Raw()
+        return self
+
+
+def _raw_doc(date, fetched_at, rows=None):
+    return {"_id": date, "date": date, "state": "ok", "day": date,
+            "fetchedAt": fetched_at,
+            "rows": rows if rows is not None else M.parse_mbl_rows([_row("603324")])}
+
+
+def test_collect_matched_projection_zero_call(monkeypatch):
+    """2026-11-20 App 源码定案：raw 冻结快照（09:26:20≥09:25）→ 零外呼投影终值档；
+    pct=col5 撮合终值、price 在场（快照<09:30）、mode=mbl_raw_projection。"""
+    def boom(url, params):
+        raise AssertionError("投影路径不得外呼")
+
+    monkeypatch.setattr(M, "_post", boom)
+    db = FakeRawDb(_raw_doc("2026-11-20", "2026-11-20T09:26:20+08:00"))
+    out = M.collect_auction_matched_direct(db, "2026-11-20")
+    assert out["state"] == "ok" and out["mode"] == "mbl_raw_projection"
+    doc = db.docs["2026-11-20"]
+    assert doc["source"] == "kpl_mbl_postmatch_terminal"
+    assert doc["priceValid"] is True and doc["snapshotAt"] == "2026-11-20T09:26:20+08:00"
+    r = doc["rows"]["603324"]
+    assert r["pct"] == 10 and r["price"] == 11.0 and r["amount"] == 2000000.0
+
+
+def test_collect_matched_projection_pre_match_falls_through(monkeypatch):
+    """raw 快照撮合前（09:24）≠终值 → 投影拒绝，直采兜底（fail-visible 不伪装）。"""
+    calls = []
+    monkeypatch.setattr(M, "_post", lambda url, params: (
+        calls.append(params),
+        {"errcode": "0", "info": [_row("603324")], "day": "2026-11-20"})[1])
+    db = FakeRawDb(_raw_doc("2026-11-20", "2026-11-20T09:24:50+08:00"))
+    out = M.collect_auction_matched_direct(db, "2026-11-20")
+    assert len(calls) == 1 and out["mode"] == "direct_fetch"
+    assert db.docs["2026-11-20"]["mode"] == "direct_fetch"
+
+
+def test_collect_matched_projection_post0930_price_absent(monkeypatch):
+    """raw 快照≥09:30：col2 已变实时价 → price 缺席披露（None），pct/amount 仍终值。"""
+    monkeypatch.setattr(M, "_post", lambda u, p: (_ for _ in ()).throw(
+        AssertionError("投影路径不得外呼")))
+    db = FakeRawDb(_raw_doc("2026-11-20", "2026-11-20T09:31:05+08:00"))
+    out = M.collect_auction_matched_direct(db, "2026-11-20")
+    assert out["state"] == "ok"
+    doc = db.docs["2026-11-20"]
+    assert doc["priceValid"] is False
+    r = doc["rows"]["603324"]
+    assert r["pct"] == 10 and r["price"] is None and r["amount"] == 2000000.0
+
+
+def test_collect_matched_projection_day_mismatch_falls_through(monkeypatch):
+    """raw 档 day 元数据≠请求日 → 不投影（防错档），直采兜底 day 守卫仍生效。"""
+    calls = []
+    monkeypatch.setattr(M, "_post", lambda url, params: (
+        calls.append(params),
+        {"errcode": "0", "info": [_row("603324")], "day": "2026-11-20"})[1])
+    raw = _raw_doc("2026-11-19", "2026-11-19T09:26:20+08:00")
+    db = FakeRawDb(raw)
+    out = M.collect_auction_matched_direct(db, "2026-11-20")
+    assert len(calls) == 1 and out["state"] == "ok"
+    assert db.docs["2026-11-20"]["mode"] == "direct_fetch"

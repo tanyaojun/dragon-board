@@ -356,7 +356,7 @@ def bidding_series_line(facts: dict | None) -> str | None:
 
 
 def auction_trial_line(trial: dict | None) -> str | None:
-    """当日竞价试盘行（KPL 盯盘试盘页签 Type=7；2026-11-14c 骨架，合同定案前不接线）。
+    """当日竞价试盘行（KPL 竞价页 MorningBiddingList；2026-11-14c 骨架，合同定案前不接线）。
 
     trial = 盯盘试盘行具名字段（start_time/end_time/first_amount/first_add/
     max_amount/last_amount/jj_percent/jj_amount/jj_turnover；数值元或上游

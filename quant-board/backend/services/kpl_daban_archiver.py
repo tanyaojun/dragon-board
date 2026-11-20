@@ -1676,5 +1676,5 @@ def _ensure_series_index(db: Any) -> None:
 
 
 # kpl_auction_price（3006 s0915/s0925 存档）2026-11-19 裁决①退役：终值权威=
-# kpl_auction_matched（KPL 直连盯盘 Type=7）+ TDX open_pct 应急；09:15=pid8 series_first。
+# kpl_auction_matched（MBL 撮合后冻结快照，2026-11-20 App 源码定案）+ TDX open_pct 应急；09:15=pid8 series_first。
 # 读写函数随退役删除（红线 1 单主链，回退靠 git）。

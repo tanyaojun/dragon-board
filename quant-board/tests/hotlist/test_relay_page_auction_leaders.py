@@ -215,7 +215,7 @@ def test_trial_state_coverage_in_stats(html):
     """review n4：trialState 0925/0915 覆盖计数进页头（fail-visible 页面层补齐）。"""
     assert "AT.trialState = (r && r.trialState) || null;" in html
     fn = _fn(html, "atRender")
-    assert "Type=7终值" in fn and "0915首帧" in fn and "seriesFirst0915N" in fn
+    assert "MBL撮合终值" in fn and "0915首帧" in fn and "seriesFirst0915N" in fn
     assert "0915存档" not in fn, "0915 死计数器已随 3006 退役删除（review M1）"
 
 
@@ -239,7 +239,7 @@ def test_trial_jj_tooltip_business_semantics_20261119(html):
     assert "试盘开始＝首次观测到试盘单的时间" in fn
     assert "试盘结束＝最后观测到试盘单的时间" in fn
     # 开发术语退出试盘表 tooltip（源编码映射 KPL_BID_TRIO_SRC 仍供他处 kplBidTrioTip 用）
-    assert "投影状态机" not in fn and "dingpan_postmatch" not in fn
+    assert "投影状态机" not in fn and "mbl_terminal" not in fn
     assert "mbl_postmatch" not in fn and "derived_cap" not in fn
     assert "09:25 冻结 bidding_turnover（MBL→bid）优先" not in html
     assert "09:25 冻结 bidding_amount（MBL→bid）优先" not in html
