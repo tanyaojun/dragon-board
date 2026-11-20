@@ -257,7 +257,17 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     # 形态判据入选（旧判据退役：中热门/均值门/jj_ratio/posture 全废）：
     # absorb 优先于 lock；类内 absorb 按 pct0925 降序（浅回落者承接强）、
     # lock 按末帧委买额降序（封单大者强）；flee/None 排除（fail-visible 计数在 formTags）
-    picked = [r for r in mapped if r.get("formTag") in ("absorb", "lock")]
+    # ST 股过滤（2026-11-21 用户裁决：形态判据不适用于 ST 5cm——同一撤单薄
+    # 形态在 10cm/5cm 下语义失真，11-20 000838/300147 lock 反例）：出榜前剔除，
+    # 计数披露（fail-visible，不静默吞）。
+    def _is_st(code: str) -> bool:
+        return "ST" in str(names.get(code, "")).upper()
+
+    st_n = sum(1 for r in mapped if _is_st(r["code"]))
+    if st_n:
+        state["stFilteredN"] = st_n
+    picked = [r for r in mapped if r.get("formTag") in ("absorb", "lock")
+              and not _is_st(r["code"])]
     picked.sort(key=lambda r: (
         0 if r["formTag"] == "absorb" else 1,
         -(r.get("terminal_pct") or 0) if r["formTag"] == "absorb" else -(r.get("last_amount") or 0),

@@ -298,6 +298,21 @@ def test_roster_st_name_fix_form_tag():
     assert state["formTags"]["flee"] == 1 and state["formTags"]["absorb"] == 1
 
 
+def test_roster_st_filtered_20261121():
+    """ST 过滤（2026-11-21 用户裁决）：ST 形态合格股（lock）也被剔出榜，
+    stFilteredN 计数披露；对照非 ST 股正常入选。"""
+    db = FakeDb()
+    _seed_tree(db, "机器人", ["600100", "600101"])
+    db["stock_names"].docs["600100"] = {"code": "600100", "name": "*ST香雪"}
+    db["stock_names"].docs["600101"] = {"code": "600101", "name": "盛剑科技"}
+    rows = {"600100": _crow("600100", "lock"),   # 形态合格（lock）但 ST → 剔除
+            "600101": _crow("600101", "lock")}
+    out, state = AS.trial_strength_roster(db, DATE, rows)
+    assert [r["code"] for r in out] == ["600101"]
+    assert state["stFilteredN"] == 1
+    assert state["formTags"]["lock"] == 2   # 形态层仍计数（过滤在出榜层）
+
+
 def test_roster_bridge_degraded_fail_visible(monkeypatch):
     """桥原料源失败（stock_names 读失败 → ST 补正空转）→ state.bridgeDegraded 留痕，
     选龙不阻断（§4.0 部分失败暴露）。"""
