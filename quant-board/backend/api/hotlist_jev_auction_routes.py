@@ -292,7 +292,25 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
     rows.sort(key=lambda r: (str(r.get("tradingDate") or ""), str(r.get("board") or ""),
                              str(r.get("code") or "")), reverse=False)
     rows.sort(key=lambda r: str(r.get("tradingDate") or ""), reverse=True)
+    # 盘初确认观测面读侧 join（2026-11-21 形态全集阶段 4：纯库读零外呼，
+    # 不改写 formTag——确认结论属买入确认层首版只披露；缺档=该日未观测不渲染，
+    # join 失败留痕不阻断清单，fail-visible）
+    open_check_error = None
+    try:
+        from backend.operations.auction_open_check import read_open_check
+        _oc_map: dict[tuple[str, str], dict] = {}
+        for d0 in sorted({str(r.get("tradingDate")) for r in rows if r.get("tradingDate")}):
+            for c6, oc in read_open_check(db, d0).items():
+                _oc_map[(d0, c6)] = oc
+        for r in rows:
+            oc = _oc_map.get((str(r.get("tradingDate")), str(r.get("code") or "")[-6:]))
+            if oc:
+                r["openCheck"] = oc
+    except Exception as exc:  # noqa: BLE001 — join 失败不阻断 labels 清单
+        open_check_error = f"{type(exc).__name__}: {exc}"
     nf: dict[str, Any] = {"labelMissingRows": missing}
+    if open_check_error:
+        nf["openCheckError"] = open_check_error
     if roster_error:
         nf["rosterError"] = roster_error
     if trial_roster_error:

@@ -481,9 +481,10 @@ def test_trial_merge_into_push_missing_row(client):
     amt = 8e7
     frames = [("09:16:00", None, 1e7, amt * 0.1),
               ("09:19:00", 10.01, 1.05e7, amt * 0.25),
-              ("09:22:00", 10.01, 5.5e6, amt * 0.42),
-              ("09:23:30", 9.5, 5.2e6, amt * 0.47),
-              ("09:24:00", None, 5e6, amt)]   # form_tag 原料帧（全 absorb）
+              ("09:22:00", 10.01, 2.4e6, amt * 0.42),
+              ("09:23:30", 9.5, 1.56e7, amt * 0.47),
+              ("09:24:00", None, 1.5e7, amt)]   # form_tag 原料帧（全 absorb；
+    # 2026-11-21 形态全集：委买末段增 1.26e7，washRatio 4.64e7/1.26e7=3.7 披露）
     ticks = []
     for hm, pv, zb, av in frames:
         ticks.append({"ts": _cst_ts(DATE, hm), "it": [
@@ -524,17 +525,20 @@ def _cst_ts(date: str, hm: str) -> float:
 def _seed_trial_series(db, date=DATE, codes=None):
     """官方序列档（2026-11-20 晚 form_tag 判据夹具升级）：首/末两帧 + 原料帧——
     pct 09:19 涨停 10.01 → 09:23:30 跌破 9.5（打开事件）→ 末帧撮合 pct；
-    委买 09:16 1e7 → 打开帧 5.2e6 → 末帧 5e6（撤幅 3.8%≤10）；竞价额
-    0.25→0.42→1.0 倍（加速 3.4≥2）→ 默认全 absorb。codes 默认 4 股。"""
+    委买 09:16 1e7 → 09:22 2.4e6 → 打开帧 1.26e7 → 末帧 1.2e7（撤幅 4.8%≤10，
+    末段委买增 9.6e6）；竞价额 0.25→0.42→1.0 倍（加速 3.4≥2）→ 默认全 absorb。
+    2026-11-21 形态全集：washRatio amtTail/zlTailGain=3.48e7/9.6e6=3.6 披露
+    （额委同增正例形态；原夹具委买负增长属额独涨形态，washRatio 披露失真）。
+    codes 默认 4 股。"""
     pcts = {"600100": 7.0, "600101": 8.0, "600102": 9.0, "600103": 6.5}
     use = codes or list(pcts)
     amt = 6e7
     frames = [
         ("09:16:00", None, 1e7, amt * 0.1),
         ("09:19:00", 10.01, 1.05e7, amt * 0.25),
-        ("09:22:00", 10.01, 5.5e6, amt * 0.42),
-        ("09:23:30", 9.5, 5.2e6, amt * 0.47),
-        ("09:24:00", None, 5e6, amt),
+        ("09:22:00", 10.01, 2.4e6, amt * 0.42),
+        ("09:23:30", 9.5, 1.26e7, amt * 0.47),
+        ("09:24:00", None, 1.2e7, amt),
     ]
     ticks = []
     for hm, pv, zb, av in frames:
@@ -568,7 +572,7 @@ def test_auction_trial_derived_single_main_chain(client):
         assert doc["trialState"]["state"] == "ok"
         # 派生行观测值字段在场、无源字段如实缺席（不补 0）
         r = d["rows"]["600102"]
-        assert r["first_amount"] == 1e7 and r["last_amount"] == 5e6
+        assert r["first_amount"] == 1e7 and r["last_amount"] == 1.2e7
         assert r["start_time"] == "09:16:00" and r["end_time"] == "09:24:00"
         assert r["first_add"] == 5e5       # 09:16 1e7 → 09:19 1.05e7 首笔追加
         assert r["price"] == 10.0 and r["percent"] == 9.0
@@ -755,5 +759,88 @@ def test_auction_leaders_trial_supplement_series_primary(client):
         assert rows["600102"]["trialStrength"]["rank"] == 1
         assert rows["600102"]["selectionSources"] == ["auction_trial_strength"]
     finally:
+        jiuyan_board.reset_jiuyan_board_cache()
+        jiuyan_industry_root.reset_jiuyan_industry_root_cache()
+
+
+def test_auction_leaders_open_check_join_and_market_regime(client):
+    """盘初确认观测面读侧 join（2026-11-21 阶段 4）+ marketRegime 随冻结档透传
+    （阶段 3）：openCheck 只披露不改写 formTag；无观测档股 openCheck 缺席。"""
+    c, db = client
+    _seed_trial_day(db)
+    db["hotlist_jev_auction_open_check"].docs[f"{DATE}:600102"] = {
+        "_id": f"{DATE}:600102", "docKind": "observation", "date": DATE,
+        "code": "600102", "formTag": "absorb", "conclusion": "confirmed",
+        "conclusionReason": None, "frameN": 3,
+        "frames": [{"slot": "09:30:05", "price": 10.5, "open": 10.5}],
+        "src": "tencent_open_check"}
+    db["hotlist_jev_auction_open_check"].docs[f"{DATE}:meta"] = {
+        "_id": f"{DATE}:meta", "docKind": "meta", "date": DATE, "requests_n": 3}
+    db["hotlist_jev_auction_leader_selections"].docs[DATE] = {
+        "_id": DATE, "frozenAt": f"{DATE}T09:26:00+08:00",
+        "selection": {"caliber": "terminal",
+                      "marketRegime": {"everSealedN": 4, "lockShare": 0.0,
+                                       "guardHitsTotal": 0}}}
+    try:
+        doc = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
+        assert doc["ok"]
+        rows = {x["code"]: x for x in doc["leaders"]}
+        r = rows["600102"]
+        assert r["openCheck"]["conclusion"] == "confirmed"
+        assert r["openCheck"]["frameN"] == 3
+        assert r["trialStrength"]["formTag"] == "absorb"   # 确认层不改写形态
+        # 新原料/披露字段透传（derive→roster→读口单链）
+        assert r["trialStrength"]["lastAmount"] == 1.2e7
+        assert "zlMaxDrawdown" in r["trialStrength"] and "pctTailDelta" in r["trialStrength"]
+        assert "openCheck" not in rows["600100"]           # 无观测档=缺席不渲染
+        assert doc["selection"]["marketRegime"]["everSealedN"] == 4
+        assert doc["selection"]["selectionFrozen"] is True
+        assert "openCheckError" not in doc["nodeFilter"]
+    finally:
+        from backend.services.jev import jiuyan_board, jiuyan_industry_root
+        jiuyan_board.reset_jiuyan_board_cache()
+        jiuyan_industry_root.reset_jiuyan_industry_root_cache()
+
+
+def test_auction_leaders_open_check_read_error_trace(client, monkeypatch):
+    """评审 P2-2：open_check 读失败 → nodeFilter.openCheckError 留痕不阻断清单，
+    不得静默转成「该日未观测」（read_open_check 不再内吞）。"""
+    c, db = client
+    _seed_trial_day(db)
+    col = db["hotlist_jev_auction_open_check"]
+
+    def boom(*a, **k):
+        raise RuntimeError("oc mongo down")
+
+    monkeypatch.setattr(col, "find", boom)
+    try:
+        doc = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
+        assert doc["ok"] and doc["leaders"]
+        assert "oc mongo down" in doc["nodeFilter"]["openCheckError"]
+        assert all("openCheck" not in x for x in doc["leaders"])
+    finally:
+        from backend.services.jev import jiuyan_board, jiuyan_industry_root
+        jiuyan_board.reset_jiuyan_board_cache()
+        jiuyan_industry_root.reset_jiuyan_industry_root_cache()
+
+
+def test_auction_leaders_zero_leader_day_market_regime(client):
+    """零龙头日（评审 P2-3）：空 rows 冻结档也透传 marketRegime——退潮温度计
+    恰在退潮日不缺席；selectionFrozen=True（读口 trial 补行是另一链路不影响）。"""
+    c, db = client
+    db["hotlist_jev_auction_leader_selections"].docs[DATE] = {
+        "_id": DATE, "date": DATE, "rows": [],
+        "frozenAt": f"{DATE}T09:26:00+08:00",
+        "selection": {"unionN": 0,
+                      "marketRegime": {"everSealedN": 2, "lockShare": 0.0,
+                                       "guardHitsTotal": 2}}}
+    try:
+        doc = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
+        assert doc["ok"]
+        assert doc["selection"]["unionN"] == 0
+        assert doc["selection"]["marketRegime"]["everSealedN"] == 2
+        assert doc["selection"]["selectionFrozen"] is True
+    finally:
+        from backend.services.jev import jiuyan_board, jiuyan_industry_root
         jiuyan_board.reset_jiuyan_board_cache()
         jiuyan_industry_root.reset_jiuyan_industry_root_cache()

@@ -90,6 +90,8 @@ class SnapshotCollectorScheduler:
         self._auction_leader_settle_last: dict[str, Any] | None = None
         self._auction_matched_last: dict[str, Any] | None = None
         self._auction_matched_gate_last: dict[str, Any] | None = None
+        # 盘初确认观测面（2026-11-21 用户裁决 3；三槽最近一次结果）
+        self._auction_open_check_last: dict[str, Any] | None = None
 
     # ── lifecycle ──────────────────────────────────────────────────────────
 
@@ -168,6 +170,7 @@ class SnapshotCollectorScheduler:
             "auctionLeaderSettle": self._auction_leader_settle_last,
             "auctionMatched": self._auction_matched_last,
             "auctionMatchedGate": self._auction_matched_gate_last,
+            "auctionOpenCheck": self._auction_open_check_last,
         }
 
     # ── timer loop ──────────────────────────────────────────────────────────
@@ -601,6 +604,12 @@ _AUCTION_MATCHED_MORNING_AT = datetime.time(9, 26)
 # 仍盘前虚拟态）；无撮合后帧→直采兜底 ≤1 发（同参数无新源，预算 fix-plan §11）。
 # 09:26 早盘槽随后 raw 冻结下界档零外呼升级（upgrade_gate）。
 _AUCTION_MATCHED_GATE_AT = datetime.time(9, 25, 35)
+# 盘初 60s 确认观测面三槽（2026-11-21 用户裁决 3：腾讯批量 3 发轮询，预算登记
+# 见 auction_open_check 头注）：09:25-09:30 撤单盲区观测——roster 出榜 absorb/lock
+# 股盘初 60s 现价/买一/开盘价，确认结论首版只落库披露不改写 formTag。
+# 60s tick 粒度（同闸门槽模式）；窗门 [09:30,09:32) 窗外零外呼，错过槽缺席披露。
+_AUCTION_OPEN_CHECK_SLOTS = (datetime.time(9, 30, 5), datetime.time(9, 30, 35),
+                             datetime.time(9, 31, 5))
 
 
 def _parse_iso(v: Any) -> datetime.datetime | None:
@@ -920,6 +929,28 @@ async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
                         logger.info("auction matched morning %s: %s", trading_date,
                                     json.dumps(mtm_result, ensure_ascii=False,
                                                default=str)[:300])
+                # 盘初 60s 确认观测面（2026-11-21 用户裁决 3）：三槽各 1 发腾讯
+                # 批量（≤10 只候选），日 ≤3 发预算/退避/窗门/QPS 节奏在 run 内单源；
+                # 同槽幂等（重启补跑不重发），错过槽=缺席披露（fail-visible）。
+                # 评审 P2-4：置于龙头打标块之前——打标含 jev 叙事（~3–4min）+
+                # 重试可阻塞循环，前置降低观测槽被挡概率（残余风险 docs 登记）。
+                for oc_slot in _AUCTION_OPEN_CHECK_SLOTS:
+                    oc_key = f"auction_open_check:{oc_slot.isoformat()}"
+                    if oc_key in state["done"] or now.time() < oc_slot:
+                        continue
+                    state["done"].add(oc_key)
+                    from backend.operations.schedule import (
+                        run_auction_open_check_once, auction_open_check_enabled)
+                    if not auction_open_check_enabled():
+                        continue
+                    oc_result = await asyncio.to_thread(
+                        run_auction_open_check_once, trading_date, oc_slot.isoformat())
+                    sched._auction_open_check_last = {
+                        **oc_result, "at": now.isoformat(timespec="seconds")}
+                    logger.info("auction open check %s %s: %s", trading_date,
+                                oc_slot.isoformat(),
+                                json.dumps(oc_result, ensure_ascii=False,
+                                           default=str)[:300])
                 # 竞价龙头晨间投喂（09:25:20，vA1 预登记 A1；2026-11-19 裁决 1+2 前移）
                 # + A 持久化 / B 窗上界（2026-11-19 用户裁决）：决策逻辑抽到
                 # _auction_leader_slot_tick（可测），此处只保留开关门控。

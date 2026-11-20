@@ -340,3 +340,49 @@ def test_c_force_bypasses_freeze_and_discloses_outside(env):
     # force 不覆写冻结档（单写者=label run 全日跑）
     assert db[FREEZE_COL].docs[DATE]["rows"][0]["code"] == "603135"
     assert calls == []   # 600000 不在重算人群 → 零 jev 调用（skip no_leaders）
+
+
+# ── 盘初确认观测面槽位（2026-11-21 用户裁决 3）──────────────────────────────
+
+def test_open_check_slot_constants_contract():
+    """三槽 09:30:05/09:30:35/09:31:05（间隔 30s，QPS≤1 预算）；日发数帽 3、
+    候选帽 10 与 auction_open_check 单源一致；槽在 09:26 早盘槽后（候选依赖
+    冻结 roster）。"""
+    assert S._AUCTION_OPEN_CHECK_SLOTS == (
+        datetime.time(9, 30, 5), datetime.time(9, 30, 35), datetime.time(9, 31, 5))
+    a, b, c = S._AUCTION_OPEN_CHECK_SLOTS
+    secs = lambda t: t.hour * 3600 + t.minute * 60 + t.second
+    assert secs(b) - secs(a) == 30 and secs(c) - secs(b) == 30
+    assert S._AUCTION_MATCHED_MORNING_AT < a
+    from backend.operations import auction_open_check as OC
+    assert OC.DAILY_CALL_CAP == 3 and OC.MAX_CANDIDATES == 10
+
+
+def test_open_check_schedule_wrapper(monkeypatch):
+    """schedule 包装透传槽位/结果；开关默认开、env=0 关（advisory 失败结构化）。"""
+    from backend.operations import schedule as SCH
+    from backend.operations import auction_open_check as OC
+    monkeypatch.setattr(SCH, "repository_factory", types.SimpleNamespace(
+        get_runtime_mongodb_database=lambda: _T.FakeDb()))
+    seen = {}
+
+    def fake_run(db, date, slot):
+        seen["date"], seen["slot"] = date, slot
+        return {"ok": True, "state": "ok", "requests_n": 1,
+                "candidates_n": 2, "frames_ok_n": 2, "conclusions": {"600101": "confirmed"}}
+
+    monkeypatch.setattr(OC, "run_open_check_once", fake_run)
+    assert SCH.auction_open_check_enabled() is True
+    r = SCH.run_auction_open_check_once(DATE, "09:30:35")
+    assert r["ok"] and r["slot"] == "09:30:35"
+    assert seen == {"date": DATE, "slot": "09:30:35"}
+    assert r["conclusions"] == {"600101": "confirmed"}
+    monkeypatch.setenv("AUCTION_OPEN_CHECK_ENABLED", "0")
+    assert SCH.auction_open_check_enabled() is False
+
+    def boom(db, date, slot):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(OC, "run_open_check_once", boom)
+    r = SCH.run_auction_open_check_once(DATE, "09:30:05")
+    assert r["ok"] is False and "RuntimeError" in r["error"]

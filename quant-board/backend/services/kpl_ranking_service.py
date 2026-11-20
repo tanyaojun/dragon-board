@@ -947,7 +947,7 @@ def get_auction_ticks_page0(code: str) -> Dict[str, Any]:
     return {"ok": True, "ticks": ticks}
 
 
-def get_auction_snapshot_tencent(codes: List[str]) -> Dict[str, Any]:
+def get_auction_snapshot_tencent(codes: List[str], *, force: bool = False) -> Dict[str, Any]:
     """腾讯 qt.gtimg.cn 实时行情批量快照 → 竞价六件套同构字段（竞价窗口内语义）。
 
     09:25–09:30 内：现价=竞价匹配价（item["price"]，matched 补源消费）、
@@ -956,6 +956,9 @@ def get_auction_snapshot_tencent(codes: List[str]) -> Dict[str, Any]:
     8=内盘(手) 9/10=买一价/量(手) 32=涨跌% 37=成交额(万) 38=换手%。
     涨停委买额仅涨停判定时出（买一量×买一价；非涨停不伪装封单）；涨跌带与涨停价
     委托 backend/core/limit_rules 权威源（无 ST 特判，主板 ST 亦 ±10%）。
+    2026-11-21 盘初确认观测面增量：buy1_price/buy1_vol 无条件透传（委买代理
+    原料，auction_open_check 消费；非涨停不伪装封单语义不变）；force=True
+    绕过 TTL 缓存读（观测面三槽需新鲜帧，仍写缓存；预算登记见 open_check 头注）。
     返回 {ok, items: {code: 同构字段含 source:"tencent_auction"}, missing, fetchedAt}。
     """
     uniq: List[str] = []
@@ -971,7 +974,7 @@ def get_auction_snapshot_tencent(codes: List[str]) -> Dict[str, Any]:
     now = time.time()
     with _AUCTION_SNAP_LOCK:
         hit = _AUCTION_SNAP_CACHE.get(key)
-        if hit and now - hit["ts"] < _AUCTION_SNAP_TTL_SECONDS:
+        if hit and not force and now - hit["ts"] < _AUCTION_SNAP_TTL_SECONDS:
             return hit["payload"]
     q = ",".join(("bj" if c.startswith(("4", "8", "92")) else "sz" if c.startswith(("0", "2", "3")) else "sh") + c
                  for c in uniq)
@@ -1011,6 +1014,12 @@ def get_auction_snapshot_tencent(codes: List[str]) -> Dict[str, Any]:
         # 2026-11-20 EOD 逐笔补源增量字段：44=流通市值(亿)（skill 踩坑提醒二：
         # 44=流通市值、45=总市值，勿标反）；竞价换手=竞价额/(流通市值×1e8)×100
         item["float_mktcap_yi"] = _f(44)
+        # 2026-11-21 盘初确认观测面增量：买一价/量(手)无条件透传（委买代理原料；
+        # 涨停封单额 zt_buy_amount 仍仅涨停判定时出，非涨停不伪装语义不变）
+        if buy1_price is not None:
+            item["buy1_price"] = buy1_price
+        if buy1_vol is not None:
+            item["buy1_vol"] = buy1_vol
         if pct is not None:
             item["bidding_pct"] = pct
         if amt_wan is not None:

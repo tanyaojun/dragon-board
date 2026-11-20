@@ -641,6 +641,37 @@ def run_auction_leader_label_once(today: str | None = None, *,
             "forcedOutsideSelection": result.get("forcedOutsideSelection")}
 
 
+def auction_open_check_enabled() -> bool:
+    """盘初确认观测面开关（单源委托 auction_open_check.open_check_enabled，
+    评审 N7：禁双份同逻辑；默认开，AUCTION_OPEN_CHECK_ENABLED=0 关闭）。"""
+    from backend.operations.auction_open_check import open_check_enabled
+    return open_check_enabled()
+
+
+def run_auction_open_check_once(today: str | None = None,
+                                slot: str = "09:30:05") -> dict[str, Any]:
+    """盘初 60s 确认观测面单槽（2026-11-21 用户裁决 3，advisory 零 token）。
+
+    三槽 09:30:05/09:30:35/09:31:05 各 1 发腾讯批量（≤10 只候选）；窗门/预算/
+    退避/幂等在 auction_open_check.run_open_check_once 单源（红线 10 登记）。
+    失败不翻转调用方 ok（advisory）；观测结论首版只落库披露不改写 formTag。
+    """
+    today = today or datetime.now(_TZ).strftime("%Y-%m-%d")
+    try:
+        db = repository_factory.get_runtime_mongodb_database()
+        from backend.operations.auction_open_check import run_open_check_once
+        r = run_open_check_once(db, today, slot)
+        return {"ok": bool(r.get("ok")), "date": today, "slot": slot,
+                "state": r.get("state"), "requests_n": r.get("requests_n"),
+                "candidates_n": r.get("candidates_n"),
+                "frames_ok_n": r.get("frames_ok_n"),
+                "conclusions": r.get("conclusions"),
+                "fetchError": r.get("fetchError")}
+    except Exception as exc:  # noqa: BLE001 — advisory 步，失败结构化返回
+        return {"ok": False, "date": today, "slot": slot,
+                "error": f"{type(exc).__name__}: {exc}"}
+
+
 def run_auction_leader_settle_once(today: str | None = None) -> dict[str, Any]:
     """竞价龙头当日结局回填（16:10 挂链，零 token；lookback 5 日自愈）。
 
