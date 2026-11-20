@@ -348,6 +348,12 @@ def _f(v: Any) -> float | None:
     return x if math.isfinite(x) else None
 
 
+def _tencent_ticks_page0(code: str) -> dict[str, Any]:
+    """腾讯逐笔首页薄包装（monkeypatch 点；语义见 kpl_ranking_service 同名）。"""
+    from backend.services.kpl_ranking_service import get_auction_ticks_page0
+    return get_auction_ticks_page0(code)
+
+
 def _tencent_snapshot(codes: list[str]) -> dict[str, Any]:
     """薄包装（lazy import 防环；测试 monkeypatch 点）。"""
     from backend.services.kpl_ranking_service import get_auction_snapshot_tencent
@@ -418,11 +424,28 @@ def supplement_matched_from_tencent(db: Any, date: str, *,
         for c in chunk:
             it = items.get(c) or {}
             if eod:
-                # EOD：今开/昨收现算（field32 盘后语义不成立）；额/换手不伪装
+                # EOD：今开/昨收现算（field32 盘后语义不成立）；额/换手=逐笔
+                # 首页 09:25 竞价 tick（skill §1.4 实测：首笔即竞价撮合，额单位元；
+                # 002420 page0 首笔=pid8 冻结值分毫不差）；换手=额/流通市值×100
+                # （MBL 同语义，603030 11-17 26669214/2499813743=1.07 实证）；
+                # 逐笔缺/市值缺 → None 缺席披露（unparsed 记账，不伪装）
                 op, pc = _f(it.get("open_price")), _f(it.get("prev_close"))
                 pct = (op - pc) / pc * 100 if (op and pc and op > 0 and pc > 0) else None
                 price = op
                 amount = turnover = None
+                if pct is not None:
+                    tr = _tencent_ticks_page0(c)
+                    if tr.get("ok"):
+                        auc = [t for t in tr.get("ticks") or []
+                               if str(t.get("time")) < "09:30:00"]
+                        if auc:
+                            amount = sum(float(t["amount"]) for t in auc)
+                            mc = _f(it.get("float_mktcap_yi"))
+                            if mc and mc > 0:
+                                turnover = amount / (mc * 1e8) * 100
+                    if amount is None:
+                        unparsed.append(c)   # 逐笔缺：额度缺席披露
+                        continue
             else:
                 pct = _f(it.get("bidding_pct"))
                 price = _f(it.get("price"))

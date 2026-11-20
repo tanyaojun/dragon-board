@@ -269,3 +269,7 @@ fresh-context 只读评审×3（算法正确性 / 合同展示 / 测试文档红
   30s TTL 去重复用；无缺口/窗外/宇宙读失败零外呼。
 - 语义：field3=开盘撮合价、field32=开盘涨幅（09:25–09:30 实测合同，§5 台账）；
   缺价股缺席不猜（fail-visible）；来源 supplement_state 落库 + open0925Src 逐股披露。
+- **EOD 逐笔增补（2026-11-20 晚）**：allow_eod 回填时额/换手走
+  get_auction_ticks_page0（stock.gtimg.cn detail 首页，09:25 竞价 tick，
+  skill §1.4 合同）——**一次性 1 发/股（仅当日人工回填，非轮询链路）**，
+  2026-11-20 实测 120 发全成；窗内 live 模式不用逐笔（field37/38 直读）。

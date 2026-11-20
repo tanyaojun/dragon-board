@@ -253,6 +253,13 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             jj_amt_src = "mbl_terminal" if jj_amt is not None else None
             jj_tur = _f(mt.get("turnover"))
             jj_tur_src = "mbl_terminal" if jj_tur is not None else None
+        elif open_src == "tencent_open":
+            # 2026-11-20 用户裁决：补源股额/换手=腾讯源独占（池兜底计算结果不对，
+            # 不回退 trio 投影/bid 通道）；逐笔缺 → None 缺席披露，不伪装
+            jj_amt = _f(st.get("amount"))
+            jj_amt_src = "tencent_open" if jj_amt is not None else None
+            jj_tur = _f(st.get("turnover"))
+            jj_tur_src = "tencent_open" if jj_tur is not None else None
         elif _f(st.get("amount")) is not None or _f(st.get("turnover")) is not None:
             # 腾讯补源成交额/换手（field37/38 窗口实测语义，来源逐股披露）
             jj_amt = _f(st.get("amount"))

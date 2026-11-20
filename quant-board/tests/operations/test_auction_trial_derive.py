@@ -523,3 +523,24 @@ def test_derive_tencent_supplement_mbl_priority():
     assert r["pct0925"] == 0.0 and r["open0925Src"] == "mbl_terminal"
     assert r["jj_amount"] == 1.925e7 and r["jjAmountSrc"] == "mbl_terminal"
     assert state["open0925SupN"] == 0
+
+
+def test_derive_tencent_supplement_exclusive_jj(monkeypatch):
+    """2026-11-20 用户裁决：补源股（open0925Src=tencent_open）额/换手=腾讯源独占
+    ——补源行无额/换手（EOD 逐笔缺）时不得回退 trio 投影/池兜底（其值不对），
+    None 缺席披露。monkeypatch trio 投影返回假值，若走了兜底断言即炸。"""
+    sup = {"605255": {"pct": -9.83, "price": 2.11,
+                      "amount": None, "turnover": None, "end_time": None}}
+    import backend.operations.auction_bidding_facts as BF
+    monkeypatch.setattr(BF, "resolve_bidding_trio", lambda db, date: {
+        "facts": {"605255": {"bidding_amount": 999.0,
+                             "bidding_amount_src": "pool_fallback",
+                             "bidding_turnover": 9.9,
+                             "bidding_turnover_src": "pool_fallback"}},
+        "state": {"state": "ok"}, "census": {}})
+    rows, state = M.derive_trial_rows_from_series(
+        FakeSeriesDb(_doc(), _mbl_rows(), supplement=sup), "2026-11-17")
+    r = rows["605255"]
+    assert r["open0925Src"] == "tencent_open"
+    assert r["jj_amount"] is None and r["jjAmountSrc"] is None   # 未走池兜底
+    assert r["jj_turnover"] is None and r["jjTurnoverSrc"] is None

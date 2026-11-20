@@ -349,7 +349,19 @@ open_pct 种子 → _seed_matched（kpl_auction_matched）；relay 断言 TdxN �
   603030 人工对拍实证）；field32 盘后=实时涨跌≠开盘涨幅不消费；amount/turnover
   盘后=全天累计≠竞价语义一律 None 不伪装；state.mode="eod_open_field5" 落
   supplement_state 审计。
-- 生产验证：EOD 补源 **120/120 全量零缺席**（603030→-9.83 与人工对拍逐值吻合），
+- **EOD 额/换手=腾讯逐笔首页（2026-11-20 晚二次裁决：竞价成交额/换手也要补，
+  池兜底取值不对改腾讯源）**：kpl_ranking_service.get_auction_ticks_page0
+  （skill §1.4 实测：09:25 那笔=开盘集合竞价撮合结果、额单位元、首页按时间升序
+  只取 page 0）；换手=竞价额/(流通市值亿×1e8)×100（MBL 同语义，603030 11-17
+  26669214/2499813743=1.07 实证）；快照 item 增 float_mktcap_yi=_f(44)
+  （skill 踩坑提醒二：44=流通市值 45=总市值勿反）。实证：002420 page0 首笔
+  09:25:00 amount=33482756=pid8 09:25:05 冻结值/MBL 分毫不差；603030 首笔
+  09:25:01 amount=32519320 @2.11。derive 补源股额/换手改**腾讯源独占**
+  （open0925Src=tencent_open 时不再回退 trio 投影/池兜底——兜底值不对，
+  逐笔缺→None 缺席披露）。
+- 生产验证（逐笔版）：EOD 补源 **120/120 额+换手全量零缺席**（603030：额
+  32519320/换手 1.17%，读口 jjAmountSrc/jjTurnoverSrc=tencent_open；
+  002420/000678 走 MBL 主源不变），603030→-9.83 与人工对拍逐值吻合，
   读口 open0925N=183（MBL 63+腾讯补 120）/Missing=0；龙头 force 重跑 ok（4 龙头
   +3 板块 7 docs 全 ok，35160 tokens）：selection.caliber=**terminal**、
   terminalGate={terminal_arrived, coveredN:183, absentN:0}；终值口径榜

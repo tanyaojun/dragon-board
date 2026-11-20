@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import math
 import threading
+import re
 import time
 import urllib.error
 import urllib.request
@@ -905,6 +906,47 @@ _AUCTION_SNAP_LOCK = threading.Lock()
 _AUCTION_SNAP_TTL_SECONDS = 30.0
 
 
+def get_auction_ticks_page0(code: str) -> Dict[str, Any]:
+    """腾讯逐笔首页（appn=detail，一页 70 笔按时间升序）→ 竞价撮合额原料。
+
+    skill a-stock-data §1.4 实测语义：09:25 那笔=开盘集合竞价撮合结果（side 多为
+    M/S，amount 单位元）；只取 page 0（首笔即 09:25 竞价 tick），逐页全翻无必要。
+    2026-11-20 实证：002420 page0 首笔 09:25:00 amount=33482756 = pid8
+    zt_buy_amount 09:25:05 冻结值/MBL 竞价成交额分毫不差；603030（掉池股）
+    09:25:01 amount=32519320 @2.11。仅最近一个交易日有逐笔（EOD 当日回填专用，
+    非轮询；预算=1 发/股一次性，预登记 §16）。
+    返回 {ok, ticks:[{time,price,volume,amount,side}], error?}；格式变/空 →
+    ok=False 结构化留痕（fail-visible，不抛——调用方缺席披露）。"""
+    sym = _tencent_symbol(code)
+    try:
+        raw = _http_get_text(
+            "https://stock.gtimg.cn/data/index.php?appn=detail&action=data&c="
+            + sym + "&p=0")
+    except Exception as exc:  # noqa: BLE001 — 网络失败不杀整批（fail-visible）
+        return {"ok": False, "ticks": [], "error": f"http:{type(exc).__name__}"}
+    m = re.fullmatch(r'v_detail_data_' + sym + r'=\[(\d+),"([^"]*)"\];?',
+                     raw.strip())
+    if not m:
+        return {"ok": False, "ticks": [],
+                "error": f"format:{raw.strip()[:60]!r}"}
+    ticks: List[Dict[str, Any]] = []
+    for item in (m.group(2) or "").split("|"):
+        if not item:
+            continue
+        parts = item.split("/")
+        if len(parts) != 7:
+            return {"ok": False, "ticks": [],
+                    "error": f"record:{item[:60]!r}"}
+        try:
+            ticks.append({"time": parts[1], "price": float(parts[2]),
+                          "volume": float(parts[4]), "amount": float(parts[5]),
+                          "side": parts[6]})
+        except ValueError:
+            return {"ok": False, "ticks": [],
+                    "error": f"num:{item[:60]!r}"}
+    return {"ok": True, "ticks": ticks}
+
+
 def get_auction_snapshot_tencent(codes: List[str]) -> Dict[str, Any]:
     """腾讯 qt.gtimg.cn 实时行情批量快照 → 竞价六件套同构字段（竞价窗口内语义）。
 
@@ -966,6 +1008,9 @@ def get_auction_snapshot_tencent(codes: List[str]) -> Dict[str, Any]:
         # field32 涨跌% 盘后=实时涨跌≠开盘涨幅，EOD 模式一律用 (今开-昨收)/昨收 现算
         item["open_price"] = _f(5)
         item["prev_close"] = prev_close
+        # 2026-11-20 EOD 逐笔补源增量字段：44=流通市值(亿)（skill 踩坑提醒二：
+        # 44=流通市值、45=总市值，勿标反）；竞价换手=竞价额/(流通市值×1e8)×100
+        item["float_mktcap_yi"] = _f(44)
         if pct is not None:
             item["bidding_pct"] = pct
         if amt_wan is not None:

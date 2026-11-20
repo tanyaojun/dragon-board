@@ -684,8 +684,16 @@ def test_supplement_eod_mode_out_of_window(monkeypatch):
     monkeypatch.setattr(M, "_tencent_snapshot", lambda codes: {"items": {
         "603030": {"bidding_pct": -7.8, "price": 2.05,          # 盘后实时值（不得消费）
                    "bidding_amount": 9e8, "bidding_turnover": 9.9,
-                   "open_price": 2.11, "prev_close": 2.34},
-        "600001": {"open_price": None, "prev_close": 5.0}}})    # 无今开 → 缺席
+                   "open_price": 2.11, "prev_close": 2.34, "float_mktcap_yi": 27.79},
+        "600001": {"open_price": None, "prev_close": 5.0,       # 无今开 → 缺席
+                   "float_mktcap_yi": 10.0}}})
+    # EOD 额/换手=逐笔首页 09:25 竞价 tick（002420 page0=pid8 冻结值实证语义）
+    monkeypatch.setattr(M, "_tencent_ticks_page0", lambda code: {
+        "ok": True, "ticks": [
+            {"time": "09:25:01", "price": 2.11, "volume": 154120.0,
+             "amount": 32519320.0, "side": "S"},
+            {"time": "09:30:02", "price": 2.17, "volume": 186536.0,
+             "amount": 39799212.0, "side": "B"}]})   # 09:30 后不计入
     sup = M.supplement_matched_from_tencent(
         FakeMatchedDb(), "2026-11-20", covered_codes=[],
         now=_dt.datetime(2026, 11, 20, 14, 30,
@@ -695,8 +703,29 @@ def test_supplement_eod_mode_out_of_window(monkeypatch):
     r = sup["rows"]["603030"]
     assert r["pct"] == pytest.approx((2.11 - 2.34) / 2.34 * 100)
     assert r["price"] == 2.11
-    assert r["amount"] is None and r["turnover"] is None   # 盘后不伪装竞价语义
+    assert r["amount"] == 32519320.0                # 仅 <09:30 竞价 tick
+    assert r["turnover"] == pytest.approx(32519320.0 / (27.79e8) * 100)
     assert sup["missing"] == ["600001"]
+
+
+def test_supplement_eod_ticks_missing_disclosed(monkeypatch):
+    """EOD 逐笔缺（ok=False/空竞价段）→ 额/换手缺席披露（None，不伪装不入行）。"""
+    import datetime as _dt
+    monkeypatch.setattr(M, "_trial_universe",
+                        lambda db_, date_: ["603030"])
+    monkeypatch.setattr(M, "_tencent_snapshot", lambda codes: {"items": {
+        "603030": {"open_price": 2.11, "prev_close": 2.34,
+                   "float_mktcap_yi": 27.79}}})
+    monkeypatch.setattr(M, "_tencent_ticks_page0",
+                        lambda code: {"ok": False, "ticks": [],
+                                      "error": "format:..."})
+    sup = M.supplement_matched_from_tencent(
+        FakeMatchedDb(), "2026-11-20", covered_codes=[],
+        now=_dt.datetime(2026, 11, 20, 14, 30,
+                         tzinfo=_dt.timezone(_dt.timedelta(hours=8))),
+        allow_eod=True)
+    assert sup["state"] == "no_items" and sup["rows"] == {}
+    assert sup["missing"] == ["603030"]
     # allow_eod=False 维持窗外零外呼
     sup2 = M.supplement_matched_from_tencent(
         FakeMatchedDb(), "2026-11-20", covered_codes=[], now=None)
