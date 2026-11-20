@@ -544,3 +544,25 @@ def test_derive_tencent_supplement_exclusive_jj(monkeypatch):
     assert r["open0925Src"] == "tencent_open"
     assert r["jj_amount"] is None and r["jjAmountSrc"] is None   # 未走池兜底
     assert r["jj_turnover"] is None and r["jjTurnoverSrc"] is None
+
+
+def test_derive_end_time_capped_at_match():
+    """2026-11-20 用户裁决：竞价结束=撮合股 09:25:00（末帧≥09:25 采集窗尾观测
+    无信息量）；掉池/撤单股（末帧<09:25）保留末帧作掉池时刻披露（603030 锚）。"""
+    import copy
+    doc = _doc()
+    # 605255 末帧补一帧 09:26:57（采集窗尾在池观测）→ end=撮合时刻 09:25:00
+    import datetime as _dt
+    t_tail = _dt.datetime(2026, 11, 17, 9, 26, 57, tzinfo=_TZ).timestamp()
+    doc["ticks"].append(_tick(t_tail, [{"s": "605255",
+                                        "zt_buy_amount": 8.98e6,
+                                        "bidding_pct": 4.78, "pct": 4.78,
+                                        "price": 4.40}]))
+    rows, _ = M.derive_trial_rows_from_series(FakeSeriesDb(doc), "2026-11-17")
+    assert rows["605255"]["end_time"] == "09:25:00"
+    assert rows["605255"]["last_amount"] == 8.98e6      # 末帧统计口径不变
+    # 掉池股（末帧 09:21:12 < 09:25）→ 保留掉池时刻
+    doc2 = _doc()
+    doc2["ticks"] = [t for t in doc2["ticks"][:2]]      # 截到 09:16:10 前两帧
+    rows2, _ = M.derive_trial_rows_from_series(FakeSeriesDb(doc2), "2026-11-17")
+    assert rows2["605255"]["end_time"] == "09:16:10"

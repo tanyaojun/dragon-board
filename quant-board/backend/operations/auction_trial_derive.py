@@ -22,7 +22,8 @@
 - first_add         = 首笔观测追加委买增量（tick 分笔首正 delta，2026-11-18
   用户裁决：首加额按 tick 分笔计算，非 KPL 推送字段；稀疏采样观测口径，
   与 Wzs 高频自采统计的粒度差登记于 docs §7.12/§7.15）
-- start/end_time    = 观测首/末帧 ts（CST HH:MM:SS，≠Wzs 试盘起止语义，披露）
+- start/end_time    = 观测首帧 ts / 竞价结束（2026-11-20 裁决：末帧≥09:25=撮合
+  时刻 09:25:00，末帧<09:25=掉池时刻披露，_capped_end）
 - price/percent     = 末帧 price/pct（竞价观测值）
 - circulated_value  = 末帧 real_float（bid 口径实际流通，≠Wzs 历史口径，披露）
 - pre_percent       = None（昨涨幅无零外呼本地源：日线需外呼，读侧红线 9 禁；
@@ -185,6 +186,14 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             return None
         return datetime.fromtimestamp(ts, _CST).strftime("%H:%M:%S")
 
+    def _capped_end(last: dict) -> str | None:
+        """竞价结束（2026-11-20 用户裁决）：末帧≥09:25:00 = 在池观测至采集窗尾
+        → 撮合时刻 09:25:00；末帧<09:25 = 掉池/撤单断流 → 末帧（掉池时刻披露）。"""
+        hm = _hmss((last or {}).get("ts"))
+        if hm is None:
+            return None
+        return "09:25:00" if hm >= "09:25:00" else hm
+
     rows: dict[str, dict] = {}
     plate_hit = 0
     plate_src_n: dict = {}
@@ -303,7 +312,12 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             "max_amount": _f(mx.get("zt_buy_amount")) if mx else None,
             "last_amount": last_amount,
             "start_time": _hmss((first or {}).get("ts")),
-            "end_time": (mt.get("end_time") or _hmss(last.get("ts"))),
+            # 竞价结束（2026-11-20 用户裁决）：撮合在 09:25:00 结构性结束——末帧
+            # 晚于撮合时刻=在池被观测至采集窗尾（[09:15,09:27) 3s 重请求，窗尾
+            # 09:26:57 同值无信息量）→ 显示撮合时刻 09:25:00；末帧早于 09:25 =
+            # 掉池/撤单断流 → 保留末帧作掉池时刻披露（603030 锚）。MBL 主源 17
+            # 列无时点列（end_time 恒 None）→ 实际全走本回退。
+            "end_time": (mt.get("end_time") or _capped_end(last)),
             "price": _f(last.get("price")),
             "percent": _f(last.get("pct")),
             "circulated_value": rf,
