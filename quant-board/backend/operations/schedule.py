@@ -678,8 +678,31 @@ def run_auction_leader_settle_once(today: str | None = None) -> dict[str, Any]:
             "date": today, "settledDays": results}
 
 
+def run_auction_matched_gate_once(today: str | None = None) -> dict[str, Any]:
+    """竞价撮合终值闸门槽（09:25:35，2026-11-20 任务 A/C，advisory 零 token）。
+
+    硬约束：竞价龙头 09:26 前选出 → 09:25:40 硬闸门判终值到/未到。本槽在闸门前提前
+    供给 matched：常态零外呼（kpl_mbl_series 撮合后帧投影，实测 09:25:34 帧终值
+    89/89 吻合冻结档）；无撮合后帧 → 直采兜底 ≤1 发（同参数，无新源）。
+    09:26 早盘槽随后用 raw 冻结下界档（09:26:20）零外呼升级覆写（upgrade_gate）。
+    """
+    today = today or datetime.now(_TZ).strftime("%Y-%m-%d")
+    try:
+        db = repository_factory.get_runtime_mongodb_database()
+        from backend.operations.auction_bidding_direct import collect_auction_matched_gate
+        r = collect_auction_matched_gate(db, today)
+        return {"ok": r.get("state") == "ok", "date": today, "slot": "gate",
+                "n_rows": r.get("n_rows"), "state": r.get("state"),
+                "mode": r.get("mode"), "snapshotAt": r.get("snapshotAt"),
+                "fetchedDay": r.get("fetchedDay")}
+    except Exception as exc:  # noqa: BLE001 — advisory 步，失败结构化返回
+        return {"ok": False, "date": today, "slot": "gate",
+                "error": f"{type(exc).__name__}: {exc}"}
+
+
 def run_auction_matched_once(today: str | None = None, *,
-                             refresh_partial: bool = False) -> dict[str, Any]:
+                             refresh_partial: bool = False,
+                             upgrade_gate: bool = False) -> dict[str, Any]:
     """竞价撮合终值采集（09:26 早盘槽 + 16:10 自愈，零 token；常态投影零外呼）。
 
     2026-11-19 裁决②：终值权威=kpl_auction_matched。2026-11-20 App 源码定案：
@@ -709,10 +732,14 @@ def run_auction_matched_once(today: str | None = None, *,
 
         def _needs_fetch(d: str) -> bool:
             doc = db[COLLECTION_AUCTION_MATCHED].find_one(
-                {"_id": d}, {"partial": 1, "truncated": 1})
+                {"_id": d}, {"partial": 1, "truncated": 1, "mode": 1})
             if doc is None:
                 return True
-            # 16:10 自愈槽：partial/truncated 档重采覆写；早盘槽不动既有档
+            # 09:26 早盘槽升级（upgrade_gate）：闸门帧投影档 → raw 冻结下界档
+            # 零外呼覆写（净额/成交额更完整；collect 投影优先，raw 缺档才直采）
+            if upgrade_gate and doc.get("mode") == "mbl_series_gate_projection":
+                return True
+            # 16:10 自愈槽：partial/truncated 档重采覆写；早盘槽不动既有完好档
             return bool(refresh_partial
                         and (doc.get("partial") or doc.get("truncated")))
 

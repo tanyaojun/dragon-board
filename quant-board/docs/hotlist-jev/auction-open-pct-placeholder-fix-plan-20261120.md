@@ -200,6 +200,15 @@
 （kpl_auction_matched ← MorningBiddingList）；TDX open_pct 应急兜底链**整链删除**
 （红线 1：新源上线即删旧源，数据 drop + 代码删除，回退靠 git）。
 
+**裁决依据（2026-11-20 补充认知修正：TDX 补源属时间窗证伪，非新增损失）**：
+TDX 当日日线棒的 open 需开盘后才成形（refresh_today 也刷不出未生成的字段），
+可用时刻天然晚于 09:26 龙头选出截止线；它在实时决策窗内实际产出的是占位零值
+（今日午盘 repair 177 行即是「有值但值假」——比缺席更坏，§3.1 缺席优于伪 0）。
+历史回补也不该用二手口径（应与实时终值同源 MorningBiddingList）。**被删的源在
+决策窗内本就不可用，非覆盖股缺席不是新增损失**。标注：TDX open 最早可用时刻为
+**结构性推断，未实测**（09:30 连续竞价开始后成形；结论不依赖精确秒数——只要
+晚于 09:26 截止线即证伪其实时资格）。
+
 **代码删除/改写**：
 - `trial_quote_supplement.collect_prev_day_pct` → **prev-only**（open 取数门/顺带取数/
   bandSuspect/openNoBar/refresh_today 全删；prev_pct 昨涨幅非开盘替代源，保留）。
@@ -237,3 +246,71 @@ open_pct 种子 → _seed_matched（kpl_auction_matched）；relay 断言 TdxN �
 **代价披露（用户裁决接受）**：非 MBL 覆盖股（今日 120/183，含 leader 603030）开盘涨幅
 **缺席**（不再有任何替代源）；MBL 覆盖=竞价榜宇宙（~89 只/日）。历史日 matched 回填
 可走 HisHomeDingPan MorningBiddingList&Date（源码依据 ui0.b，另立预登记未实施）。
+
+## 11. 任务 A/B/C（2026-11-20 午后用户指令：测量/查证先行 → 分层出榜）
+
+**硬约束**：竞价龙头必须 09:26 前选出。HisHomeDingPan MorningBiddingList&Date
+仅用于补历史 matched 档，不在实时决策路径。
+
+### 11.1 任务 A 测量：MBL 终值可用延迟（零新增外呼，既有库数据）
+
+- 口径披露：matched 行内 end_time 恒 None（17 列无时点列）→ 延迟统计基于
+  snapshotAt/fetchedAt（快照时点），非行内时点。
+- raw 冻结快照 fetchedAt 相对 09:25:00 延迟（n=4 日）：11-17 **+235s**（09:28:55）/
+  11-18 **+193s** / 11-19 **+197s** / 11-20 **+80s**（09:26:20）→ P50≈195s、
+  P95≈235s，**全部晚于 09:25:40**（主因=调度：MBL 审计线程睡到冻结下界
+  09:26:20 + 旧槽串行耗时，非服务端延迟）。
+- archiver 09:25 段轮询间隔：名义 60s/轮（collect_mbl_frame_series 随轮一帧，
+  窗 09:15–09:26、≤15 帧/日）；今日实测帧间隔 63–75s（11 帧）。
+- **决定性实证**：kpl_mbl_series 今日 **09:25:34 帧 pct/amount 89/89 逐值吻合
+  09:26:20 冻结档**（终值在 +34s 已全量可用）；09:24:29 帧仍盘前虚拟态
+  （pct 10/62、amount 0/62）→ 服务端终值可用 ∈ (09:25:00, 09:25:34]。
+- 结论：P95>09:25:40 触发用户预授权调度改动；但既有 60s 轮询已供撮合后帧，
+  **无需加密轮询风暴**——新增 **09:25:35 闸门槽**（auction_matched_gate）：
+  ①撮合后帧投影（常态零外呼）→②无帧直采兜底 ≤1 发（同参数无新源）。
+  09:26 早盘槽 upgrade_gate=True 用 raw 冻结下界档零外呼升级覆写（净额更完整）。
+
+### 11.2 任务 B 查证：覆盖率天花板（源码 + 数据，不盲探）
+
+- 取数形态：fetch_morning_bidding_list st=100/页 × MAX_PAGES=5（容量 500）；
+  今日 89 行单页 <100 = **末页即全量**，非截断。App 源码 ui0.b 默认 st=20 分页
+  Index 递进（页大小客户端选择，榜单成员服务端定）。
+- n_rows 逐日 89/93/111/114 变动 → 无固定条数上限；**63/183 = 服务端榜单成员制
+  天花板，非取数没取全**。
+- 603030 轨迹：11-18/11-19 raw 在场（9.79/9.86），11-17/11-20 缺席；今日帧轨迹
+  09:15:10–09:19:59 在场 → **09:21:12 起掉池**，撮合帧（09:25:34）未重新收录。
+  002652 反向：撮合前各帧缺席 → 撮合帧在场（早退值 -3.18，App 同屏口径）——
+  撮合时服务端重排成员，掉池≠必然无终值，**终值候选只看 matched 快照有无该行**。
+- 入选规则=服务端榜单逻辑（客户端源码不可见，如实披露）；ui0.b/j00.D1 无
+  「超集参数」证据（Order 只改排序、PidType/Filter 为筛选芯片）→ **同源放宽
+  取全不可行，不盲探**（红线 9）；非覆盖 leader（603030 类）由过程口径榜承接。
+
+### 11.3 任务 C 实施：分层出榜（收敛只在排序/出榜层）
+
+- 采集/存储宇宙保持 pid8 全覆盖（183），不动；掉池股保留（end_time/早退值/
+  峰值衰减/首加→掉池时长本身是信号）。
+- `trial_strength_roster(caliber=…)` 双模式单一实现（run/读口共用）：
+  **terminal**=宇宙 MBL 覆盖子集（pct0925 在场），强度输入 pct0925 终值，
+  均值门 board_terminal_pct_mean>0；**process**=宇宙全试盘行，输入 percent
+  末帧观测（pid8 过程量），独立命名「试盘强度」，严禁混入终值列；
+  trialStrength.caliber 逐行披露；process 态 terminalAbsentN 披露缺席不排除。
+- **09:25:40 硬闸门**（label run）：窗内首跑睡到闸门再判口径（derive
+  open0925N>0=终值到）；到→terminal；未到→process+selection.terminalGate
+  显式「终值未到，X 只缺席」，不回退替代源。MBL 审计 join 预算受闸门时刻
+  钳制（选择段≤09:25:40，审计线程独立归档 parallel_pending 语义不变）。
+- **冻结前移**：save_frozen_selection 自 jev 标注后移至选择段立即执行
+  （先于叙事；硬约束 09:26 前选出；force/load_failed/dry_run/codes 不覆写语义不变）。
+- relay：逐行 tooltip 口径披露 + 筛选栏 alCaliberChip（终值口径/过程口径·
+  终值未到 X 只缺席）；读口 roster 与打标链同口径判定（纯库读无闸门睡眠）。
+- 预算登记（红线 10）：闸门槽常态零外呼，缺帧直采 ≤1 发/日；早盘槽升级零外呼
+  （raw 缺档直采 ≤1）；全日直采合计 ≤2 发（既有登记不变）；无新请求参数。
+- 测试：strength 口径 5 例 + direct 闸门投影 6 例 + label 闸门/冻结前移 4 例 +
+  scheduler 闸门常量合同 + relay 口径披露 + route selection 透传；
+  全量 pytest **5365 passed / 6 skipped / 0 failed**。
+- 生产验证（12:55 重启链）：闸门槽补跑=帧投影零外呼（mode=mbl_series_gate_projection，
+  89 行）→ 早盘槽 upgrade_gate 零外呼升级 raw 冻结档（snapshotAt=09:26:20）✓；
+  /auction-trial 63 真值/120 缺席不变（603324 +10.0@27.71 ✓）；/auction-leaders
+  selection 透传（今日冻结档为改动前产物 caliber=None → chip 不渲染 fail-visible ✓；
+  明日首跑冻结将带 caliber 且 frozenAt≤09:25:4x）。今日 leader 不 force 重跑（冻结
+  人群不动，明日全链生效）。
+- 提交：main 单提交（hash 见 git log）。

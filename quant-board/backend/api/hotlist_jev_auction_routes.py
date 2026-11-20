@@ -261,8 +261,13 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
             if not d0:
                 continue
             trial_rows0, _src_state = load_trial_rows(db, d0)
+            # 分层出榜（2026-11-20 任务 C）：与打标链同口径判定（终值在场→
+            # 终值口径榜；读口无闸门睡眠，纯库读确定性）
+            _cal = ("terminal" if int(_src_state.get("open0925N") or 0) > 0
+                    else "process")
             trows, _tstate = trial_strength_roster(
-                db, d0, trial_rows0, max_total=TRIAL_STRENGTH_MAX_PER_DAY)
+                db, d0, trial_rows0, max_total=TRIAL_STRENGTH_MAX_PER_DAY,
+                caliber=_cal)
             for tr in trows:
                 key = (d0, tr["code"])
                 if key in seen:
@@ -294,11 +299,25 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
         nf["trialRosterError"] = trial_roster_error
     if roster_truncated:
         nf["rosterTruncated"] = True
+    # 分层出榜披露（2026-11-20 任务 C）：selection 口径/硬闸门态来自冻结档
+    # （单写者=label run，选择段即冻结）；缺档/读失败=None 不渲染（fail-visible）
+    selection_out = None
+    try:
+        from backend.operations.auction_leader_label import load_frozen_selection
+        _d0 = date or max((str(r.get("tradingDate") or "") for r in rows), default="")
+        if _d0:
+            _fz, _fst = load_frozen_selection(db, _d0)
+            if _fz:
+                selection_out = {**(_fz.get("selection") or {}),
+                                 "selectionFrozen": True,
+                                 "frozenAt": _fz.get("frozenAt")}
+    except Exception:  # noqa: BLE001 — 披露读失败不阻断清单
+        selection_out = None
     if not rows:
         return {"ok": True, "no_data": True, "leaders": [], "sectorCount": len(sector_docs),
-                "nodeFilter": nf, "truncated": truncated}
+                "nodeFilter": nf, "truncated": truncated, "selection": selection_out}
     return {"ok": True, "leaders": rows, "sectorCount": len(sector_docs),
-            "nodeFilter": nf, "truncated": truncated}
+            "nodeFilter": nf, "truncated": truncated, "selection": selection_out}
 
 
 class AuctionLeaderRerunPayload(BaseModel):

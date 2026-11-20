@@ -369,6 +369,11 @@ def collect_auction_matched_direct(db: Any, date: str, *,
             now = datetime.now(_TZ_CST)
             result["mode"] = "direct_fetch"
             result["priceValid"] = (now.hour * 60 + now.minute) < 9 * 60 + 30
+    return _finalize_matched(db, date, result)
+
+
+def _finalize_matched(db: Any, date: str, result: dict[str, Any]) -> dict[str, Any]:
+    """day 守卫 + 落库（collect/gate 共用单实现；review B1 防错档污染）。"""
     out = {k: result.get(k) for k in ("state", "n_rows", "pages", "day", "time",
                                       "message", "mode", "snapshotAt")
            if result.get(k) is not None}
@@ -387,6 +392,60 @@ def collect_auction_matched_direct(db: Any, date: str, *,
         else:
             out["persistState"] = persist_auction_matched(db, date, result)
     return out
+
+
+def project_matched_from_mbl_frame(db: Any, date: str) -> dict[str, Any] | None:
+    """零外呼闸门投影：kpl_mbl_series 撮合后首帧（ts≥09:25:00）→ 终值档候选。
+
+    2026-11-20 任务 A 实测（零新增外呼，既有帧对拍冻结档）：09:25:34 帧
+    pct/amount **89/89 逐值吻合** 09:26:20 冻结档（终值在 +34s 已全量可用）；
+    09:24:29 帧仍盘前虚拟态（pct 10/62、amount 0/62）→ 只取撮合后帧，不盲猜。
+    帧 rows=raw 数组态 → parse_mbl_rows 具名 → 终值合同；day≠date/无撮合后帧
+    → None（调用方直采兜底）。price 仅帧时点<09:30 在场（=开盘价）。
+    """
+    doc = db[COLLECTION_MBL_SERIES].find_one({"_id": date}) or {}
+    best: tuple[Any, dict] | None = None
+    for f in doc.get("frames") or []:
+        try:
+            snap = datetime.fromisoformat(str(f.get("ts")))
+        except (TypeError, ValueError):
+            continue
+        if snap.tzinfo is None:
+            snap = snap.replace(tzinfo=_TZ_CST)
+        snap = snap.astimezone(_TZ_CST)
+        if snap.strftime("%Y-%m-%d") != date:
+            continue
+        if snap.hour * 3600 + snap.minute * 60 + snap.second < 9 * 3600 + 25 * 60:
+            continue   # 撮合前帧=盘前虚拟态，非终值
+        if str(f.get("day") or "") != date:
+            continue
+        if best is None or snap > best[0]:
+            best = (snap, f)
+    if best is None:
+        return None
+    snap, f = best
+    rows = parse_mbl_rows(f.get("rows") or [])
+    if not rows:
+        return None
+    hm = snap.hour * 60 + snap.minute
+    iso = snap.isoformat(timespec="seconds")
+    return {"state": "ok", "rows": rows, "n_rows": len(rows), "pages": None,
+            "day": f.get("day"), "mode": "mbl_series_gate_projection",
+            "snapshotAt": iso, "priceValid": hm < 9 * 60 + 30, "truncated": False,
+            "attempts": [{"state": "gate_projection", "n_rows": len(rows),
+                          "snapshotAt": iso}]}
+
+
+def collect_auction_matched_gate(db: Any, date: str) -> dict[str, Any]:
+    """09:25:35 闸门槽供给（2026-11-20 任务 A/C：09:25:40 硬闸门前提）。
+
+    ①撮合后帧投影（常态零外呼——archiver 60s 轮询帧实测 09:25:34 终值全量）→
+    ②raw 投影/直采兜底（≤1 发，同参数无新源；预算登记 fix-plan §11）。
+    """
+    result = project_matched_from_mbl_frame(db, date)
+    if result is not None:
+        return _finalize_matched(db, date, result)
+    return collect_auction_matched_direct(db, date)
 
 
 def load_auction_matched(db: Any, date: str) -> dict[str, dict] | None:

@@ -461,3 +461,68 @@ def test_roster_unknown_tier_raises():
     db = FakeDb()
     with pytest.raises(ValueError):
         AS.trial_strength_roster(db, DATE, {}, tier="bogus")
+
+
+# ── 分层出榜（2026-11-20 用户裁决任务 C）：终值口径/过程口径 ──────────────
+
+def test_roster_terminal_caliber_universe_and_input():
+    """终值口径榜：宇宙=MBL 覆盖子集（pct0925 在场），强度输入=终值非观测；
+    掉池股有终值行即保留；trialStrength.caliber 逐行披露。"""
+    db = FakeDb()
+    rows = _mid_hot_fixture(db)
+    for c, tp in (("600100", 6.5), ("600101", 9.0), ("600103", 8.0),
+                  ("600104", 7.5), ("600105", 3.0), ("600106", 9.9)):
+        rows[c]["pct0925"] = tp
+        rows[c]["jj_amount"] = 4e7   # 覆盖子集 Σ=2.4e8 中热（板档按口径宇宙计）
+    out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
+    assert state["caliber"] == "terminal"
+    assert state["strengthInput"] == "pct0925_terminal_mbl"
+    assert state["meanGate"] == "board_terminal_pct_mean>0"
+    assert state["terminalUniverseN"] == 6 and state["terminalExcludedN"] == 6
+    assert [r["code"] for r in out] == ["600101", "600103", "600100"]
+    assert out[0]["trialStrength"]["jjRatio"] == pytest.approx(90.0)
+    assert out[2]["trialStrength"]["jjRatio"] == pytest.approx(65.0), \
+        "强度输入=终值 6.5（非观测 7.0）"
+    assert all(r["trialStrength"]["caliber"] == "terminal" for r in out)
+
+
+def test_roster_terminal_mean_gate_separate_from_observed():
+    """均值门按口径分离：观测均值>0 但终值均值≤0 → 终值口径门禁失败，
+    过程口径照常（两榜独立，不混用输入）。"""
+    db = FakeDb()
+    _seed_tree(db, "机器人", ["600100", "600101"])
+    rows = {"600100": _row(jj_percent=7.0, jj_amount=1.5e8),
+            "600101": _row(jj_percent=8.0, jj_amount=1.5e8)}
+    rows["600100"]["pct0925"] = -1.0
+    rows["600101"]["pct0925"] = -2.0
+    out_t, st_t = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
+    assert out_t == [] and st_t["reason"] == "no_qualified"
+    assert "机器人" in st_t["meanFilteredBoards"]
+    out_p, st_p = AS.trial_strength_roster(db, DATE, rows, caliber="process")
+    assert st_p["selectedN"] == 2 and st_p["terminalAbsentN"] == 0
+
+
+def test_roster_process_keeps_noncovered_and_discloses_absent():
+    """过程口径榜宇宙不砍（非覆盖 leader 仍可入选）；终值缺席只披露不排除。"""
+    db = FakeDb()
+    rows = _mid_hot_fixture(db)
+    rows["600100"]["pct0925"] = 6.5   # 仅 1 只有终值
+    out, state = AS.trial_strength_roster(db, DATE, rows)
+    assert state["caliber"] == "process"
+    assert state["strengthInput"] == "percent_observed_last_frame"
+    assert state["terminalAbsentN"] == 11
+    assert state["selectedN"] == 3
+    assert all(r["trialStrength"]["caliber"] == "process" for r in out)
+
+
+def test_roster_terminal_no_covered_absent():
+    db = FakeDb()
+    rows = _mid_hot_fixture(db)
+    out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
+    assert out == [] and state["state"] == "absent"
+    assert state["reason"] == "no_terminal_covered_rows"
+
+
+def test_roster_bad_caliber_raises():
+    with pytest.raises(ValueError):
+        AS.trial_strength_roster(FakeDb(), DATE, {}, caliber="bogus")

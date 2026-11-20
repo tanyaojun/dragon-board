@@ -422,7 +422,7 @@ def test_collect_matched_watermark_rows_rejected(monkeypatch):
 
 
 class FakeRawDb(FakeMatchedDb):
-    """matched + raw 双集合假库（投影族测试）。"""
+    """matched + raw 双集合假库（投影族测试；raw 按 _id 匹配，防错档投影）。"""
 
     def __init__(self, raw_doc=None):
         super().__init__()
@@ -434,7 +434,10 @@ class FakeRawDb(FakeMatchedDb):
 
             class _Raw:
                 def find_one(self, q, projection=None):
-                    return dict(outer.raw_doc) if outer.raw_doc else None
+                    rd = outer.raw_doc
+                    if rd and rd.get("_id") == (q or {}).get("_id"):
+                        return dict(rd)
+                    return None
 
             return _Raw()
         return self
@@ -499,3 +502,104 @@ def test_collect_matched_projection_day_mismatch_falls_through(monkeypatch):
     out = M.collect_auction_matched_direct(db, "2026-11-20")
     assert len(calls) == 1 and out["state"] == "ok"
     assert db.docs["2026-11-20"]["mode"] == "direct_fetch"
+
+
+# ── 闸门帧投影（2026-11-20 任务 A/C：09:25:40 硬闸门前提，零外呼常态）──
+
+class FakeFrameDb(FakeRawDb):
+    """matched + raw + mbl_series 三集合假库。"""
+
+    def __init__(self, frames=None, raw_doc=None):
+        super().__init__(raw_doc)
+        self.frames = frames
+
+    def __getitem__(self, name):
+        if name == M.COLLECTION_MBL_SERIES:
+            outer = self
+
+            class _S:
+                def find_one(self, q, projection=None):
+                    return {"_id": (q or {}).get("_id"), "frames": outer.frames or []}
+
+            return _S()
+        return super().__getitem__(name)
+
+
+def _frame(ts, rows=None, day="2026-11-20"):
+    return {"ts": ts, "day": day, "n_rows": 1,
+            "rows": rows if rows is not None else [_row("603324")]}
+
+
+def test_project_matched_from_postmatch_frame():
+    """撮合后帧（09:25:34）→ 终值合同；撮合前帧（09:24:29）跳过；price<09:30 在场。"""
+    db = FakeFrameDb(frames=[_frame("2026-11-20T09:24:29+08:00"),
+                             _frame("2026-11-20T09:25:34+08:00")])
+    res = M.project_matched_from_mbl_frame(db, "2026-11-20")
+    assert res["mode"] == "mbl_series_gate_projection"
+    assert res["snapshotAt"] == "2026-11-20T09:25:34+08:00"
+    assert res["priceValid"] is True
+    r = M._matched_terminal_rows(res["rows"])["603324"]
+    assert r["pct"] == 10 and r["price"] == 11.0 and r["amount"] == 2000000.0
+
+
+def test_project_matched_frame_pre_match_only_none():
+    db = FakeFrameDb(frames=[_frame("2026-11-20T09:24:29+08:00")])
+    assert M.project_matched_from_mbl_frame(db, "2026-11-20") is None
+
+
+def test_project_matched_frame_day_mismatch_none():
+    db = FakeFrameDb(frames=[_frame("2026-11-20T09:25:34+08:00", day="2026-11-19")])
+    assert M.project_matched_from_mbl_frame(db, "2026-11-20") is None
+
+
+def test_collect_matched_gate_frame_zero_call(monkeypatch):
+    """闸门槽常态=帧投影零外呼（实测 09:25:34 帧终值 89/89 吻合冻结档）。"""
+    def boom(u, p):
+        raise AssertionError("闸门帧投影不得外呼")
+    monkeypatch.setattr(M, "_post", boom)
+    db = FakeFrameDb(frames=[_frame("2026-11-20T09:25:34+08:00")])
+    out = M.collect_auction_matched_gate(db, "2026-11-20")
+    assert out["state"] == "ok" and out["mode"] == "mbl_series_gate_projection"
+    assert db.docs["2026-11-20"]["mode"] == "mbl_series_gate_projection"
+
+
+def test_collect_matched_gate_no_frame_direct_fallback(monkeypatch):
+    """无撮合后帧 → 直采兜底 ≤1 发（同参数无新源；day 守卫仍生效）。"""
+    calls = []
+
+    def fake_post(url, params):
+        calls.append(params)
+        return {"errcode": "0", "info": [_row("603324")], "day": "2026-11-20"}
+
+    monkeypatch.setattr(M, "_post", fake_post)
+    db = FakeFrameDb(frames=[_frame("2026-11-20T09:24:29+08:00")])
+    out = M.collect_auction_matched_gate(db, "2026-11-20")
+    assert len(calls) == 1 and out["mode"] == "direct_fetch"
+    assert db.docs["2026-11-20"]["mode"] == "direct_fetch"
+
+
+def test_run_matched_gate_once_and_morning_upgrade(monkeypatch):
+    """闸门槽落帧投影档 → 09:26 早盘槽 upgrade_gate 用 raw 冻结档零外呼升级；
+    无 upgrade_gate 时完好档零外呼（no_missing）。"""
+    from backend.operations import schedule as S
+    from backend.operations import theme_leader_baseline as TB
+
+    def boom(u, p):
+        raise AssertionError("全程零外呼")
+
+    db = FakeFrameDb(frames=[_frame("2026-11-20T09:25:34+08:00")])
+    db.docs["2026-11-19"] = {"_id": "2026-11-19", "rows": {}}
+    monkeypatch.setattr(M, "_post", boom)
+    monkeypatch.setattr(S.repository_factory, "get_runtime_mongodb_database",
+                        lambda: db)
+    monkeypatch.setattr(TB, "trading_dates",
+                        lambda db_, s, e: ["2026-11-19", "2026-11-20"])
+    out = S.run_auction_matched_gate_once(today="2026-11-20")
+    assert out["ok"] and out["mode"] == "mbl_series_gate_projection"
+    db.raw_doc = _raw_doc("2026-11-20", "2026-11-20T09:26:20+08:00")
+    out2 = S.run_auction_matched_once(today="2026-11-20", upgrade_gate=True)
+    assert out2["ok"]
+    assert db.docs["2026-11-20"]["mode"] == "mbl_raw_projection"
+    assert db.docs["2026-11-20"]["snapshotAt"] == "2026-11-20T09:26:20+08:00"
+    out3 = S.run_auction_matched_once(today="2026-11-20")
+    assert out3["state"] == "no_missing"

@@ -1233,3 +1233,75 @@ def test_bid_line_projection_true_zero_kept(env):
     doc = db["hotlist_jev_auction_leader_labels"].docs[f"{DATE}:603135"]
     assert "竞价净额 0.0万" in doc["bidLine"]
     assert doc["bidLineState"]["codes"]["603135"]["net_state"] == "published"
+
+
+# ── 09:25:40 硬闸门 + 分层出榜 + 冻结前移（2026-11-20 用户裁决任务 C）──
+
+def test_terminal_gate_caliber_terminal(env, monkeypatch):
+    """终值到（matched 覆盖在场）→ 终值口径榜 + terminalGate=terminal_arrived。"""
+    db, calls = env
+    monkeypatch.setattr(L, "_in_auction_window", lambda: True)
+    monkeypatch.setattr(L, "_sleep_until_terminal_gate", lambda: None)
+    rows = {"603135": {"start_time": "09:15:00", "end_time": "09:20:11",
+                       "first_amount": 2_116_000.0, "last_amount": 2_116_000.0,
+                       "jj_percent": 7.0, "jj_amount": 3_310_000.0}}
+    _seed_series(db, _series_doc(DATE, rows))
+    _seed_matched(db, DATE, rows)
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"]
+    assert res["selection"]["caliber"] == "terminal"
+    g = res["selection"]["terminalGate"]
+    assert g["state"] == "terminal_arrived" and g["coveredN"] == 1
+    assert res["trialStrengthState"]["caliber"] == "terminal"
+    fz = db[L.SELECTION_FREEZE_COLLECTION].docs[DATE]
+    assert fz["selection"]["caliber"] == "terminal"
+
+
+def test_terminal_gate_absent_process_caliber_disclosure(env, monkeypatch):
+    """终值未到 → 过程口径榜（试盘强度）+ 显式「终值未到，X 只缺席」，不回退替代源。"""
+    db, calls = env
+    monkeypatch.setattr(L, "_in_auction_window", lambda: True)
+    monkeypatch.setattr(L, "_sleep_until_terminal_gate", lambda: None)
+    rows = {"603135": {"start_time": "09:15:00", "end_time": "09:20:11",
+                       "first_amount": 2_116_000.0, "last_amount": 2_116_000.0,
+                       "jj_percent": 7.0, "jj_amount": 3_310_000.0}}
+    _seed_series(db, _series_doc(DATE, rows))   # 无 matched 种子
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"]
+    assert res["selection"]["caliber"] == "process"
+    g = res["selection"]["terminalGate"]
+    assert g["state"] == "terminal_absent" and g["absentN"] == 1
+    assert "终值未到" in g["note"]
+    assert res["trialStrengthState"]["caliber"] == "process"
+
+
+def test_freeze_persisted_before_jev_labeling(env, monkeypatch):
+    """硬约束：龙头 09:26 前选出——冻结档在首个 jev 标注调用前已落库。"""
+    db, calls = env
+    monkeypatch.setattr(L, "_in_auction_window", lambda: True)
+    monkeypatch.setattr(L, "_sleep_until_terminal_gate", lambda: None)
+    seen = {}
+    orig = L._label_one
+
+    def spy(db_, col_, date_, b, **kw):
+        if "freeze_at_first_label" not in seen:
+            seen["freeze_at_first_label"] = dict(
+                db[L.SELECTION_FREEZE_COLLECTION].docs)
+        return orig(db_, col_, date_, b, **kw)
+
+    monkeypatch.setattr(L, "_label_one", spy)
+    res = L.run(DATE, confirm_budget=True)   # env 默认推送股 603135
+    assert res["ok"] and res["selectionFrozen"]
+    assert DATE in seen.get("freeze_at_first_label", {}), \
+        "冻结必须先于 jev 叙事（选择段立即冻结）"
+
+
+def test_gate_sleep_skipped_dry_run(env, monkeypatch):
+    """dry_run 不睡闸门（纯库读确定性判口径）。"""
+    db, calls = env
+    slept = []
+    monkeypatch.setattr(L, "_in_auction_window", lambda: True)
+    monkeypatch.setattr(L, "_sleep_until_terminal_gate",
+                        lambda: slept.append(1))
+    res = L.run(DATE, dry_run=True)
+    assert res["ok"] and slept == []

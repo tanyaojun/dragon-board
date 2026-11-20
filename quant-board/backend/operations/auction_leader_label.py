@@ -167,8 +167,9 @@ def load_frozen_selection(db: Any, date: str) -> tuple[dict | None, dict]:
 
 
 def save_frozen_selection(db: Any, date: str, rows: list, selection: dict) -> dict:
-    """首跑成功执行后冻结当日人群（单写者=label run，首跑即冻结）。写失败
-    fail-visible 不阻断返回（freezeState 留痕 save_failed:*）。"""
+    """选择段后立即冻结当日人群（单写者=label run；2026-11-20 任务 C 前移：
+    先于 jev 叙事标注，保龙头 09:26 前选出硬约束）。写失败 fail-visible 不阻断
+    返回（freezeState 留痕 save_failed:*）。"""
     try:
         db[SELECTION_FREEZE_COLLECTION].update_one(
             {"_id": date},
@@ -660,6 +661,29 @@ def _label_one(db, col, date: str, built: dict, *,
 # 不盲猜提前归档盘前态。timings 逐相耗时进返回态（scheduler 日志前 200 字符可见）。
 _RUN_BUDGET_S = 40.0
 _MBL_FROZEN_FLOOR_HM = "09:26:20"
+# 09:25:40 硬闸门（2026-11-20 用户裁决任务 C）：终值到→终值口径出龙头；
+# 未到→过程口径榜（试盘强度）+显式「终值未到，X 只缺席」，不回退任何替代源。
+# 硬约束：竞价龙头 09:26 前选出 → 选择段不得晚于闸门；MBL 审计 join 预算受
+# 闸门时刻钳制（审计线程独立完成归档，parallel_pending 披露语义不变）。
+_TERMINAL_GATE_HM = "09:25:40"
+
+
+def _gate_deadline() -> Any:
+    from datetime import datetime as _dt, timedelta, timezone
+    now = _dt.now(timezone(timedelta(hours=8)))
+    h, m, s = (int(x) for x in _TERMINAL_GATE_HM.split(":"))
+    return now.replace(hour=h, minute=m, second=s, microsecond=0)
+
+
+def _seconds_until_terminal_gate() -> float:
+    from datetime import datetime as _dt, timedelta, timezone
+    now = _dt.now(timezone(timedelta(hours=8)))
+    return max(0.0, (_gate_deadline() - now).total_seconds())
+
+
+def _sleep_until_terminal_gate() -> None:
+    """睡到 09:25:40 硬闸门（CST）；已过则零睡。独立函数供测试 monkeypatch。"""
+    time.sleep(_seconds_until_terminal_gate())
 
 
 def _sleep_until_mbl_floor() -> None:
@@ -899,7 +923,11 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     mbl_state: dict = {"state": "skipped_dry_run" if dry_run else "skipped_out_of_window"}
     if mbl_thread is not None:
         _ts = time.monotonic()
-        mbl_thread.join(timeout=max(0.0, _RUN_BUDGET_S - (time.monotonic() - _t0)))
+        _join_budget = max(0.0, _RUN_BUDGET_S - (time.monotonic() - _t0))
+        if _in_auction_window():
+            # 闸门钳制（任务 C）：选择段≤09:25:40，审计 join 不得拖过闸门
+            _join_budget = min(_join_budget, _seconds_until_terminal_gate())
+        mbl_thread.join(timeout=_join_budget)
         timings["mbl_wait_s"] = round(time.monotonic() - _ts, 2)
         mbl_state = mbl_holder.get("state") or {
             "state": "parallel_pending", "floor": _MBL_FROZEN_FLOOR_HM,
@@ -938,13 +966,34 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     # 2026-11-18 raw 退役（§7.17）：无历史档回退；序列缺席 → 第三源整源缺席
     # （fail-visible，双源不受影响，不兑底选龙）
     if frozen_doc is None:
+        # 09:25:40 硬闸门（2026-11-20 任务 C）：窗内首跑睡到闸门再判口径；
+        # 终值到（derive open0925N>0=matched 覆盖在场）→终值口径榜；
+        # 未到→过程口径榜（试盘强度，pid8 过程量）+显式缺席披露，不回退替代源。
+        # dry_run/历史重跑不睡（纯库读 matched 判口径，确定性）。
+        if not dry_run and _in_auction_window():
+            _sleep_until_terminal_gate()
+        _covered = int(trial_state.get("open0925N") or 0)
+        caliber = "terminal" if _covered > 0 else "process"
+        if _covered > 0:
+            gate_state = {"state": "terminal_arrived", "coveredN": _covered,
+                          "absentN": max(0, len(trial_rows) - _covered)}
+        else:
+            gate_state = {"state": "terminal_absent", "coveredN": 0,
+                          "absentN": len(trial_rows),
+                          "note": f"终值未到，{len(trial_rows)} 只缺席"
+                                  "（过程口径出榜，不回退替代源）"}
+        if dry_run:
+            gate_state["state"] = "dry_run_" + gate_state["state"]
+        selection["caliber"] = caliber
+        selection["terminalGate"] = gate_state
         # 第三源选龙（严格档 + 每板前三；与读口共用 trial_strength_roster 单一实现）：
         # 中热 2-5亿 × mid50_95 × 撤减，root 粗桶；软上限 ≤6 只/日（超限截断记账）
         # （C 冻结重试不重算第三源——人群已在首跑冻结）
         try:
             trows, tstate = trial_strength_roster(
                 db, date, trial_rows,
-                max_total=TRIAL_STRENGTH_MAX_PER_DAY if trial_max is None else trial_max)
+                max_total=TRIAL_STRENGTH_MAX_PER_DAY if trial_max is None else trial_max,
+                caliber=caliber)
         except Exception as exc:  # noqa: BLE001 — roster 失败不阻断双源打标（评审 P2-4，与读口 trialRosterError 对称）
             print(f"{date} 第三源 roster 计算失败：{exc}——双源继续（fail-visible）")
             trows, tstate = [], {"state": "absent",
@@ -990,6 +1039,12 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             # C 冻结快照（首跑即冻结；codes 单股重跑不写冻结档）
             freeze_rows = [dict(r) for r in rows]
             freeze_selection = dict(selection)
+            # 2026-11-20 任务 C：选择后立即冻结（先于 jev 叙事标注）——硬约束
+            # 龙头 09:26 前选出；叙事在冻结后继续（人群不再随叙事耗时漂移）。
+            # force/load_failed 不覆写（单写者语义与原晚冻结一致）。
+            if rows and not force and freeze_state.get("state") == "absent":
+                freeze_state = save_frozen_selection(
+                    db, date, freeze_rows, freeze_selection)
     else:
         trows, tstate = [], {"state": "selection_frozen"}
     if not rows:
@@ -1174,11 +1229,9 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     # 单股重跑（codes）/force 均不覆写（单写者=label run 全日跑，§1.2-1）。
     # 读失败（load_failed）≠ 档缺席：不可判定时不写，防读失败窗口内重算人群
     # 覆写已有冻结档（D3 经「瞬时 Mongo 读失败」复发向量，review 修复）。
-    selection_frozen = frozen_doc is not None
-    if (frozen_doc is None and freeze_state.get("state") == "absent"
-            and not dry_run and not force and codes is None):
-        freeze_state = save_frozen_selection(db, date, freeze_rows, freeze_selection)
-        selection_frozen = freeze_state.get("state") == "ok"
+    # 冻结已前移至选择段（任务 C，先于 jev）；此处仅汇总态（单写者语义不变：
+    # force/load_failed/dry_run/codes 重跑不覆写）。
+    selection_frozen = frozen_doc is not None or freeze_state.get("state") == "ok"
     result = {"ok": True, "date": date, "timings": timings,
               "leaders": len(todo), "docs": len(built_all),
               "okCount": ok_n, "degraded": degraded_n, "tokensUsed": tokens,

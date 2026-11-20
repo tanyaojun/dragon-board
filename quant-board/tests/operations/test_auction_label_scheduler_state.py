@@ -236,6 +236,15 @@ def test_matched_morning_slot_constants_contract():
     assert S._AUCTION_LEADER_SETTLE_AT == datetime.time(16, 10)
 
 
+def test_matched_gate_slot_constants_contract():
+    """2026-11-20 任务 A/C：09:25:35 闸门槽先于 09:25:40 硬闸门供给终值；
+    闸门时刻常量与 label 层一致（龙头 09:26 前选出硬约束）。"""
+    assert S._AUCTION_MATCHED_GATE_AT == datetime.time(9, 25, 35)
+    assert S._AUCTION_MATCHED_GATE_AT < S._AUCTION_MATCHED_MORNING_AT
+    from backend.operations import auction_leader_label as L
+    assert L._TERMINAL_GATE_HM == "09:25:40"
+
+
 # ── C：当日人群冻结 ──────────────────────────────────────────────────────────
 
 @pytest.fixture()

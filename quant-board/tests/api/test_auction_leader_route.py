@@ -131,6 +131,24 @@ def test_get_single_date_merges_sector_and_roster(client):
     assert doc["sectorCount"] == 1
 
 
+def test_get_selection_caliber_disclosure(client):
+    """分层出榜（2026-11-20 任务 C）：selection 口径/硬闸门态自冻结档透传；
+    缺档=None 不渲染（fail-visible）；relay alCaliberChip 消费此字段。"""
+    c, db = client
+    doc0 = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
+    assert doc0["selection"] is None
+    db["hotlist_jev_auction_leader_selections"].docs[DATE] = {
+        "_id": DATE, "frozenAt": f"{DATE}T09:25:41+08:00",
+        "selection": {"pushN": 2, "unionN": 2, "caliber": "process",
+                      "terminalGate": {"state": "terminal_absent", "absentN": 183,
+                                       "note": "终值未到，183 只缺席"}}}
+    doc = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
+    sel = doc["selection"]
+    assert sel["caliber"] == "process" and sel["selectionFrozen"] is True
+    assert sel["terminalGate"]["absentN"] == 183
+    assert sel["frozenAt"] == f"{DATE}T09:25:41+08:00"
+
+
 def test_get_with_narrative(client):
     c, db = client
     doc = c.get("/api/hotlist-jev/auction-leaders",

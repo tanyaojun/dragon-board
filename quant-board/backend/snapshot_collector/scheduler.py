@@ -89,6 +89,7 @@ class SnapshotCollectorScheduler:
         self._auction_leader_last: dict[str, Any] | None = None
         self._auction_leader_settle_last: dict[str, Any] | None = None
         self._auction_matched_last: dict[str, Any] | None = None
+        self._auction_matched_gate_last: dict[str, Any] | None = None
 
     # ── lifecycle ──────────────────────────────────────────────────────────
 
@@ -166,6 +167,7 @@ class SnapshotCollectorScheduler:
             "auctionLeader": self._auction_leader_last,
             "auctionLeaderSettle": self._auction_leader_settle_last,
             "auctionMatched": self._auction_matched_last,
+            "auctionMatchedGate": self._auction_matched_gate_last,
         }
 
     # ── timer loop ──────────────────────────────────────────────────────────
@@ -593,6 +595,12 @@ _AUCTION_LEADER_SETTLE_AT = datetime.time(16, 10)
 # 单主链=MBL（2026-11-20 用户裁决 TDX 应急退役）；非覆盖股开盘涨幅缺席披露。
 # 16:10 保留缺档/partial 档自愈（已有完好档跳过零外呼）；直采预算 ≤2 发/日，_post_form ≥2s 锁。
 _AUCTION_MATCHED_MORNING_AT = datetime.time(9, 26)
+# 终值闸门槽（2026-11-20 任务 A/C）：09:25:35 供给 matched，保 09:25:40 硬闸门
+# （龙头 09:26 前选出硬约束）。常态零外呼=kpl_mbl_series 撮合后帧投影（archiver
+# 60s 轮询，实测 09:25:34 帧 pct/amount 89/89 吻合 09:26:20 冻结档；09:24:29 帧
+# 仍盘前虚拟态）；无撮合后帧→直采兜底 ≤1 发（同参数无新源，预算 fix-plan §11）。
+# 09:26 早盘槽随后 raw 冻结下界档零外呼升级（upgrade_gate）。
+_AUCTION_MATCHED_GATE_AT = datetime.time(9, 25, 35)
 
 
 def _parse_iso(v: Any) -> datetime.datetime | None:
@@ -880,15 +888,32 @@ async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
                                         json.dumps(theme_result, ensure_ascii=False,
                                                    default=str)[:200])
                             break
+                # 终值闸门槽（09:25:35，任务 A/C，advisory）：09:25:40 硬闸门前提；
+                # 常态零外呼帧投影，缺帧直采兜底 ≤1 发；重启补跑=投影幂等零外呼。
+                if now.time() >= _AUCTION_MATCHED_GATE_AT:
+                    mtg_key = "auction_matched_gate"
+                    if mtg_key not in state["done"]:
+                        state["done"].add(mtg_key)
+                        from backend.operations.schedule import run_auction_matched_gate_once
+                        mtg_result = await asyncio.to_thread(
+                            run_auction_matched_gate_once, trading_date)
+                        sched._auction_matched_gate_last = {
+                            **mtg_result,
+                            "at": now.isoformat(timespec="seconds")}
+                        logger.info("auction matched gate %s: %s", trading_date,
+                                    json.dumps(mtg_result, ensure_ascii=False,
+                                               default=str)[:300])
                 # 竞价撮合终值早盘槽（MBL 撮合后快照，2026-11-20 用户裁决，09:26，advisory）；
-                # 重启补跑安全：run 内已有完好档跳过零外呼（doc 存在性幂等）。
+                # 重启补跑安全：run 内已有完好档跳过零外呼（doc 存在性幂等）；
+                # upgrade_gate：闸门帧投影档 → raw 冻结下界档零外呼升级覆写。
                 if now.time() >= _AUCTION_MATCHED_MORNING_AT:
                     mtm_key = "auction_matched_morning"
                     if mtm_key not in state["done"]:
                         state["done"].add(mtm_key)
                         from backend.operations.schedule import run_auction_matched_once
                         mtm_result = await asyncio.to_thread(
-                            run_auction_matched_once, trading_date)
+                            run_auction_matched_once, trading_date,
+                            upgrade_gate=True)
                         sched._auction_matched_last = {
                             **mtm_result, "slot": "morning",
                             "at": now.isoformat(timespec="seconds")}

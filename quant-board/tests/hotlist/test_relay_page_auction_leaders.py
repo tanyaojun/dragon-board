@@ -244,3 +244,14 @@ def test_trial_jj_tooltip_business_semantics_20261119(html):
     assert "mbl_postmatch" not in fn and "derived_cap" not in fn
     assert "09:25 冻结 bidding_turnover（MBL→bid）优先" not in html
     assert "09:25 冻结 bidding_amount（MBL→bid）优先" not in html
+
+
+def test_trial_caliber_disclosure_20261120(html):
+    """分层出榜（任务 C）：逐行 tooltip 披露终值/过程口径；筛选栏闸门 chip
+    （终值未到显式 X 只缺席）；过程口径独立命名不混终值列。"""
+    assert "function alCaliberChip()" in html
+    assert "终值口径（MBL撮合终值）" in html
+    assert "过程口径·试盘强度（pid8过程量）" in html
+    assert "过程口径·终值未到 " in html and "只缺席" in html
+    fn = _fn(html, "alRenderBar")
+    assert "alCaliberChip()" in fn

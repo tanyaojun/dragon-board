@@ -24,6 +24,16 @@ limit_pct/row_basis/st_name_fix/tier_jj/posture 下沉本模块单源，脚本�
 
 fail-visible：trial_rows 缺/空 → 整源缺席 + reason（双源不受影响，不兜底选龙）；
 未映射股排除计 unmappedN；无合格股 → 0 候选 + reason=no_qualified（非错误）。
+
+分层出榜（2026-11-20 用户裁决任务 C，收敛只发生在排序/出榜层）：
+- caliber="process"（过程口径榜，独立命名「试盘强度」）：宇宙=全试盘行（含掉池/
+  非 MBL 覆盖），强度输入=窗内竞价观测涨幅（percent 末帧）+pid8 过程量（首加/峰值/
+  末帧姿态）；**严禁把过程值改名 pct0925 或混入终值列**。
+- caliber="terminal"（终值口径榜）：宇宙=MBL 覆盖子集（pct0925 在场行），强度输入
+  =pct0925 撮合终值（单主链 MorningBiddingList）；掉池股保留——是否在候选内只看
+  matched 快照有无该行（002652 掉池但终值纠正早退值）。
+- 09:25:40 硬闸门（label run 判）：终值到→terminal；未到→process+显式披露
+  「终值未到，X 只缺席」，不回退任何替代源。采集/存储宇宙（pid8 全覆盖）不动。
 """
 from __future__ import annotations
 
@@ -189,10 +199,16 @@ def assign_root_boards(rows: list[dict], db: Any) -> dict:
     return b_meta
 
 
+TRIAL_CALIBER_PROCESS = "process"
+TRIAL_CALIBER_TERMINAL = "terminal"
+TRIAL_CALIBERS = (TRIAL_CALIBER_PROCESS, TRIAL_CALIBER_TERMINAL)
+
+
 def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
                           max_per_board: int = 3,
                           max_total: int | None = None,
-                          tier: str = TRIAL_TIER_STRICT) -> tuple[list[dict], dict]:
+                          tier: str = TRIAL_TIER_STRICT,
+                          caliber: str = TRIAL_CALIBER_PROCESS) -> tuple[list[dict], dict]:
     """第三源选龙（三档 + 公共均值门 + 每板前三）：run() 与读口共用单一实现（禁第二套）。
 
     公共前置门禁：板块窗内竞价观测涨幅均值（percent 末帧观测）>0，三档共用；全缺→不满足。
@@ -212,9 +228,16 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
                    "hotBoards": [], "selectedN": 0}
     if tier not in TRIAL_TIERS:
         raise ValueError(f"trial_strength_roster: 未知 tier {tier!r}")
+    if caliber not in TRIAL_CALIBERS:
+        raise ValueError(f"trial_strength_roster: 未知 caliber {caliber!r}")
     state["tier"] = tier
-    state["meanGate"] = "board_bid_observed_mean>0"
-    state["strengthInput"] = "percent_observed_last_frame"
+    state["caliber"] = caliber
+    if caliber == TRIAL_CALIBER_TERMINAL:
+        state["meanGate"] = "board_terminal_pct_mean>0"
+        state["strengthInput"] = "pct0925_terminal_mbl"
+    else:
+        state["meanGate"] = "board_bid_observed_mean>0"
+        state["strengthInput"] = "percent_observed_last_frame"
     if max_total is not None:
         max_total = max(0, max_total)   # 负值钳 0（评审：截断记账不得虚增/负切片）
     if not trial_rows:
@@ -224,10 +247,25 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
         c6 = str(code)[-6:]
         r = {"code": c6, **(raw or {})}
         r.update(row_basis(c6, r))   # limit/preseal 单源（含 ST 探测）
-        # 强度输入=窗内竞价观测涨幅（末帧 bidding_pct，2026-11-20 裁决）；
+        # 过程输入=窗内竞价观测涨幅（末帧 bidding_pct，2026-11-20 裁决）；
         # 缺值 None 自然排除，不伪装 0，不回退 jj_percent（开盘涨幅语义独立）
         r["bid_observed"] = fnum(r.get("percent"))
+        # 终值输入=pct0925（derive 单主链 MBL 撮合终值；非覆盖/未到=None）
+        r["terminal_pct"] = fnum(r.get("pct0925"))
         rows.append(r)
+    if caliber == TRIAL_CALIBER_TERMINAL:
+        # 终值口径榜宇宙=MBL 覆盖子集（pct0925 在场）；掉池股有终值行即保留
+        full_n = len(rows)
+        rows = [r for r in rows if r["terminal_pct"] is not None]
+        state["terminalUniverseN"] = len(rows)
+        state["terminalExcludedN"] = full_n - len(rows)
+    else:
+        # 过程口径榜宇宙=全试盘行；终值缺席只披露不排除（掉池≠排除）
+        state["terminalAbsentN"] = sum(1 for r in rows if r["terminal_pct"] is None)
+    if not rows:
+        return [], {**state, "state": "absent",
+                    "reason": "no_terminal_covered_rows" if caliber == TRIAL_CALIBER_TERMINAL
+                    else "no_trial_rows"}
     assign_root_boards(rows, db)
     bridge = jiuyan_board._bridge_maps(db)
     names = bridge.get("names") or {}
@@ -244,9 +282,10 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     amts = board_amt(rows)
     board_n = Counter(r["board"] for r in mapped)
     # 板块窗内竞价观测涨幅均值（percent 末帧，缺值跳过；全缺→None→门禁不满足，fail-visible）
+    inp = "terminal_pct" if caliber == TRIAL_CALIBER_TERMINAL else "bid_observed"
     mean_vals: dict[str, list[float]] = {}
     for r in mapped:
-        v = r.get("bid_observed")
+        v = r.get(inp)
         if v is not None:
             mean_vals.setdefault(r["board"], []).append(v)
     board_mean = {b: sum(v) / len(v) for b, v in mean_vals.items()}
@@ -264,13 +303,13 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
         m = board_mean.get(b)
         if m is None or m <= 0:   # 公共前置门禁：板块窗内竞价观测涨幅均值>0
             continue
-        jt = tier_jj(r, jp=r.get("bid_observed"))
+        jt = tier_jj(r, jp=r.get(inp))
         po = posture(r)
         if tier == TRIAL_TIER_STRICT and not (jt == "mid50_95" and po == "decrease"):
             continue
         if tier == TRIAL_TIER_MEDIUM and jt != "mid50_95":
             continue
-        ratio = jj_ratio(r.get("bid_observed"), r.get("pre_percent"),
+        ratio = jj_ratio(r.get(inp), r.get("pre_percent"),
                          r.get("limit"), r["preseal"])
         groups.setdefault(b, []).append((ratio, r))
     out: list[dict] = []
@@ -280,8 +319,9 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
             out.append({"code": r["code"], "name": names.get(r["code"]), "board": b,
                         "trialStrength": {"boardAmt": amts[b], "btier": TIER_MID_HOT,
                                           "jjRatio": round(ratio, 2),
-                                          "jjtier": tier_jj(r, jp=r.get("bid_observed")),
+                                          "jjtier": tier_jj(r, jp=r.get(inp)),
                                           "posture": posture(r),
+                                          "caliber": caliber,
                                           "rank": rank, "boardTrialN": board_n[b]}})
     if max_total is not None and len(out) > max_total:
         out.sort(key=lambda r: (-r["trialStrength"]["jjRatio"], r["board"], r["code"]))

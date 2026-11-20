@@ -3586,7 +3586,19 @@ function alRenderBar(){
     + alSel('身位', 'seat', Object.entries(AL_SEAT_CN))
     + alSel('结局', 'outcome', [['sealed', '当日封板'], ['broken', '未封'], ['pending', '待结算']])
     + '<button onclick="alClear()">清除筛选</button>'
+    + alCaliberChip()
     + '<span id="alPagerHost" style="margin-left:auto;display:inline-flex;align-items:center;gap:10px"></span>';
+}
+function alCaliberChip(){
+  // 09:25:40 硬闸门披露（2026-11-20 任务 C）：终值到→终值口径；未到→过程口径
+  // +显式「终值未到，X 只缺席」（不回退替代源）；selection 缺档不渲染（fail-visible）
+  const sel = (STATE.alData && STATE.alData.doc && STATE.alData.doc.selection) || null;
+  if (!sel || !sel.caliber) return '';
+  const g = sel.terminalGate || {};
+  if (sel.caliber === 'terminal'){
+    return '<span class="chip" title="09:25:40 硬闸门：MBL 撮合终值已到（覆盖 ' + (g.coveredN || 0) + ' 只，缺席 ' + (g.absentN || 0) + ' 只）">终值口径</span>';
+  }
+  return '<span class="chip" title="09:25:40 硬闸门：终值未到，' + (g.absentN || 0) + ' 只缺席——过程口径·试盘强度出榜（pid8 过程量，不回退替代源）">过程口径·终值未到 ' + (g.absentN || 0) + ' 只缺席</span>';
 }
 function alRenderRows(){
   const el = $('alTable'); if (!el) return;
@@ -3658,8 +3670,13 @@ function alRowHtml(r, f){
   const srcs = r.selectionSources || ['auction_push'];
   // 第三源徽章（2026-11-15 预登记 auction-leader-trial-strength-source）：title 披露
   // jj_ratio/板内排名；trial 单源股推送缺席是预期态（pushBad 仅推送源行，不告警）
+  // 分层出榜（2026-11-20 任务 C）：终值口径=MBL 撮合终值 pct0925；过程口径=
+  // 试盘强度（pid8 过程量，独立命名，不混终值列）；tooltip 逐行披露口径
+  const alCalTxt = r.trialStrength
+    ? (r.trialStrength.caliber === 'terminal' ? '终值口径（MBL撮合终值）' : '过程口径·试盘强度（pid8过程量）')
+    : '';
   const trialTxt = r.trialStrength
-    ? '竞价强度入选：jj_ratio ' + r.trialStrength.jjRatio + '%（' + (r.trialStrength.jjtier || '') + '），板内强度排名 ' + r.trialStrength.rank + '，板块强度档 ' + (r.trialStrength.btier || '')
+    ? '竞价强度入选［' + alCalTxt + '］：jj_ratio ' + r.trialStrength.jjRatio + '%（' + (r.trialStrength.jjtier || '') + '），板内强度排名 ' + r.trialStrength.rank + '，板块强度档 ' + (r.trialStrength.btier || '')
     : '';
   const trialBad = srcs.includes('auction_trial_strength')
     ? ' <span class="badge b-green" title="' + esc(trialTxt || '选龙源：竞价试盘强度板块前三（中热2-5亿×mid50_95×撤减）') + '">竞价强度</span>' : '';
