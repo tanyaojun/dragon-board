@@ -412,8 +412,8 @@ def test_derive_filters_early_ticks():
 # ── 09:15/09:25 价格存档权威（2026-11-18 用户裁决：掉池股真 09:25 = 撮合开盘涨幅）──
 
 def test_derive_jj_authority_mbl_terminal():
-    """Type=7 终值在 → jj_percent/p0925/pct0925 权威（掉池股亦有）；09:15 仍=pid8
-    首帧（3006 退役）。锚：002652 09:25=0.00%（早退值 9.77 错，终值纠正）。"""
+    """MBL 撮合终值在 → jj_percent/p0925/pct0925 权威（掉池股早退值=App 同屏
+    口径）；09:15 仍=pid8 首帧（3006 退役）。锚：002652 09:25=0.00%。"""
     matched = {"605255": {"price": 4.40, "pct": 0.0}}
     rows, state = M.derive_trial_rows_from_series(
         FakeSeriesDb(_doc(), _mbl_rows(), matched=matched), "2026-11-17")
@@ -439,49 +439,45 @@ def test_derive_pct0915_series_first():
     assert rows2["605255"]["p0915"] == 4.84
 
 
-def test_derive_open0925_missing_fallback_disclosure():
-    """Type=7 终值缺且无 TDX 开盘棒 → 开盘涨幅列如实缺席（不回退 MBL/bid/末帧：
-    成员制早退值≠开盘，11-16 缺陷定案）；jj 链同源缺席（jjSource=None）。"""
+def test_derive_open0925_missing_single_source_disclosure():
+    """单主链（2026-11-20 用户裁决）：MBL 终值缺 → 开盘涨幅列如实缺席
+    （TDX 应急退役，不回退 MBL/bid/末帧观测）；jj 链同源缺席（jjSource=None）。"""
     rows, state = M.derive_trial_rows_from_series(
         FakeSeriesDb(_doc(), _mbl_rows()), "2026-11-17")
     assert state["open0925N"] == 0 and state["open0925MissingN"] == 1
-    assert state["open0925TdxN"] == 0
+    assert "open0925TdxN" not in state, "TDX 计数器随应急链退役删除"
     assert rows["605255"]["jjSource"] is None
     assert rows["605255"]["pct0925"] is None and rows["605255"]["p0925"] is None
     assert rows["605255"]["open0925Src"] is None
 
 
-def test_derive_open0925_tdx_bar_fallback():
-    """2026-11-19 修复：存档缺 → TDX 盘中开盘棒（open_pct 加字段）兜底权威；
-    锚：301391 11-19 open=50.9/9.09% == MBL 09:28 冻结 == TDX 真开盘。"""
+def test_derive_open0925_legacy_open_pct_field_ignored():
+    """单主链回归：历史残留 open_pct 字段（TDX 应急退役前落库）不再被消费——
+    即使带值，MBL 终值缺=缺席（字段已归档 $unset，代码双保险不读）。"""
     doc = _doc()
     doc["open_pct"] = {"605255": {"price": 4.40, "pct": 0.0, "src": "tdx_bar"}}
     rows, state = M.derive_trial_rows_from_series(
         FakeSeriesDb(doc, _mbl_rows()), "2026-11-17")
     r = rows["605255"]
-    assert r["pct0925"] == 0.0 and r["p0925"] == 4.40
-    assert r["open0925Src"] == "tdx_bar_open"
-    assert r["jj_percent"] == 0.0 and r["jjSource"] == "tdx_bar_open"
-    assert r["jjFrozen"] is True
-    assert state["open0925TdxN"] == 1 and state["open0925MissingN"] == 0
-    assert state["open0925N"] == 0
+    assert r["pct0925"] is None and r["p0925"] is None
+    assert r["open0925Src"] is None and r["jjSource"] is None
+    assert state["open0925N"] == 0 and state["open0925MissingN"] == 1
 
 
 def test_derive_open0925_price_without_pct_not_half_broken():
-    """review 2026-11-19 minor：开盘棒只带 price 缺 pct → 不产出 p0925 有值而
-    pct0925/open0925Src 双 None 的半缺位行（price 仅在 pct 在场时顺带取）。"""
-    doc = _doc()
-    doc["open_pct"] = {"605255": {"price": 4.40, "src": "tdx_bar"}}
+    """半缺位防制：MBL 终值行只带 price 缺 pct → pct0925/p0925/open0925Src
+    整行缺席（price 仅在 pct 在场时顺带取，不产半缺位行）。"""
+    matched = {"605255": {"price": 4.40}}
     rows, state = M.derive_trial_rows_from_series(
-        FakeSeriesDb(doc, _mbl_rows()), "2026-11-17")
+        FakeSeriesDb(_doc(), _mbl_rows(), matched=matched), "2026-11-17")
     r = rows["605255"]
     assert r["pct0925"] is None and r["p0925"] is None
     assert r["open0925Src"] is None
-    assert state["open0925TdxN"] == 0 and state["open0925MissingN"] == 1
+    assert state["open0925N"] == 0 and state["open0925MissingN"] == 1
 
 
-def test_derive_open0925_matched_priority_over_tdx():
-    """Type=7 终值在 → 第一权威不被 TDX 应急棒压过（逐行 src 披露）。"""
+def test_derive_open0925_matched_single_source():
+    """MBL 撮合终值=唯一权威；残留 open_pct 字段不被消费（单主链裁决）。"""
     doc = _doc()
     doc["open_pct"] = {"605255": {"price": 4.40, "pct": 0.0, "src": "tdx_bar"}}
     matched = {"605255": {"price": 4.50, "pct": 2.27}}
@@ -490,4 +486,4 @@ def test_derive_open0925_matched_priority_over_tdx():
     r = rows["605255"]
     assert r["pct0925"] == 2.27 and r["p0925"] == 4.50
     assert r["open0925Src"] == "mbl_terminal"
-    assert state["open0925N"] == 1 and state["open0925TdxN"] == 0
+    assert state["open0925N"] == 1 and state["open0925MissingN"] == 0

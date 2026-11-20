@@ -11,7 +11,7 @@
 - 逐档显式操作、幂等可重跑：重跑先清该日已迁 tick 文档（归档已在，单集合显式
   delete_many，非批量文件删除），再全量重插，最后 $unset ticks + $set tick_n；
 - 计数核对：tick 文档数 == 旧 ticks 长度 == meta.tick_n，任一不符该档记失败；
-- meta 加字段（prev_pct/open_pct/*_state）零触碰（$unset 只删 ticks）；
+- meta 加字段（prev_pct/prev_pct_state）零触碰（$unset 只删 ticks；open_pct 已退役删除）；
 - 单写者=collector：生产库迁移前必须停 :8002（预检探测，--force 显式绕过留痕）；
 - 先在 dragon_board_test 干跑/实跑验证，再生产（--database 显式指定）。
 

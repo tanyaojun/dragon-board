@@ -189,7 +189,8 @@ def test_trial_two_pct_columns_20261118(html):
     assert "开盘涨幅＝09:25 集合竞价撮合开盘价相对昨收的涨幅" in fn
     assert "stockSort: {key: 'aucPctN', dir: -1}" in html, "默认排序键与竞价涨幅列一致"
     assert "openSrc: r.open0925Src" in fn
-    assert "open0925TdxN" in fn, "页头 0925 覆盖计数含 TDX 兜底档（fail-visible）"
+    assert "open0925TdxN" not in fn, "TDX 应急退役（2026-11-20 单主链裁决）"
+    assert "MBL撮合终值 ${AT.trialState.open0925N}/缺 ${AT.trialState.open0925MissingN}" in fn
     # 子标签已删（用户裁决）：单元格只留值，不再渲染源标签
     assert "kpl-sub>首帧" not in fn and "KPL_BID_TRIO_SRC[r.jjTurnoverSrc]" not in fn
 

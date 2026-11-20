@@ -8,14 +8,12 @@
 （冻结委买额）精确一致 → 委买额同语义。
 
 派生口径（仅消费 roster 实读字段，其余不猜不补 0）：
-- jj_percent = 09:25 撮合开盘涨幅终值权威=MBL 撮合后冻结快照（kpl_auction_matched，
-  2026-11-20 App 源码定案：MorningBiddingList 撮合后 col5；原 Type=7 幻影退役）
-  → TDX 盘中开盘棒应急兜底（仅披露不作共权威）；不回退窗内 MBL/bid/末帧观测值
-  （过程量≠开盘）；掉池股早退值=App 同屏口径（披露）；jjSource/jjFrozen 逐行披露
-- pct0925/p0925（开盘涨幅列）= MBL 撮合终值 → TDX 盘中开盘棒应急（kpl_bidding_series
-  .open_pct，非成员制全宇宙覆盖，archiver 顺带 prev_pct 取数零新增外呼）；3006 退役；
-  **不回退 MBL/bid/序列末帧**（成员制掉池股早退值≠开盘，11-16 预登记缺陷定案；
-  002652 锚：早退 9.77% vs 真开盘 0.00%）；缺位如实 None + open0925Src 披露
+- jj_percent / pct0925 / p0925（09:25 撮合开盘涨幅/价）**单主链=MBL 撮合后冻结
+  快照**（kpl_auction_matched，2026-11-20 App 源码定案：MorningBiddingList 撮合后
+  col5/col2；原 Type=7 幻影退役）。**2026-11-20 用户裁决：其他兜底替代源删除**——
+  TDX open_pct 应急链整链退役（代码+字段归档删除）；不回退窗内 MBL/bid/末帧观测值
+  （过程量≠开盘）；非 MBL 覆盖股缺位如实 None + open0925Src 披露（缺席优于替代源）；
+  掉池股早退值=App 同屏口径（披露）；jjSource/jjFrozen 逐行披露
 - pct0915 = 竞价涨幅（09:15 竞价，与 09:25 开盘涨幅两时点分列展示）：权威=pid8
   序列首帧 bidding_pct（3006 退役；B 后 ≤09:15:10，3s 粒度披露）；p0915=首帧 price
   （jj915Src=series_first 逐行披露）
@@ -31,7 +29,8 @@
 - jj_amount/jj_turnover = 竞价三字段单一投影层（auction_bidding_facts，2026-11-19
   用户裁决）：公布值（留池真 0 保留）→ 掉池股 col10 窗内末帧虚拟观测 → 派生换手；
   净额状态门缺位（未公布 None，不烘 0）；jjAmountSrc/jjTurnoverSrc 逐行披露。
-  投影全源读失败 → 旧链（MBL冻结→bid冻结→序列末帧）观测兜底 + legacy_fallback 披露
+  投影全源读失败/无该股 → 缺位 None（2026-11-20 单主链裁决：旧链 MBL冻结→bid冻结→
+  序列末帧观测兜底 legacy_fallback 双轨删除，红线 1）
 - pre_percent       = None（roster 链 row_basis → preseal=False → 分母=代码口径
   limit；WzsLinker 昨涨停行 pre_percent=limit，比值数学等价；ST 由 bre.st_name_fix
   名称补正，不依赖 pre_percent 探测）
@@ -115,7 +114,6 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
     # bk_name 板块 join（同日 MBL raw col11）：缺 bk_name → 桥接失败 → mappedN=0
     # 第三源静默死亡（11-13 真值验证发现的要害，历史验证见测试）
     plates: dict[str, str] = {}
-    frozen: dict[str, dict] = {}   # MBL 09:25 冻结终值（竞价涨幅/成交额/换手权威）
     plate_source_error = None
     try:
         mbl = db[COLLECTION_MBL_RAW].find_one({"_id": date}, {"rows": 1}) or {}
@@ -124,9 +122,6 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             p = str((r or {}).get("plate") or "").strip()
             if p:
                 plates[c6] = p
-            frozen[c6] = {"jj_percent": _f((r or {}).get("bidding_pct")),
-                          "jj_amount": _f((r or {}).get("bidding_amount")),
-                          "jj_turnover": _f((r or {}).get("bidding_turnover"))}
     except Exception as exc:  # noqa: BLE001 — join 失败结构化留痕，不阻断派生
         plate_source_error = f"mbl_plate_join_failed:{type(exc).__name__}"
     # 2026-11-19 裁决 1+2：bk_name 纯库读回退源①=最近前日 MBL raw 档（09:26 读口
@@ -142,7 +137,8 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
                 plates_prev[str(c)[-6:]] = p
     except Exception:  # noqa: BLE001 — 回退源失败不阻断（同日源仍可用）
         plates_prev = {}
-    # bid 通道 09:25 匹配推送冻结值（MBL 榜外掉池股的官方终值兑底，纯库读）
+    # bid 通道 plate join（2026-11-19 裁决 1+2：bk_name 回退源②=pid8 bid lane
+    # plate pos11；jj 终值兜底已随 2026-11-20 单主链裁决删除，仅板块 join 保留）
     bid_frozen: dict[str, dict] = {}
     try:
         pool = db["kpl_daban_pool"].find_one({"_id": date}, {"bid_items": 1}) or {}
@@ -150,28 +146,21 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             c6 = str((i or {}).get("stock_id") or "")[-6:]
             if c6:
                 bid_frozen[c6] = {
-                    "jj_percent": _f((i or {}).get("bidding_pct")),
-                    "jj_amount": _f((i or {}).get("bidding_amount")),
-                    "jj_turnover": _f((i or {}).get("bidding_turnover")),
-                    # 2026-11-19 裁决 1+2：bk_name 回退源②=pid8 bid lane plate（pos11）
                     "plate": str((i or {}).get("plate") or "").strip() or None}
     except Exception:  # noqa: BLE001 — bid 读失败不阻断（MBL/序列仍可用）
         bid_frozen = {}
     # 终值权威=MBL 撮合后冻结快照（kpl_auction_matched，2026-11-20 App 源码定案：
     # MorningBiddingList 撮合后 col5/8/7；原 Type=7 幻影退役；全面对齐 App、单主链）。
-    # 供给=raw 冻结快照零外呼投影/直采兜底（auction_bidding_direct）；未落库时
-    # 向前兼容回退应急链（TDX，仅披露不作共权威）。
+    # 供给=raw 冻结快照零外呼投影/直采兜底（auction_bidding_direct）；未落库/
+    # 非覆盖股=缺位披露（2026-11-20 单主链裁决：TDX 应急链退役，无替代源）。
     # 跨会话合同：rows[code]={pct,price,amount,turnover,end_time}（pct=撮合终值；
     # price 仅快照<09:30 在场；掉池股早退值=App 同屏口径披露）。
     matched: dict = {}
     try:
         mdoc = db["kpl_auction_matched"].find_one({"_id": date}, {"rows": 1}) or {}
         matched = mdoc.get("rows") or {}
-    except Exception:  # noqa: BLE001 — 读失败不阻断（应急链+披露）
+    except Exception:  # noqa: BLE001 — 读失败不阻断（缺位+披露）
         matched = {}
-    # TDX 盘中开盘棒（archiver 顺带 prev_pct 取数落库，2026-11-19）：非成员制
-    # 全宇宙开盘涨幅兜底权威；sdoc 全档读已含 open_pct 加字段
-    open_bar: dict = sdoc.get("open_pct") or {}
     # 竞价三字段单一投影层（2026-11-19 用户裁决：净额/成交额/换手状态门投影，
     # 纯库读零外呼；jj_percent 链不接投影——开盘涨幅语义独立，见头注）
     trio_facts: dict = {}
@@ -197,7 +186,6 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
     float_n = 0
     frozen_n = 0
     open_n = 0
-    open_tdx_n = 0
     first0915_n = 0
     for code, f in facts.items():
         first, last, mx = f.get("first"), f.get("last"), f.get("max")
@@ -225,33 +213,19 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
         rf = _f((last_it.get(code) or {}).get("real_float"))
         if rf is not None:
             float_n += 1
-        # trio 投影缺位时旧链（MBL→bid→末帧）观测兜底；fz/bf 仅供该兜底与板块 join
         c6 = str(code)[-6:]
-        fz = frozen.get(c6) or {}
-        bf = bid_frozen.get(c6) or {}
-        ob = open_bar.get(c6) or {}
         mt = matched.get(c6) or {}
-        # 开盘涨幅（09:25 撮合开盘）：终值权威=MBL 撮合终值 → TDX 应急兜底（披露）；
-        # 不回退窗内 MBL/bid/末帧观测值（过程量≠开盘，缺陷定案见头注）
+        # 开盘涨幅（09:25 撮合开盘）单主链=MBL 撮合终值（2026-11-20 用户裁决：
+        # TDX 应急/窗内观测回退全删）；非覆盖股缺位 None（缺席优于替代源）
         open_pct = _f(mt.get("pct"))
-        open_pr = _f(mt.get("price"))
+        # 半缺位防制：price 仅在 pct 在场时顺带取（pct 缺=整行缺席披露）
+        open_pr = _f(mt.get("price")) if open_pct is not None else None
         open_src = "mbl_terminal" if open_pct is not None else None
-        if open_pct is None:
-            open_pct = _f(ob.get("pct"))
-            # 半缺位形态防制：仅当 pct 在场才顺带取 price
-            if open_pct is not None:
-                open_pr = _f(ob.get("price"))
-                open_src = "tdx_bar_open"
-        if open_src == "mbl_terminal":
+        if open_src is not None:
             open_n += 1
-        elif open_src == "tdx_bar_open":
-            open_tdx_n += 1
         # jj_percent 与开盘涨幅同链（终值语义独立于 trio 投影，见头注）
-        jj_pct = _f(mt.get("pct"))
-        jj_src = "mbl_terminal" if jj_pct is not None else None
-        if jj_pct is None:
-            jj_pct = _f(ob.get("pct"))
-            jj_src = "tdx_bar_open" if jj_pct is not None else None
+        jj_pct = open_pct
+        jj_src = open_src
         # 竞价成交额/换手：接投影层（公布值→col10 虚拟观测→派生换手；净额状态门
         # 缺位不烘 0）；投影无该股（全源读失败降级）→ 旧链观测兜底 + 披露
         fact = trio_facts.get(c6)
@@ -267,18 +241,10 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             jj_tur = fact["bidding_turnover"]
             jj_tur_src = fact["bidding_turnover_src"]
         else:
-            jj_amt = fz.get("jj_amount")
-            if jj_amt is None:
-                jj_amt = bf.get("jj_amount")
-            if jj_amt is None:
-                jj_amt = _f(last.get("bidding_amount"))
-            jj_amt_src = "legacy_fallback" if jj_amt is not None else None
-            jj_tur = fz.get("jj_turnover")
-            if jj_tur is None:
-                jj_tur = bf.get("jj_turnover")
-            if jj_tur is None:
-                jj_tur = _f(last.get("bidding_turnover"))
-            jj_tur_src = "legacy_fallback" if jj_tur is not None else None
+            # 单主链裁决（2026-11-20）：旧链观测兜底（legacy_fallback）删除，
+            # 投影无该股=缺位 None + src None（fail-visible，不烘替代源值）
+            jj_amt = jj_tur = None
+            jj_amt_src = jj_tur_src = None
         is_frozen = jj_src is not None
         if is_frozen:
             frozen_n += 1
@@ -320,8 +286,8 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
            "plateJoinedN": plate_hit,
            "firstAddN": first_add_n, "floatJoinedN": float_n,
            "frozenJoinedN": frozen_n,
-           "open0925N": open_n, "open0925TdxN": open_tdx_n,
-           "open0925MissingN": len(rows) - open_n - open_tdx_n,
+           "open0925N": open_n,
+           "open0925MissingN": len(rows) - open_n,
            "seriesFirst0915N": first0915_n,
            "trioCensus": trio_census, "trioState": trio_state}
     if plate_source_error:

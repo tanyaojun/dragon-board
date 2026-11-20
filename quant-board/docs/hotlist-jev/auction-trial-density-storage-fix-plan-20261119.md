@@ -29,7 +29,7 @@
 ## 2. 改动 A：kpl_bidding_series 逐 tick 文档化（单主链不变，单写者=collector）
 
 契约（同集合 `kpl_bidding_series`，双形态同轮退役旧形态，红线 1）：
-- **日 meta 文档** `_id=date`：`date/window/fields/last_ts/last_n/updated_at/tick_n` + 既有加字段 `open_pct/open_pct_state/prev_pct/prev_pct_state`（supplement/backfill 的 `$set` 写口零改动）。**不再含 ticks**。
+- **日 meta 文档** `_id=date`：`date/window/fields/last_ts/last_n/updated_at/tick_n` + 既有加字段 `prev_pct/prev_pct_state`（supplement `$set` 写口零改动；~~open_pct/open_pct_state~~ 2026-11-20 单主链裁决归档后 $unset 退役，backfill 脚本删除）。**不再含 ticks**。
 - **tick 文档**：`{_id:ObjectId, date, ts, n, it:[{s,…8 字段}]}`，索引 `{date:1, ts:1}`。单 tick ≤~40KB « 16MB，append=insert_one，**无读改写、无 $slice、无 SERIES_MAX_TICKS**（常量与注释同轮删除）。
 - `archive_bidding_series`：insert_one(tick) + update_one(meta, `$set` last_* / `$inc` tick_n, upsert)；失败结构化 reason+stats（fail-visible 不变）。
 - `load_bidding_series`：meta=find_one(_id=date)；ticks=find({date}).sort([("ts",1),("_id",1)])；返回 `{**meta,"ticks":ticks}`（消费合同同形）；meta 与 ticks 皆无→None。同 ts 页序按 _id（页成员互斥，序不影响派生）。

@@ -189,145 +189,20 @@ def test_read_realtime_prices_redis_down(monkeypatch):
     assert S.read_realtime_prices(["600102"]) == ({}, None)
 
 
-# ── 开盘涨幅顺带取数（2026-11-19 修复：零新增外呼，TDX 当日棒 open）──
+# ── 开盘涨幅 TDX 应急链退役回归（2026-11-20 用户裁决：单主链=MorningBiddingList）──
 
-def _bars_with_open(c):
-    b = _bars(c)
-    b[DATE] = {"close": 12.0, "open": 11.5}
-    return b
-
-
-def test_collect_open_pct_piggyback_zero_extra_fetch(monkeypatch):
-    """同一次 fetch_daily_bars 顺带落 open_pct；双字段完成后零外呼 complete。"""
+def test_collect_no_open_pct_single_source(monkeypatch):
+    """单主链裁决：即使 TDX 当日棒带真 open，也不再写 open_pct/open_pct_state
+    （字段已归档删除）；prev_pct 正常落库；返回无 open_ok_n/open_pending_n。"""
+    today_bars = dict(_bars("600102"))
+    today_bars[DATE] = {"close": 12.0, "open": 11.5}
+    from backend.operations import tdx_daily_bars as T
+    monkeypatch.setattr(T, "fetch_daily_bars", lambda c, **k: dict(today_bars))
     db = FakeDb()
     _seed_universe(db)
-    from backend.operations import tdx_daily_bars as T
-    calls = []
-
-    def spy(c, **k):
-        calls.append(c)
-        return _bars_with_open(c)
-    monkeypatch.setattr(T, "fetch_daily_bars", spy)
     r = S.collect_prev_day_pct(db, DATE)
-    assert r["state"] == "ok" and r["ok_n"] == 2 and r["open_ok_n"] == 2
-    assert len(calls) == 2, "每股一次取数双字段，零新增外呼"
+    assert r["state"] == "ok" and r["ok_n"] >= 1
+    assert "open_ok_n" not in r and "open_pending_n" not in r
     ser = _series_meta(db, DATE)
-    op = ser["open_pct"]["600102"]
-    assert op["price"] == 11.5 and op["src"] == "tdx_bar"
-    assert op["pct"] == round((11.5 / 11.0 - 1) * 100, 4)
-    assert ser["open_pct_state"]["n"] == 2
-    assert _series_ticks(db, DATE), "字段级加字段，tick 文档不被触碰"
-
-    def boom(*a, **k):
-        raise AssertionError("双字段完成后不得外呼")
-    monkeypatch.setattr(T, "fetch_daily_bars", boom)
-    assert S.collect_prev_day_pct(db, DATE)["state"] == "complete"
-
-
-def test_collect_open_band_suspect_skip_and_no_retry(monkeypatch):
-    """除权 band 越界（镜像 backfill B1）→ 宁缺勿错只披露，且不重试烧预算。"""
-    db = FakeDb()
-    _seed_universe(db, codes=("600102",))
-    from backend.operations import tdx_daily_bars as T
-    bars = {"2026-11-16": {"close": 10.0}, "2026-11-17": {"close": 11.0},
-            DATE: {"close": 12.0, "open": 20.0}}   # 涨停价 12.1，20 越界
-    monkeypatch.setattr(T, "fetch_daily_bars", lambda c, **k: bars)
-    r = S.collect_prev_day_pct(db, DATE)
-    ser = _series_meta(db, DATE)
-    assert ser["open_pct"] == {} and r["open_ok_n"] == 0
-    assert ser["open_pct_state"]["bandSuspect"] == ["600102"]
-
-    def boom(*a, **k):
-        raise AssertionError("band 嫌疑股不得重试外呼")
-    monkeypatch.setattr(T, "fetch_daily_bars", boom)
-    assert S.collect_prev_day_pct(db, DATE)["state"] == "complete"
-
-
-def test_collect_open_no_today_bar_disclosed_and_no_retry(monkeypatch):
-    """review 2026-11-19 minor：取数成功但当日棒缺（停牌等）→ openNoBar 披露
-    并退出 pending 面，不逐轮烧日预算（fail-visible）。"""
-    db = FakeDb()
-    _seed_universe(db, codes=("600102",))
-    from backend.operations import tdx_daily_bars as T
-    bars = {"2026-11-16": {"close": 10.0}, "2026-11-17": {"close": 11.0}}
-    monkeypatch.setattr(T, "fetch_daily_bars", lambda c, **k: dict(bars))
-    r = S.collect_prev_day_pct(db, DATE)
-    ser = _series_meta(db, DATE)
-    assert r["ok_n"] == 1, "prev_pct 不受当日棒缺影响"
-    assert ser["open_pct"] == {} and r["open_ok_n"] == 0
-    assert ser["open_pct_state"]["openNoBar"] == ["600102"]
-    assert ser["open_pct_state"]["pending_n"] == 0
-
-    def boom(*a, **k):
-        raise AssertionError("当日棒缺股不得重试外呼")
-    monkeypatch.setattr(T, "fetch_daily_bars", boom)
-    assert S.collect_prev_day_pct(db, DATE)["state"] == "complete"
-
-
-def test_collect_open_pre0930_not_pending(monkeypatch):
-    """当日 09:30 前 open 不列 pending（2026-11-20 门 09:25→09:30：09:30 前 TDX
-    当日棒 open=昨收占位，与真平开不可区分→整段不取）；09:30 后同棒顺带取。
-    09:26（撮合后/09:30 前）同样不取——占位窗全覆盖。"""
-    import datetime as dt
-    cst = dt.timezone(dt.timedelta(hours=8))
-    today = dt.datetime.now(cst).strftime("%Y-%m-%d")
-    now_pre = dt.datetime.now(cst).replace(hour=9, minute=0, second=0,
-                                           microsecond=0).timestamp()
-    now_match = dt.datetime.now(cst).replace(hour=9, minute=26, second=0,
-                                             microsecond=0).timestamp()
-    now_post = dt.datetime.now(cst).replace(hour=9, minute=31, second=0,
-                                            microsecond=0).timestamp()
-    db = FakeDb()
-    seed_series(_series_col(db), today, [
-        {"ts": 1, "it": [{"s": "600102", "zt_buy_amount": 1e6}]}])
-    from backend.operations import tdx_daily_bars as T
-    bars = {"2026-11-16": {"close": 10.0}, "2026-11-17": {"close": 11.0},
-            today: {"close": 12.0, "open": 11.5}}
-    monkeypatch.setattr(T, "fetch_daily_bars", lambda c, **k: bars)
-    r = S.collect_prev_day_pct(db, today, now=now_pre)
-    assert r["open_pending_n"] == 0 and r["open_ok_n"] == 0
-    assert r["ok_n"] == 1, "prev_pct 不受 09:30 门控影响"
-    ser = _series_meta(db, today)
-    assert ser.get("open_pct") or {} == {}
-    r_mid = S.collect_prev_day_pct(db, today, now=now_match)
-    assert r_mid["open_pending_n"] == 0 and r_mid.get("open_ok_n", 0) == 0, \
-        "09:26 撮合后但 09:30 前：占位窗不取"
-    r2 = S.collect_prev_day_pct(db, today, now=now_post)
-    assert r2["open_ok_n"] == 1
-    assert ser["open_pct"]["600102"]["pct"] == round((11.5 / 11.0 - 1) * 100, 4)
-
-
-def test_collect_open_today_refresh_cache_bypass(monkeypatch):
-    """2026-11-20 事故回归：当日 open 轮传 refresh_today=True 穿透占位棒缓存；
-    prev-only 轮（09:30 前）与历史日不穿透（历史棒定格，零重拉预算保留）。"""
-    import datetime as dt
-    cst = dt.timezone(dt.timedelta(hours=8))
-    today = dt.datetime.now(cst).strftime("%Y-%m-%d")
-    now_post = dt.datetime.now(cst).replace(hour=9, minute=31, second=0,
-                                            microsecond=0).timestamp()
-    now_pre = dt.datetime.now(cst).replace(hour=9, minute=20, second=0,
-                                           microsecond=0).timestamp()
-    from backend.operations import tdx_daily_bars as T
-    seen = []
-
-    def spy(c, **k):
-        seen.append((c, k.get("refresh_today")))
-        return {"2026-11-16": {"close": 10.0}, "2026-11-17": {"close": 11.0},
-                today: {"close": 12.0, "open": 11.5}}
-    monkeypatch.setattr(T, "fetch_daily_bars", spy)
-    db = FakeDb()
-    seed_series(_series_col(db), today, [
-        {"ts": 1, "it": [{"s": "600102", "zt_buy_amount": 1e6}]}])
-    S.collect_prev_day_pct(db, today, now=now_pre)   # prev-only 轮
-    assert seen[-1][1] is False, "09:30 前 prev-only 轮不穿透"
-    S.collect_prev_day_pct(db, today, now=now_post)  # open 轮
-    assert seen[-1][1] is True, "当日 open 轮必须穿透占位棒缓存"
-    # 历史日：open_active 全天但棒已定格→不穿透
-    seen.clear()
-    db2 = FakeDb()
-    _seed_universe(db2)
-    monkeypatch.setattr(T, "fetch_daily_bars",
-                        lambda c, **k: (seen.append((c, k.get("refresh_today"))),
-                                        _bars_with_open(c))[1])
-    S.collect_prev_day_pct(db2, DATE)
-    assert all(rt is False for _, rt in seen), "历史日不穿透（零重拉预算保留）"
+    assert "open_pct" not in ser and "open_pct_state" not in ser
+    assert ser["prev_pct"], "prev_pct 昨涨幅保留（非开盘替代源）"

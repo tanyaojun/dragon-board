@@ -151,6 +151,8 @@ turnover,end_time}`；主计划探针冻结 Type=7 列映射后按此落库，de
   列映射与既有 MBL 17 列合同吻合）；终值供给=raw 冻结快照零外呼投影+直采兜底，
   掉池股早退值=App 同屏口径（待追认）。见
   auction-open-pct-placeholder-fix-plan-20261120.md §3/§9（不盲探，红线 9）。**
+  **同日午间单主链裁决（§10）：TDX open_pct 应急链整链删除（代码+字段归档 $unset），
+  jj_amount/jj_turnover legacy_fallback 双轨删除；非 MBL 覆盖股缺席披露。**
 - **前端同步（业务语义，2026-11-19 用户裁决）**：relay_page 试盘表全部 tooltip 改业务语义
   （去 pid8/Type=7/投影状态机/源编码/勘察章节号等开发术语，保留「观测值/估算/掉池前非最终/
   缺失不补零」口径提示）；**逐行源子标签删除**（用户裁决：画蛇添足、致字段溢出）；bk_name 来源

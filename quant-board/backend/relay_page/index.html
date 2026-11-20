@@ -9683,7 +9683,7 @@ async function kplFetchBreadthHist(date){
 //   KPL bk_name 仅作右表参考列（tooltip 标注不作分组）。
 // 语义警示（右表 tooltip 如实标注，不猜语义入叙事）：
 //   jj_percent = 09:25 开盘涨幅终值权威（MBL 撮合后冻结快照 kpl_auction_matched→
-//   TDX open_pct 应急，jjSource 披露；3006 退役）；竞价涨幅列 = pct0915（pid8 序列首帧，jj915Src 披露）；
+//   2026-11-20 单主链裁决：TDX 应急退役，非覆盖股缺席，jjSource 披露）；竞价涨幅列 = pct0915（pid8 序列首帧，jj915Src 披露）；
 //   circulated_value 流通值口径 ≠ bid 通道实际流通 real_float，禁止跨源派生；
 //   first/first_add/max/last 金额 = 官方序列观测值口径（§7.9/§7.12），列名只用中性词。
 const AT = {doc: null, dates: [], nameMiss: 0, boardMiss: 0, boardMeta: null, unmapped: [], rootMeta: null,
@@ -10082,7 +10082,7 @@ function atRender(){
       + (AT.nameMiss ? ` · 名称缺失 ${AT.nameMiss} 只` : '')
       + (model.unboarded.length ? ` · 未分板块 ${model.unboarded.length} 只` : '') + fb
       + (AT.trialState && AT.trialState.open0925N != null
-        ? ` · MBL撮合终值 ${AT.trialState.open0925N}/TDX ${AT.trialState.open0925TdxN || 0}/缺 ${AT.trialState.open0925MissingN}` : '')
+        ? ` · MBL撮合终值 ${AT.trialState.open0925N}/缺 ${AT.trialState.open0925MissingN}` : '')
       + (AT.trialState && AT.trialState.seriesFirst0915N != null
         ? ` · 0915首帧 ${AT.trialState.seriesFirst0915N}` : '');
   // 2026-11-14 用户裁决：页头长段「数据源：…」描述删除；fail-visible 收敛到

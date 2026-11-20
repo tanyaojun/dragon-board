@@ -1,6 +1,6 @@
 # 竞价开盘涨幅占位零值事故归因与修复（2026-11-20）
 
-> 状态：**已实施（P0+P1+P2+P3 代码/测试/文档同轮落地；P3 数据修复待 15:00 后执行）**。
+> 状态：**已实施（P0+P1+P2 落地；P3 午盘执行后随单主链裁决整链退役，见 §10）**。
 > 触发：11-20 早盘竞价试盘页「开盘涨幅」列 177/183 行为 0（用户报告「依然全部为0」）。
 > 关联：`auction-trial-density-storage-fix-plan-20261119.md`（密度/存储，已生效非本次根因）、
 > `auction-trial-residuals-solution-plan-20261119.md`（Type=7 终值权威裁决②）、
@@ -109,7 +109,7 @@
   run()/读口共用单实现自动同口径；调度槽/窗上界/C 冻结均不动。
 - 预登记 §13 同轮增补（门禁本义=survey 观测口径，恢复而非新判据）。
 
-## 5. P3：今日占位零值显式修复
+## 5. P3：今日占位零值显式修复（已退役——2026-11-20 单主链裁决，见 §10）
 
 - `scripts/backfill_auction_price_tdx.py` 增 **`--repair-placeholder`**：仅覆写
   pct==0.0 且 price==prev_pct 档昨收的行；修复源=`fetch_daily_bars(use_cache=False)`
@@ -167,7 +167,10 @@
   修正后二跑命中今日→水印档暴露→行键守卫+归档 drop→终版重启三跑
   `parse_error:no_valid_code_rows` 零写入（status 结构化披露✓，集合不存在✓）。
   :8000 读口 /auction-trial 正常（今日 pct0925 仍占位 0，待 15:00 后 P3 修复）。
-- P3 数据修复：待 15:00 后执行（命令见 §5），结果待填。
+- P3 数据修复：11:56 午盘休市段经用户裁决放行执行（--lunch-break 旗标），
+  177/177 占位行修复成功（writeOk=true）；**12:08 随单主链裁决（§10）整链退役**，
+  修复值连同 open_pct 字段归档后 $unset（今日展示改由 MBL 投影 63 行真值 +
+  120 行缺席披露）。
 - 提交：main 单提交（18 文件，仅本轮明确路径；协作者 kpl_collector_service 等 3 文件不混入；hash 见 git log，避免自引用漂移）。
 
 ## 9. 第二轮实施记录（2026-11-20 午间，Type=7 真源定案）
@@ -190,3 +193,47 @@
   读口 /auction-trial：open0925N=63/TdxN=120/MissingN=0，mbl_terminal 63 行真值
   （603324/000062/002771/000678 逐值核对✓）；非覆盖 120 行待 P3。
 - 提交：main 单提交（hash 见 git log）。
+
+## 10. 单主链裁决（2026-11-20 午间，用户：「单一数据源，只用真源 MorningBiddingList，其他兜底替代源请删除」）
+
+**裁决**：开盘涨幅/竞价终值（jj_percent/pct0925/p0925）唯一权威=MBL 撮合后冻结快照
+（kpl_auction_matched ← MorningBiddingList）；TDX open_pct 应急兜底链**整链删除**
+（红线 1：新源上线即删旧源，数据 drop + 代码删除，回退靠 git）。
+
+**代码删除/改写**：
+- `trial_quote_supplement.collect_prev_day_pct` → **prev-only**（open 取数门/顺带取数/
+  bandSuspect/openNoBar/refresh_today 全删；prev_pct 昨涨幅非开盘替代源，保留）。
+- `tdx_daily_bars.fetch_daily_bars` 删 `refresh_today` 参数（open 链删除后无消费者）。
+- `scripts/backfill_auction_price_tdx.py` + `test_backfill_auction_price_tdx.py` +
+  `test_tdx_daily_bars_refresh.py` 删除（单路径显式 rm）。
+- `auction_trial_derive`：open_bar/ob 回退分支删除；jj_amount/jj_turnover 旧链
+  legacy_fallback（MBL冻结→bid冻结→序列末帧）双轨删除（投影无该股=缺位 None）；
+  frozen 构造删除；bid_frozen 瘦身仅 plate join；open0925TdxN 计数器删除；
+  price 半缺位防制保留（pct 缺=整行缺席）。
+- relay 页头状态行 `MBL撮合终值 X/缺 Y`（/TDX 段删除）；archiver/schedule/scheduler/
+  migrate 注释同步。
+- **保留边界（非替代源）**：trio 投影层（auction_bidding_facts，11-19 裁决单一投影层；
+  socket pid8 与 HTTP MBL 双通道**逐值同源**，非替代源）；pct0915/首加/峰值/末帧/
+  start/end=pid8 试盘过程观测列（试盘页本体数据）；prev_pct 昨涨幅（独立列）。
+  trio 内腾讯补源（sup_live_only）是否清退另待裁决。
+
+**数据退役（红线 4）**：mongoexport --fields _id,open_pct,open_pct_state 归档
+`data/backups/kpl_bidding_series_open_pct_tdx_retired_20261120.json`（5020 records，
+带值档 11-19 n=342 / 11-20 n=209 含午盘 repair 177）→ $unset 两档。
+**竞态实录**：首次 $unset（12:08）后旧 :8000 进程（11:40 版代码）12:11 轮重建
+open_pct n=90 → 新代码重启后二次 $unset，45s 观察零重建 ✓。
+
+**测试**：supplement open 族 5 例删除 + 单主链回归（真 open 棒也不写 open_pct）；
+derive 4 例改单主链语义（缺席/残留字段不消费/半缺位/唯一权威）；label/route 夹具
+open_pct 种子 → _seed_matched（kpl_auction_matched）；relay 断言 TdxN 退出。
+域套件 201 passed；全量 5345 passed / 6 skipped / 2 failed——**2 失败属协作者在途
+§3.14(d) 订阅面重构**（test_relay_page_window/kpl_hy 断言旧 kplSyncStockSubscription
+行为，relay HTML 含其未提交改动，非本轮触碰区）。
+
+**生产验证（12:13 重启后）**：/auction-trial open0925N=63 / MissingN=120 / TdxN 键
+不存在；src 分布 {mbl_terminal:63, None:120}；603324 +10.0@27.71 ✓、000062 −6.02@18.58 ✓、
+603030（非覆盖）=None 缺席 ✓；open_pct 字段零残留。
+
+**代价披露（用户裁决接受）**：非 MBL 覆盖股（今日 120/183，含 leader 603030）开盘涨幅
+**缺席**（不再有任何替代源）；MBL 覆盖=竞价榜宇宙（~89 只/日）。历史日 matched 回填
+可走 HisHomeDingPan MorningBiddingList&Date（源码依据 ui0.b，另立预登记未实施）。

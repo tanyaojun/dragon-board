@@ -687,10 +687,11 @@ def run_auction_matched_once(today: str | None = None, *,
     供给优先零外呼投影（labeling 链 ~09:26 已落 kpl_morning_bidding_raw），raw 缺档/
     撮合前快照时直采兜底（实时端点，仅返回最近交易日，review B1 day 守卫防错档）。
     2026-11-20 用户裁决：增挂 09:26 早盘槽——早盘即有终值权威，derive 不再独依赖
-    TDX 应急链；16:10 保留缺档自愈（refresh_partial=True：partial/truncated 档重采覆写）。
-    直采兜底每次运行只发 1 次请求，目标=最近一个缺档日；更早缺档日走 TDX 应急链
-    （scripts/backfill_auction_price_tdx.py）。已有完好 matched 档不重采（零外呼）；
-    失败结构化返回（advisory 不阻断）。
+    16:10 保留缺档自愈（refresh_partial=True：partial/truncated 档重采覆写）。
+    直采兜底每次运行只发 1 次请求，目标=最近一个缺档日；更早缺档日=缺席披露
+    （2026-11-20 单主链裁决：TDX 应急链退役，无替代源；历史回填可走
+    HisHomeDingPan MorningBiddingList&Date，另立预登记）。已有完好 matched 档不重采
+    （零外呼）；失败结构化返回（advisory 不阻断）。
     """
     today = today or datetime.now(_TZ).strftime("%Y-%m-%d")
     results: list[dict[str, Any]] = []

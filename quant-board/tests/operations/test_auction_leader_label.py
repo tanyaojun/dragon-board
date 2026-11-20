@@ -660,10 +660,11 @@ def test_run_wires_trial_in_window(env, monkeypatch):
     """官方序列试盘行 → 叙事出试盘行 + trialState=ok/derived（§7.17 单主链）。"""
     db, calls = env
     monkeypatch.setattr(L, "_in_auction_window", lambda: True)
-    _seed_series(db, _series_doc(DATE, {
-        "603135": {"start_time": "09:15:00", "end_time": "09:20:11",
-                   "first_amount": 2_116_000.0, "last_amount": 2_116_000.0,
-                   "jj_percent": -2.36, "jj_amount": 3_310_000.0}}))
+    _rows = {"603135": {"start_time": "09:15:00", "end_time": "09:20:11",
+                        "first_amount": 2_116_000.0, "last_amount": 2_116_000.0,
+                        "jj_percent": -2.36, "jj_amount": 3_310_000.0}}
+    _seed_series(db, _series_doc(DATE, _rows))
+    _seed_matched(db, DATE, _rows)   # 单主链：终值=MBL 撮合终值档
     res = L.run(DATE, confirm_budget=True)
     assert res["ok"]
     doc = db[L.COLLECTION].docs[f"{DATE}:603135"]
@@ -795,14 +796,21 @@ def _series_doc(date, rows):
                  # 第三源强度输入）；夹具补齐协议形态
                  "pct": r.get("jj_percent"),
                  "bidding_amount": r.get("jj_amount")})
-    # 2026-11-19 裁决②：jj_percent 终值链=Type=7→TDX 应急（不再回退末帧）。
-    # 种子同步补 TDX open_pct（生产 archiver 顺带落库），保持选择断言不变。
-    open_pct = {c: {"pct": r.get("jj_percent"), "src": "tdx_bar"}
-                for c, r in rows.items() if r.get("jj_percent") is not None}
+    # 2026-11-20 单主链裁决：jj_percent 终值链=MBL 撮合终值（TDX 应急退役）；
+    # 序列档不再带 open_pct（字段已归档删除），终值种子走 _seed_matched。
     return {"_id": date, "ticks": [{"ts": ts(hm), "it": its}
                                    for hm, its in sorted(frames.items())],
-            "open_pct": open_pct,
             "updated_at": f"{date}T09:25:30+08:00"}
+
+
+def _seed_matched(db, date, rows):
+    """MBL 撮合终值档种子（kpl_auction_matched，单主链唯一权威）。"""
+    db["kpl_auction_matched"].docs[date] = {
+        "_id": date, "state": "ok", "source": "kpl_mbl_postmatch_terminal",
+        "rows": {c: {"pct": r.get("jj_percent"), "price": None,
+                     "amount": r.get("jj_amount"), "turnover": None,
+                     "end_time": None}
+                 for c, r in rows.items() if r.get("jj_percent") is not None}}
 
 
 def test_trial_strength_third_source_new_leader(env, monkeypatch):

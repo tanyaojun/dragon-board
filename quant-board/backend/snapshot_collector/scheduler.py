@@ -590,7 +590,7 @@ _AUCTION_LEADER_SETTLE_AT = datetime.time(16, 10)
 # 竞价撮合终值早盘槽（2026-11-20 用户裁决 + App 源码定案）：09:25:00 撮合完成后
 # 09:26 采集 MorningBiddingList 撮合后冻结快照（原 Type=7 幻影退役）——常态零外呼
 # 投影 labeling 链 raw 快照，缺档直采兜底 ≤1 发；早盘即有终值权威，derive 开盘涨幅
-# 不再独依赖 TDX 应急（TDX 取数门 09:30，09:26–09:30 非覆盖股缺席披露）。
+# 单主链=MBL（2026-11-20 用户裁决 TDX 应急退役）；非覆盖股开盘涨幅缺席披露。
 # 16:10 保留缺档/partial 档自愈（已有完好档跳过零外呼）；直采预算 ≤2 发/日，_post_form ≥2s 锁。
 _AUCTION_MATCHED_MORNING_AT = datetime.time(9, 26)
 

@@ -240,3 +240,6 @@ fresh-context 只读评审×3（算法正确性 / 合同展示 / 测试文档红
 - 口径裁决（待用户追认）：掉池股早退值=App 同屏口径（全面对齐不超 App）；
   原「不得用 MBL 早退值」裁决前提（存在更优 Type=7 源）已被证伪。
 - 详见 auction-open-pct-placeholder-fix-plan-20261120.md §3/§9。
+- **同日午间单主链裁决**：TDX open_pct 应急链整链删除（fix-plan §10）；开盘涨幅/
+  竞价终值唯一权威=MBL 撮合终值档，非覆盖股缺席披露；trio 投影层（socket 与 MBL
+  逐值同源）与 pid8 过程观测列/prev_pct 昨涨幅非替代源，保留。
