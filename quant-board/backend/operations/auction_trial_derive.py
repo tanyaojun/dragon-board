@@ -31,6 +31,14 @@
   伪装倍数）；openTs/openZlAmount=打开事件（竞价期 pct 首破涨停幅×0.99 时刻
   +该时刻委买额，撤幅窗口起点；ST 5cm 盲区由 form_tag 层 maxBidPct 先杀，
   无害）；历史日（11-19 前）bidding_amount 未启用 → amtAccel=None 不可判
+- 骗炮形态守卫原料（2026-11-21 用户裁决形态全集，阈值锚定见 docs
+  auction-form-tag-selection-20261120.md「骗炮形态全集」节）：
+  zlMaxDrawdown=委买时间线全窗 peak→trough 最大回撤 %（撤了再挂锯齿披露；
+  含 09:15-09:20 可撤单期——锯齿语义全窗，与撤幅窗口哲学不同）；
+  zlTailGain=09:22→末帧委买增量（对倒比值分母；≤0 保留原值不伪装）；
+  pctTailDelta=pct 时间线 09:23→末帧首尾变化（百分点，末段阴跌披露；
+  09:23 后无帧→None）。三项均帧缺→None 不硬判（历史日 zt_buy_amount/
+  bidding_pct 在场即可算，bidding_amount 缺只影响 amtAccel/amtTail）
 - price/percent     = 末帧 price/pct（竞价观测值）
 - circulated_value  = 末帧 real_float（bid 口径实际流通，≠Wzs 历史口径，披露）
 - pre_percent       = None（昨涨幅无零外呼本地源：日线需外呼，读侧红线 9 禁；
@@ -94,6 +102,62 @@ def _amt_accel_ratio(amt_seq: dict) -> tuple[float | None, float | None]:
     if head <= 0:
         return None, tail
     return tail / head, tail
+
+
+def _zl_max_drawdown(zl_seq: dict) -> float | None:
+    """委买时间线全窗 peak→trough 最大回撤 %（撤了再挂锯齿原料，2026-11-21
+    形态全集）：遍历 hmss 字典序时序，跟踪运行峰值，max((peak-v)/peak×100)。
+    全窗含 09:15-09:20 可撤单期（锯齿语义=任意时点大回撤，与 _zl_drawdown_pct
+    端点撤幅窗口哲学不同）。空时间线/峰值≤0 → None（缺帧不伪装）。
+    锚点：002420-11-20 两段结构 5.95 亿阴撤→瞬撤 mdd=95.7；真 lock 603324
+    mdd=43.2；11-19 真 lock 000889 mdd=71.94（目标形态唯一在场实例为真锁死
+    → 无区分度，strength 层降级披露不硬判，docs 登记待积累）。"""
+    peak: float | None = None
+    mdd = 0.0
+    for hm in sorted(zl_seq):
+        v = zl_seq[hm]
+        if peak is None or v > peak:
+            peak = v
+        if peak is not None and peak > 0:
+            dd = (peak - v) / peak * 100.0
+            if dd > mdd:
+                mdd = dd
+    return mdd if (peak is not None and peak > 0) else None
+
+
+def _zl_tail_gain(zl_seq: dict) -> float | None:
+    """09:22→末帧委买增量（对倒比值分母，2026-11-21 形态全集）：末帧值 −
+    ≤09:22:00 末值；任一端帧缺/末帧≤09:22（末段窗无观测）→ None（不配对
+    不伪装）；≤0 保留原值（委买不增=卖压主导语义，strength 层 washRatio 披露）。"""
+    keys = sorted(zl_seq)
+    if not keys or keys[-1] <= "09:22:00":
+        return None
+    a22 = None
+    for k in keys:
+        if k > "09:22:00":
+            break
+        a22 = zl_seq[k]
+    if a22 is None:
+        return None
+    return zl_seq[keys[-1]] - a22
+
+
+def _pct_tail_delta(pct_seq: dict) -> float | None:
+    """pct 时间线 09:23→末帧首尾变化（百分点，末段阴跌披露原料，2026-11-21
+    形态全集）：末帧值 − ≥09:23:00 首帧值；09:23 后无帧 → None。
+    披露不硬判：正例锚 002771-11-20 ptd=-8.97 为全场最负（打开 09:24:05 晚于
+    窗起点，首尾差被打开落差主导，非阴跌）——无区分度，docs 登记待积累。"""
+    keys = sorted(pct_seq)
+    if not keys:
+        return None
+    start = None
+    for k in keys:
+        if k >= "09:23:00":
+            start = pct_seq[k]
+            break
+    if start is None:
+        return None
+    return pct_seq[keys[-1]] - start
 
 
 def _open_event(pct_seq: dict, zl_seq: dict, lim: float) -> tuple[str | None, float | None]:
@@ -274,6 +338,9 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
     open_n = 0
     open_sup_n = 0
     first0915_n = 0
+    zl_timeline_n = 0
+    zl_tail_gain_n = 0
+    pct_tail_n = 0
     for code, f in facts.items():
         first, last, mx = f.get("first"), f.get("last"), f.get("max")
         last_amount = _f((last or {}).get("zt_buy_amount"))
@@ -305,6 +372,19 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
         for _pv in (pct_tl.get(code) or {}).values():
             maxp = _pv if maxp is None or _pv > maxp else maxp
         acc, amt_tail = _amt_accel_ratio(amt_tl.get(code) or {})
+        # 骗炮形态守卫原料（2026-11-21 形态全集）：锯齿全窗回撤/对倒分母/
+        # 末段 pct 首尾差（帧缺 None 不硬判；判据与披露裁决在 strength 层单源）
+        _zl_seq = zl_tl.get(code) or {}
+        _pct_seq = pct_tl.get(code) or {}
+        zl_mdd = _zl_max_drawdown(_zl_seq)
+        zl_gain = _zl_tail_gain(_zl_seq)
+        pct_td = _pct_tail_delta(_pct_seq)
+        if _zl_seq:
+            zl_timeline_n += 1
+        if zl_gain is not None:
+            zl_tail_gain_n += 1
+        if pct_td is not None:
+            pct_tail_n += 1
         from backend.analysis.hotlist.auction_strength import limit_pct
         _ots, _ozl = _open_event(pct_tl.get(code) or {}, zl_tl.get(code) or {},
                                  limit_pct(str(code)[-6:]))
@@ -398,6 +478,9 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             "amtTail": amt_tail,
             "openTs": _ots,
             "openZlAmount": _ozl,
+            "zlMaxDrawdown": zl_mdd,
+            "zlTailGain": zl_gain,
+            "pctTailDelta": pct_td,
             "start_time": _hmss((first or {}).get("ts")),
             # 竞价结束（2026-11-20 用户裁决）：撮合在 09:25:00 结构性结束——末帧
             # 晚于撮合时刻=在池被观测至采集窗尾（[09:15,09:27) 3s 重请求，窗尾
@@ -422,6 +505,9 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
            "open0925SupN": open_sup_n,
            "open0925MissingN": len(rows) - open_n,
            "seriesFirst0915N": first0915_n,
+           "zlTimelineN": zl_timeline_n,
+           "zlTailGainN": zl_tail_gain_n,
+           "pctTailN": pct_tail_n,
            "trioCensus": trio_census, "trioState": trio_state}
     if plate_source_error:
         out["plateSourceError"] = plate_source_error

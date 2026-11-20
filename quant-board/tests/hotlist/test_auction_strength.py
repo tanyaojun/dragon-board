@@ -462,3 +462,164 @@ def test_form_tag_none_undecidable():
 def test_form_tag_dd_none_guard():
     # 全窗峰值缺/0 → dd None → 不满足 dd≤10 → flee（打开已确认）
     assert AS.form_tag(_frow(openZlAmount=None, max_amount=None)) == "flee"
+
+
+# ── 骗炮形态守卫全集（2026-11-21 用户裁决；阈值锚定 docs 形态全集节）──
+
+
+def test_form_tag_lock_thin_guard_20261121():
+    """封单厚度守卫：603324 厚封单保持 lock；002420 薄单伪锁死 → flee；
+    原料缺（circulated_value 缺/≤0、last_amount 缺）不硬判维持 lock。"""
+    # 603324 缩微：封单 2.29 亿/流通 14.22 亿=16.1%（厚），全窗撤 20.2%≤50
+    thick = _frow(pct0925=10.0, openZlAmount=None, last_amount=2.29e8,
+                  max_amount=2.87e8, circulated_value=1.42e9)
+    assert AS.form_tag(thick) == "lock"
+    assert AS.form_guard_hits(thick)["thin"] is False
+    # 002420 薄单缩微：残余 3350 万/流通 21.2 亿=1.58%<2%，端点撤幅 4.3%≤50
+    #（隔离厚度守卫——端点塌方守卫不命中）→ flee
+    thin = _frow(pct0925=9.97, openZlAmount=None, last_amount=3.35e7,
+                 max_amount=3.5e7, circulated_value=2.12e9)
+    assert AS.form_tag(thin) == "flee"
+    assert AS.form_guard_hits(thin)["thin"] is True
+    # 原料缺不硬判（fail-visible 维持 lock）
+    assert AS.form_tag(_frow(pct0925=10.0, openZlAmount=None)) == "lock"            # cv 缺
+    assert AS.form_guard_hits(_frow(pct0925=10.0, openZlAmount=None))["thin"] is None
+    assert AS.form_tag(_frow(pct0925=10.0, openZlAmount=None, circulated_value=0)) == "lock"
+    assert AS.form_tag(_frow(pct0925=10.0, openZlAmount=None, circulated_value=-1)) == "lock"
+    assert AS.form_tag(_frow(pct0925=10.0, openZlAmount=None, last_amount=None,
+                             circulated_value=1e9)) == "lock"
+
+
+def test_form_tag_lock_saw_disclosure_only():
+    """锯齿降级披露（阶段 0 无区分度：11-19 000889 真 lock mdd=71.94 反例）：
+    zlMaxDrawdown 再大也不硬判，维持 lock（透传披露供积累）。"""
+    r = _frow(pct0925=10.0, openZlAmount=None, zlMaxDrawdown=95.7)
+    assert AS.form_tag(r) == "lock"
+    assert "saw" not in AS.form_guard_hits(r)     # 披露项不入硬判 hits
+
+
+def test_form_tag_absorb_wash_disclosure_only():
+    """对倒降级披露（阶段 0 无区分度：11-19 五只真承接回封股比值 4.18~8.09
+    与正例锚 002771=2.58 重叠，absorb 分支零确认伪正例）：比值再高也不硬判，
+    维持 absorb（washRatio 透传供积累）。"""
+    # 002771 缩微：amtTail 7211 万 / 委买增 2791 万 = 2.58（正例锚）
+    good = _frow(amtTail=7.2e7, zlTailGain=2.8e7)
+    assert AS.form_tag(good) == "absorb"
+    # 002579 型高比值 48.6 / 000158-11-19 型 4.18（真承接回封）→ 均不硬判
+    assert AS.form_tag(_frow(amtTail=3.76e7, zlTailGain=7.75e5)) == "absorb"
+    assert AS.form_tag(_frow(amtTail=2.88e7, zlTailGain=6.9e6)) == "absorb"
+    # 分母不增（委买减）+ 额独涨 → 披露不硬判（原拟畸高命中，阶段 0 降级）
+    assert AS.form_tag(_frow(amtTail=3e6, zlTailGain=-4e6)) == "absorb"
+    assert "wash" not in AS.form_guard_hits(_frow(amtTail=5e7))
+
+
+def test_roster_absorb_wash_ratio_disclosure():
+    """absorb 行 washRatio/zlTailGain 透传（gain>0 算比值；gain≤0/原料缺 None）。"""
+    db = FakeDb()
+    rows = _form_fixture(db, [
+        ("600101", "absorb", "机器人", {"amtTail": 7.2e7, "zlTailGain": 2.8e7}),
+        ("600104", "absorb", "机器人", {"amtTail": 3e6, "zlTailGain": -4e6}),
+        ("600105", "absorb", "机器人", {}),
+    ])
+    out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
+    by_code = {r["code"]: r["trialStrength"] for r in out}
+    assert by_code["600101"]["washRatio"] == pytest.approx(7.2e7 / 2.8e7)
+    assert by_code["600101"]["zlTailGain"] == 2.8e7
+    assert by_code["600104"]["washRatio"] is None     # gain≤0 比值不可算
+    assert by_code["600104"]["zlTailGain"] == -4e6    # 原值透传不伪装
+    assert by_code["600105"]["washRatio"] is None and by_code["600105"]["zlTailGain"] is None
+    assert "washRatio" not in by_code.get("600100", {})  # lock 行不带（分支披露）
+
+
+def test_form_tag_absorb_slope_disclosure_only():
+    """阴跌降级披露（阶段 0 无区分度：正例锚 002771 ptd=-8.97 全场最负，
+    打开落差主导）：pctTailDelta 再负也不硬判，维持 absorb。"""
+    r = _frow(pctTailDelta=-8.97)
+    assert AS.form_tag(r) == "absorb"
+    assert "slope" not in AS.form_guard_hits(r)
+
+
+def test_roster_guard_hits_and_lock_disclosure():
+    """guardHits 计数 fail-visible + lock 行 jjTurnover/thinRatio 透传（假一字
+    换手分歧披露不硬判）+ 锯齿/阴跌原料透传 + lockTurnoverStats。"""
+    db = FakeDb()
+    rows = _form_fixture(db, [
+        ("600101", "absorb", "机器人"),
+        ("600100", "lock", "机器人", {"last_amount": 2.29e8, "max_amount": 2.87e8,
+                                     "openZlAmount": None,
+                                     "circulated_value": 1.42e9, "jj_turnover": 1.55,
+                                     "zlMaxDrawdown": 43.2}),
+        ("600102", "lock", "机器人", {"last_amount": 3.35e7, "max_amount": 3.5e7,
+                                     "openZlAmount": None,
+                                     "circulated_value": 2.12e9, "jj_turnover": 9.9}),
+    ])
+    out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
+    assert state["guardHits"] == {"thin": 1}
+    assert state["guardsDisclosureOnly"] == ["saw", "slope", "wash"]
+    assert state["selectedN"] == 2
+    by_code = {r["code"]: r["trialStrength"] for r in out}
+    lock_ts = by_code["600100"]
+    assert lock_ts["jjTurnover"] == 1.55
+    assert lock_ts["thinRatio"] == pytest.approx(2.29e8 / 1.42e9)
+    assert lock_ts["zlMaxDrawdown"] == 43.2
+    assert lock_ts["lastAmount"] == 2.29e8
+    assert "jjTurnover" not in by_code["600101"]   # 换手披露仅 lock 行（裁决 2）
+    assert by_code["600101"]["zlMaxDrawdown"] is None   # 缺=None 不伪装
+    # lock 行换手统计（含被 thin 守卫降 flee 前的 lock 标签行？——统计口径=
+    # formTag 终值 lock 行；600102 已 flee 不入）
+    assert state["lockTurnoverStats"] == {"n": 1, "median": 1.55, "max": 1.55}
+
+
+def test_roster_market_regime_20261121():
+    """退潮温度计聚合数值断言（纯 mapped 行统计零外呼）。"""
+    db = FakeDb()
+    rows = _form_fixture(db, [
+        ("600101", "absorb", "机器人", {"jj_turnover": 4.59}),
+        ("600100", "lock", "机器人", {"last_amount": 2.29e8, "max_amount": 2.87e8,
+                                     "openZlAmount": None,
+                                     "circulated_value": 1.42e9, "jj_turnover": 1.55,
+                                     "zlMaxDrawdown": 43.2}),
+        ("600102", "lock", "机器人", {"last_amount": 3.35e7, "max_amount": 3.5e7,
+                                     "openZlAmount": None,
+                                     "circulated_value": 2.12e9, "jj_turnover": 1.58}),
+        ("600103", "none", "机器人", {"jj_turnover": 0.5}),
+    ])
+    out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
+    mr = state["marketRegime"]
+    assert mr["everSealedN"] == 3                  # 101/100/102 曾涨停（103 未及）
+    assert mr["lockShare"] == pytest.approx(1 / 3)  # 终值 lock 1 / 曾涨停 3
+    dd100 = (2.87e8 - 2.29e8) / 2.87e8 * 100
+    dd102 = (3.5e7 - 3.35e7) / 3.5e7 * 100
+    # mapped 4 行端点 dd：[0(absorb), dd100, dd102, 0(none 未涨停也有 dd)]
+    assert mr["ddMedian"] == pytest.approx(dd102 / 2)
+    assert mr["ddP75"] == pytest.approx(dd102 + (dd100 - dd102) * 0.25)
+    assert mr["guardHitsTotal"] == 1               # thin 命中 1（600102）
+    assert mr["jjTurnoverMedian"] == pytest.approx((1.55 + 1.58) / 2)  # 4 值中位
+    assert mr["lockMddMax"] == 43.2                # 锯齿披露积累锚
+    assert state["selectedN"] == 2
+
+
+def test_roster_market_regime_empty_universe_absent():
+    """空宇宙 absent：无 marketRegime（不伪装统计）；无 mapped 行分位 None。"""
+    db = FakeDb()
+    out, state = AS.trial_strength_roster(db, DATE, {}, caliber="terminal")
+    assert state["state"] == "absent" and "marketRegime" not in state
+    # 有行但全未映射 → mapped 分位 None（不伪装 0），曾涨停计数仍全行口径
+    rows = {"600100": _crow("600100", "lock", board=None)}
+    out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
+    mr = state["marketRegime"]
+    assert mr["ddMedian"] is None and mr["ddP75"] is None
+    assert mr["jjTurnoverMedian"] is None
+    assert mr["everSealedN"] == 1 and mr["lockShare"] == 1.0
+
+
+def test_limit_pct_delegates_common_limit_rules():
+    """用户裁决（2026-11-21）：涨跌停阈值禁硬编码——limit_pct 委托公共权威源
+    backend.core.limit_rules.limit_ratio（评审 N8 委托缝直测）。"""
+    from backend.core.limit_rules import limit_ratio
+    for code in ("600000", "000001", "900901", "200011", "300750",
+                 "688981", "689009", "430047", "830799", "870204", "920002"):
+        assert AS.limit_pct(code) == limit_ratio(code) * 100.0
+    assert AS.limit_pct("830799") == 30.0    # 北交所
+    assert AS.limit_pct("689009") == 20.0    # 科创板 CDR
+    assert AS.limit_pct("900901") == 10.0    # 沪 B

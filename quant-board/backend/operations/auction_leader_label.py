@@ -992,6 +992,11 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             print(f"{date} 第三源 roster 计算失败：{exc}——双源继续（fail-visible）")
             trows, tstate = [], {"state": "absent",
                                  "reason": f"roster_failed:{type(exc).__name__}: {exc}"}
+        # 退潮温度计随冻结档携带（2026-11-21 形态全集阶段 3：marketRegime 在
+        # roster state 单源，selection 冻结档/读口 selection_out 自然透传，
+        # 无新集合无双轨；corpusState.trialStrengthState 仍带完整 tstate）
+        if tstate.get("marketRegime") is not None:
+            selection["marketRegime"] = tstate["marketRegime"]
         overlap_trial_n = 0
         trial_new: list[dict] = []
         for tr in trows:
@@ -1036,7 +1041,10 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             # 2026-11-20 任务 C：选择后立即冻结（先于 jev 叙事标注）——硬约束
             # 龙头 09:26 前选出；叙事在冻结后继续（人群不再随叙事耗时漂移）。
             # force/load_failed 不覆写（单写者语义与原晚冻结一致）。
-            if rows and not force and freeze_state.get("state") == "absent":
+            # 零龙头日也冻结（评审 2026-11-21 P2-3）：空 rows+marketRegime 退潮
+            # 温度计不缺席——零入选是合法计算结果应落库（§3.1），读口
+            # selection_out 空行也透传；codes 单股重跑/force 仍不写冻结档。
+            if not force and freeze_state.get("state") == "absent":
                 freeze_state = save_frozen_selection(
                     db, date, freeze_rows, freeze_selection)
     else:

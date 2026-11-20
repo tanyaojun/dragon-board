@@ -375,6 +375,8 @@ def test_bid_supplement_tencent_in_window(env, monkeypatch):
     """A4d：竞价榜外码 09:25–09:30 窗内经腾讯补源入叙事；bidSource/bidSupplement 留痕。"""
     db, calls = env
     monkeypatch.setattr(L, "_in_auction_window", lambda: True)
+    # 离线护栏：闸门睡眠依赖墙钟（凌晨跑全量会睡到 09:25:40 挂起），测试 no-op
+    monkeypatch.setattr(L, "_sleep_until_terminal_gate", lambda: None)
     monkeypatch.setattr(L, "get_auction_snapshot_tencent", lambda codes: {
         "ok": True, "items": {"603135": {"source": "tencent_auction",
                                          "bidding_pct": 10.0, "bidding_net": 1e6,
@@ -660,6 +662,7 @@ def test_run_wires_trial_in_window(env, monkeypatch):
     """官方序列试盘行 → 叙事出试盘行 + trialState=ok/derived（§7.17 单主链）。"""
     db, calls = env
     monkeypatch.setattr(L, "_in_auction_window", lambda: True)
+    monkeypatch.setattr(L, "_sleep_until_terminal_gate", lambda: None)  # 墙钟护栏
     _rows = {"603135": {"start_time": "09:15:00", "end_time": "09:25:05",
                         "first_amount": 2_116_000.0, "last_amount": 2_116_000.0,
                         "jj_percent": -2.36, "jj_amount": 3_310_000.0}}
@@ -759,6 +762,7 @@ def _trial_strength_setup(monkeypatch, db, rows, boards):
             "_id": f"node:{board}", "name": board, "stockN": len(codes),
             "batchDate": "2026-10-25", "stocks": [{"code": c} for c in codes]}
     monkeypatch.setattr(L, "_in_auction_window", lambda: True)
+    monkeypatch.setattr(L, "_sleep_until_terminal_gate", lambda: None)  # 墙钟护栏
     # 评审 P1（2026-11-15）：窗内竞价补源与试盘采集同门控——未 mock 会真连
     # qt.gtimg.cn（红线 9 频控预算）；离线确定性返回，补源缺席不阻断选龙
     monkeypatch.setattr(L, "get_auction_snapshot_tencent",
@@ -773,7 +777,7 @@ def _trial_strength_setup(monkeypatch, db, rows, boards):
     jiuyan_industry_root.reset_jiuyan_industry_root_cache()
 
 
-def _srow(jj_percent=7.0, jj_amount=6e7, first=1e7, last=5e6):
+def _srow(jj_percent=7.0, jj_amount=6e7, first=1e7, last=2e7):
     return {"jj_percent": jj_percent, "jj_amount": jj_amount,
             "first_amount": first, "last_amount": last,
             "start_time": "09:15:00", "end_time": "09:25:05"}
@@ -787,6 +791,9 @@ def _series_doc(date, rows):
     （撮合终值语义由 _seed_matched 承担）；委买 zl 末帧=last_amount、打开帧
     =last×1.05（撤幅 5%≤10）；竞价额 09:19=0.25×jj_amount → 09:22=0.42×jj
     → 末帧=jj_amount（加速比≈3.1≥2）——_srow 行默认满足 absorb 判据原料。
+    2026-11-21 形态全集夹具升级：09:22 委买=max(0, last−0.25×amt)（委买末段
+    增量≈0.25amt，washRatio amtTail/zlTailGain≈2.3 额委同增正例形态；
+    原夹具 09:22=1.1×last 委买负增长属额独涨形态，washRatio 披露失真）。
     jj_percent=10.0 行 → 撮合涨停 → lock；None/无 matched → pct0925 缺 → None。
     first/last 帧时点不变（first_add/max_amount/叙事断言兼容）。"""
     from datetime import datetime, timedelta, timezone
@@ -816,7 +823,7 @@ def _series_doc(date, rows):
             for hm, pv, zv, av in (("09:19:00", 10.01,
                                     first_zl_v if first_zl_v is not None else last_zl_v * 1.2,
                                     amt * 0.25),
-                                   ("09:22:00", 10.01, last_zl_v * 1.1, amt * 0.42),
+                                   ("09:22:00", 10.01, max(0.0, last_zl_v - amt * 0.25), amt * 0.42),
                                    ("09:24:05", 9.87, last_zl_v * 1.05, amt * 0.47)):
                 frames.setdefault(hm, []).append(
                     {"s": c, "zt_buy_amount": zv, "bidding_pct": pv,
@@ -1330,3 +1337,17 @@ def test_gate_sleep_skipped_dry_run(env, monkeypatch):
                         lambda: slept.append(1))
     res = L.run(DATE, dry_run=True)
     assert res["ok"] and slept == []
+
+
+def test_freeze_empty_rows_market_regime_roundtrip(env):
+    """评审 P2-3：零龙头日冻结合同——空 rows + marketRegime 落冻结档可往返，
+    读口 selection_out 空行也透传（退潮温度计不缺席）。"""
+    db, calls = env
+    sel = {"pushN": 0, "unionN": 0,
+           "marketRegime": {"everSealedN": 3, "lockShare": 0.0, "guardHitsTotal": 3}}
+    st = L.save_frozen_selection(db, DATE, [], sel)
+    assert st["state"] == "ok" and st["rows"] == 0
+    doc, fst = L.load_frozen_selection(db, DATE)
+    assert fst["state"] == "frozen_hit"
+    assert doc["rows"] == [] and doc["unionN"] == 0
+    assert doc["selection"]["marketRegime"]["everSealedN"] == 3

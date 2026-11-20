@@ -35,6 +35,20 @@ fail-visible：trial_rows 缺/空 → 整源缺席 + reason（双源不受影响
   价 + 委买撤幅≤10%（窗口=打开时刻→末帧，避开 09:15-09:20 可撤单期排单虚高）
   + 竞价额末段加速≥2倍 + 撮合涨幅>-2%（用户裁决 1/2/3）；flee=打开但承接
   条件不满足（排除候选）；None=未涨停/终值缺/时间线缺（不硬判）。
+- 骗炮形态守卫全集（2026-11-21 用户裁决：守卫命中一律降 flee；阈值锚定
+  11-20 全量分布+形态锚点，docs auction-form-tag-selection-20261120.md
+  「骗炮形态全集」节）：
+  lock 分支：①端点撤幅>50%（已有，002420 天地板锚）②封单厚度
+  last_amount/circulated_value < LOCK_THIN_RATIO(0.02) → flee（薄单伪锁死；
+  002420 残余 1.58% vs 603324 真封单 16.1%；circulated_value 缺/≤0 不硬判）。
+  降级披露（阶段 0 统计无区分度，不硬定阈值，红线 9）：锯齿 zlMaxDrawdown
+  （目标形态唯一在场实例 11-19 000889 为真 lock mdd=71.94）、末段阴跌
+  pctTailDelta（正例锚 002771=-8.97 全场最负，打开落差主导）、对倒
+  amtTail/zlTailGain（11-19 五只真承接回封股比值 4.18~8.09 与正例锚 2.58
+  重叠，absorb 分支零确认伪正例——硬判会误杀发酵日真承接）——三项透传
+  trialStrength + state 统计供积累，待样本再议硬判。
+  假一字换手分歧：lock 行 jjTurnover/thinRatio 透传披露不硬判（用户裁决 2）。
+  guardHits 计数 fail-visible；历史日新原料缺 → 守卫不评估不硬判。
 - 09:25:40 硬闸门（label run 判）：终值到→terminal；未到→process+显式披露
   「终值未到，X 只缺席」，不回退任何替代源。采集/存储宇宙（pid8 全覆盖）不动。
 """
@@ -46,14 +60,27 @@ from typing import Any
 
 from backend.services.jev import jiuyan_board, jiuyan_industry_root
 
+# ── 骗炮形态守卫阈值（2026-11-21 用户裁决形态全集；阶段 0 只读统计定案，
+# 分布快照+锚点推导见 docs auction-form-tag-selection-20261120.md「骗炮形态全集」）──
+# 封单厚度（lock 分支）：last_amount/circulated_value 低于此值=薄单伪锁死。
+# 锚点：002420-11-20 残余 3348 万/流通 21.16 亿=1.58%（伪锁死，天地板）vs
+# 603324 封单 2.29 亿/流通 14.22 亿=16.1%（真锁死）；11-20/11-19 两日全部
+# 真 lock 行厚度≥2.55%（非 ST 最小 7.64%），0.02 居伪锚之上、真 lock 之下零误伤。
+LOCK_THIN_RATIO = 0.02
+# 锯齿/阴跌/对倒三项阶段 0 统计无区分度 → 降级披露不硬判（不立阈值常量，
+# 红线 9 禁盲猜）：锯齿目标形态唯一在场实例 11-19 000889 为真 lock（mdd=71.94）；
+# 阴跌正例锚 002771 ptd=-8.97 全场最负（打开落差主导）；对倒 11-19 五只真承接
+# 回封股（000158/002212/000815/301391/002683，均当日涨停池成员）比值 4.18~8.09
+# 与正例锚 2.58 重叠，absorb 分支零确认伪正例——硬判会误杀发酵日真承接。
+# zlMaxDrawdown/pctTailDelta/washRatio 透传 trialStrength 供样本积累，docs 登记。
+
 def limit_pct(code: str) -> float:
-    """涨跌幅限制（按代码前缀；900=沪 B 10%，北交所 43/83/87/92→30，30/68→20，其余 10）。
-    原 bre 评估脚本单源，2026-11-18 退役下沉。"""
-    if code[:2] in ("43", "83", "87", "92"):
-        return 30.0
-    if code[:2] in ("30", "68"):
-        return 20.0
-    return 10.0
+    """涨跌幅限制（百分点）——委托公共权威源 backend.core.limit_rules.limit_ratio
+    （主板 10 / 创业板·科创板 20 / 北交所 30，无 ST 特判；ST 5% 由 row_basis/
+    st_name_fix 竞价链口径另行探测）。禁本地硬编码板块阈值（单一事实源）。
+    原 bre 评估脚本单源 2026-11-18 退役下沉；2026-11-21 改委托公共函数。"""
+    from backend.core.limit_rules import limit_ratio
+    return limit_ratio(code) * 100.0
 
 
 def row_basis(code: str, r: dict) -> dict:
@@ -98,23 +125,17 @@ def _zl_drawdown_pct(r: dict) -> float | None:
     return max(0.0, (base - last) / base * 100.0)
 
 
-def form_tag(r: dict) -> str | None:
-    """竞价形态三分类（2026-11-20 晚用户裁决：002771 真视通承接型=真竞价龙头
-    买入标的；掉池与否不作判据——掉池不跟未经验证，掉池仅披露）：
-    - lock：竞价曾涨停 + 撮合=涨停价 + 全窗撤幅≤50%（撤单塌方守卫，2026-11-21
-      用户裁决，阈值锚=002420-11-20 天地板反例：5.95 亿排单瞬撤 94.4% 伪装锁
-      死；对照 603324 真封单撤 20.2%；撤幅不可判不硬剔，维持 lock）；
-    - absorb：撮合价低于涨停价（用户裁决 1）且委买撤幅≤10% + 竞价额末段加速
-      ≥2倍（用户裁决 2）+ 撮合涨幅>-2%（用户裁决 3）——承接型买入主标；
-    - flee：打开但承接条件不满足（撤退型，600156-11-20/603030 型，排除候选）；
-    - None：竞价未涨停 / 撮合终值缺（硬闸门 process 口径）/ ST 5cm 探测盲区 /
-      委买或竞价额时间线缺（历史日 11-19 前 bidding_amount 未启用）——不硬判。"""
+def _classify(r: dict) -> tuple[str | None, dict]:
+    """form_tag 单源实现（tag + 守卫命中明细）。hits={thin: bool|None}：
+    True=命中降 flee，False=评估未命中，None=原料缺/分支不适用（不硬判）。
+    锯齿/阴跌/对倒降级披露不硬判（阶段 0 无区分度，见模块头注），不入 hits。"""
+    hits: dict = {"thin": None}
     lim = fnum(r.get("limit"))
     m925 = fnum(r.get("pct0925"))
     maxp = fnum(r.get("maxBidPct"))
     acc = fnum(r.get("amtAccel"))
     if not lim or m925 is None or maxp is None or maxp < lim * 0.99:
-        return None                 # 竞价未涨停 / 终值缺 / NaN 消毒 → 不可判（披露）
+        return None, hits           # 竞价未涨停 / 终值缺 / NaN 消毒 → 不可判（披露）
     if m925 >= lim * 0.99:
         # 撤单塌方守卫（2026-11-21 用户裁决，阈值锚=002420 毅昌科技 11-20 天地板
         # 反例：09:15:14 挂 5.95 亿涨停排单 → 09:20:00 可撤单期最后一刻瞬撤 94.4%
@@ -124,14 +145,48 @@ def form_tag(r: dict) -> str | None:
         # 不硬剔，维持 lock（确认信号本就带买不进风险披露）。
         dd_lock = _zl_drawdown_pct(r)
         if dd_lock is not None and dd_lock > 50.0:
-            return "flee"
-        return "lock"               # 撮合=涨停价（锁死）
+            return "flee", hits
+        # 封单厚度守卫（2026-11-21 形态全集：薄单伪锁死——残余薄单把撮合顶在
+        # 涨停价，002420 型端点撤幅守卫的厚度维补充）。circulated_value 缺/≤0
+        # 或 last_amount 缺 → 不硬判维持 lock（fail-visible）。
+        cv = fnum(r.get("circulated_value"))
+        la = fnum(r.get("last_amount"))
+        if cv is not None and cv > 0 and la is not None:
+            hits["thin"] = (la / cv) < LOCK_THIN_RATIO
+            if hits["thin"]:
+                return "flee", hits
+        return "lock", hits         # 撮合=涨停价（锁死）
     dd = _zl_drawdown_pct(r)
     if (dd is not None and dd <= 10.0
             and acc is not None and acc >= 2.0
             and m925 > -2.0):
-        return "absorb"             # 承接型（用户裁决 1/2/3 全满足）
-    return "flee"
+        # 对倒比值降级披露（阶段 0：11-19 五只真承接回封股比值 4.18~8.09 与
+        # 正例锚 2.58 重叠，零确认伪正例——不硬判；washRatio 透传供积累）。
+        return "absorb", hits       # 承接型（用户裁决 1/2/3 全满足）
+    return "flee", hits
+
+
+def form_tag(r: dict) -> str | None:
+    """竞价形态三分类（2026-11-20 晚用户裁决：002771 真视通承接型=真竞价龙头
+    买入标的；掉池与否不作判据——掉池不跟未经验证，掉池仅披露）：
+    - lock：竞价曾涨停 + 撮合=涨停价 + 全窗撤幅≤50%（撤单塌方守卫，2026-11-21
+      用户裁决，阈值锚=002420-11-20 天地板反例）+ 封单厚度≥LOCK_THIN_RATIO
+      （薄单伪锁死守卫，2026-11-21 形态全集；原料缺不硬判维持 lock）；
+    - absorb：撮合价低于涨停价（用户裁决 1）且委买撤幅≤10% + 竞价额末段加速
+      ≥2倍（用户裁决 2）+ 撮合涨幅>-2%（用户裁决 3）——承接型买入主标
+      （对倒比值降级披露不硬判，2026-11-21 阶段 0 统计无区分度）；
+    - flee：打开但承接条件不满足 / 守卫命中（撤退型，排除候选）；
+    - None：竞价未涨停 / 撮合终值缺（硬闸门 process 口径）/ ST 5cm 探测盲区 /
+      委买或竞价额时间线缺（历史日 11-19 前 bidding_amount 未启用）——不硬判。
+    守卫命中明细另见 form_guard_hits（同 _classify 单源，禁第二套）。"""
+    return _classify(r)[0]
+
+
+def form_guard_hits(r: dict) -> dict:
+    """守卫命中明细（与 form_tag 同 _classify 单源）：{thin: bool|None}。
+    True=命中（该行已降 flee），False=评估未命中，None=原料缺/分支不适用。
+    roster guardHits 计数消费（fail-visible 不静默吞）。"""
+    return _classify(r)[1]
 
 
 def fnum(x: Any) -> float | None:
@@ -142,6 +197,16 @@ def fnum(x: Any) -> float | None:
     # 非有限值（NaN/±Inf）→ None（评审 2026-11-15：防 NaN 污染板 Σ 误档、
     # 防 NaN 透传 posture/比值；上游 json.loads 默许 NaN 字面量）
     return v if math.isfinite(v) else None
+
+
+def _quantile(vals: list[float], p: float) -> float | None:
+    """分位数（线性插值，空样本 → None 不伪装 0；marketRegime 退潮温度计消费）。"""
+    if not vals:
+        return None
+    s = sorted(vals)
+    i = (len(s) - 1) * p
+    lo, hi = int(math.floor(i)), int(math.ceil(i))
+    return s[lo] + (s[hi] - s[lo]) * (i - lo)
 
 
 def assign_root_boards(rows: list[dict], db: Any) -> dict:
@@ -206,10 +271,14 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
 
     trial_rows = dict[code→试盘行具名字段]（run() 窗内采集 / kpl_bidding_series 派生日档）。
     返回 (rows, state)：rows = [{code, name, board, trialStrength:{formTag, rank,
-    boardTrialN, caliber, pct0925, openTs, amtAccel}}]（absorb 先 lock 后，类内
-    absorb 按 pct0925 降序 / lock 按末帧委买额降序）；state = {state, date,
-    mappedN, unmappedN, formTags, selectedN, reason?}。max_total = 每日软上限
-    （超限截断记账，fail-visible）。max_per_board/tier 参数退役保留兼容（忽略）。
+    boardTrialN, caliber, pct0925, openTs, amtAccel, zlMaxDrawdown, pctTailDelta,
+    lastAmount, lock 行另 jjTurnover/thinRatio（假一字换手/厚度披露不硬判），
+    absorb 行另 washRatio/zlTailGain（对倒披露不硬判，2026-11-21）}}]
+    （absorb 先 lock 后，类内 absorb 按 pct0925 降序 / lock 按末帧委买额降序）；
+    state = {state, date, mappedN, unmappedN, formTags, selectedN, guardHits,
+    lockTurnoverStats, marketRegime（退潮温度计，2026-11-21）, reason?}。
+    max_total = 每日软上限（超限截断记账，fail-visible）。max_per_board/tier
+    参数退役保留兼容（忽略）。
     """
     state: dict = {"state": "ok", "date": date, "mappedN": 0, "unmappedN": 0,
                    "hotBoards": [], "selectedN": 0}
@@ -257,9 +326,20 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     # 不覆盖，靠 stock_names 名称补正 limit=5，防比值污染）
     st_name_fix(rows, names)
     # 竞价形态三分类（2026-11-20 晚用户裁决：absorb/lock/flee/None，掉池不作判据
-    # 仅披露）：在 ST 名称补正后计算（limit=5 修正参与判据，否则 ST 5cm 误判）
+    # 仅披露）：在 ST 名称补正后计算（limit=5 修正参与判据，否则 ST 5cm 误判）。
+    # 2026-11-21 形态全集：_classify 单源同出 tag+守卫命中明细（禁第二套）。
+    guard_hits = {"thin": 0}
     for r in rows:
-        r["formTag"] = form_tag(r)
+        tag, hits = _classify(r)
+        r["formTag"] = tag
+        r["_guardHits"] = hits
+        for k in guard_hits:
+            if hits.get(k):
+                guard_hits[k] += 1
+    state["guardHits"] = guard_hits   # 守卫命中计数（fail-visible 不静默吞）
+    # 锯齿/阴跌/对倒降级披露登记（阶段 0 无区分度不硬判，docs 待积累；结构化
+    # 透出供读口/审计面可见，非静默退役）
+    state["guardsDisclosureOnly"] = ["saw", "slope", "wash"]
     _ft = Counter(r.get("formTag") for r in rows)
     state["formTags"] = {k: _ft.get(k, 0) for k in ("absorb", "lock", "flee", None)}
     mapped = [r for r in rows if r.get("board")]
@@ -287,17 +367,67 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     board_n = Counter(r["board"] for r in mapped)
     out: list[dict] = []
     for rank, r in enumerate(picked[:max_total] if max_total is not None else picked, 1):
+        ts_payload = {"formTag": r["formTag"], "rank": rank,
+                      "boardTrialN": board_n[r["board"]],
+                      "caliber": caliber,
+                      "pct0925": r.get("terminal_pct"),
+                      "openTs": r.get("openTs"),
+                      "amtAccel": r.get("amtAccel"),
+                      # 骗炮形态披露原料（2026-11-21 形态全集：锯齿/阴跌降级
+                      # 披露不硬判，透传供样本积累；缺=None 不伪装）
+                      "zlMaxDrawdown": fnum(r.get("zlMaxDrawdown")),
+                      "pctTailDelta": fnum(r.get("pctTailDelta")),
+                      # 竞价末帧委买额（lock 排序原料透传 + 盘初确认观测面
+                      # floor 判据原料，2026-11-21 auction_open_check 消费）
+                      "lastAmount": fnum(r.get("last_amount"))}
+        if r["formTag"] == "lock":
+            # 假一字换手分歧披露（用户裁决 2：不硬判）+封单厚度比值透传
+            _cv, _la = fnum(r.get("circulated_value")), fnum(r.get("last_amount"))
+            ts_payload["jjTurnover"] = fnum(r.get("jj_turnover"))
+            ts_payload["thinRatio"] = (_la / _cv) if (_cv and _cv > 0 and _la is not None) else None
+        if r["formTag"] == "absorb":
+            # 对倒比值披露（降级不硬判：11-19 真承接群 4.18~8.09 与正例锚重叠；
+            # gain≤0 比值不可算 → None，zlTailGain 原值透传供审计）
+            _at, _g = fnum(r.get("amtTail")), fnum(r.get("zlTailGain"))
+            ts_payload["washRatio"] = (_at / _g) if (_at is not None and _g is not None and _g > 0) else None
+            ts_payload["zlTailGain"] = _g
         out.append({"code": r["code"], "name": names.get(r["code"]), "board": r["board"],
-                    "trialStrength": {"formTag": r["formTag"], "rank": rank,
-                                      "boardTrialN": board_n[r["board"]],
-                                      "caliber": caliber,
-                                      "pct0925": r.get("terminal_pct"),
-                                      "openTs": r.get("openTs"),
-                                      "amtAccel": r.get("amtAccel")}})
+                    "trialStrength": ts_payload})
     if max_total is not None and len(picked) > max_total:
         state["cap"] = max_total
         state["truncatedN"] = len(picked) - max_total
     state["selectedN"] = len(out)
+    # lock 行换手统计（假一字换手分歧披露：lock 但竞价换手高=封单背后有卖压；
+    # 首版不硬判，中位数/最大值供观察积累，2026-11-21 用户裁决 2）
+    _lock_tur = [fnum(r.get("jj_turnover")) for r in rows if r.get("formTag") == "lock"]
+    _lock_tur = [v for v in _lock_tur if v is not None]
+    state["lockTurnoverStats"] = {
+        "n": len(_lock_tur),
+        "median": _quantile(_lock_tur, 0.5),
+        "max": max(_lock_tur) if _lock_tur else None}
+    # 日级退潮温度计（2026-11-21 形态全集阶段 3：纯库行统计零外呼；
+    # everSealedN/lockShare/lockMddMax 全行口径，dd/jjTurnover 分位 mapped 行口径）；
+    # 同形态退潮日结局不同——情绪周期结构化观测面，判定仍交 jev（用户裁决），
+    # 本块只出统计不硬判。随既有 selection 冻结档/label 落库链携带，无新集合。
+    # absorb 存活率回灌需历史积累，不在本轮（docs 登记后续项）。
+    _ever = [r for r in rows
+             if fnum(r.get("maxBidPct")) is not None and r.get("limit")
+             and fnum(r["maxBidPct"]) >= r["limit"] * 0.99]
+    _lock_n = sum(1 for r in rows if r.get("formTag") == "lock")
+    _dds = [v for v in (_zl_drawdown_pct(r) for r in mapped) if v is not None]
+    _turs = [v for v in (fnum(r.get("jj_turnover")) for r in mapped) if v is not None]
+    _lock_mdds = [v for v in (fnum(r.get("zlMaxDrawdown")) for r in rows
+                              if r.get("formTag") == "lock") if v is not None]
+    state["marketRegime"] = {
+        "everSealedN": len(_ever),
+        "lockShare": (_lock_n / len(_ever)) if _ever else None,
+        "ddMedian": _quantile(_dds, 0.5),
+        "ddP75": _quantile(_dds, 0.75),
+        "guardHitsTotal": sum(guard_hits.values()),
+        "jjTurnoverMedian": _quantile(_turs, 0.5),
+        # 锯齿披露积累锚（lock 行全窗回撤最大值；真 lock 000889-11-19=71.94
+        # 反例在案，待样本积累再议硬判阈值）
+        "lockMddMax": max(_lock_mdds) if _lock_mdds else None}
     if not out:
         state["reason"] = ("form_undecidable_no_terminal"
                            if caliber == TRIAL_CALIBER_PROCESS

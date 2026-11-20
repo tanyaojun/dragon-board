@@ -11,6 +11,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from backend.operations import auction_trial_derive as M
@@ -565,17 +567,20 @@ def test_derive_end_time_capped_at_match():
 
 def _absorb_doc():
     """002771 真视通 11-20 承接型缩微样板：涨停竞价 → 09:24:05 首破涨停幅
-    （打开）→ 委买不撤反增 → 竞价额末段爆量 → 撮合 +1.04。"""
+    （打开）→ 委买不撤反增 → 竞价额末段爆量 → 撮合 +1.04。
+    2026-11-21 形态全集：委买增量忠实锚点额委同向齐增（真 002771 amtTail/
+    zlTailGain=2.58）——09:22 委买 4.2e7→末帧 6.9e7 增 2.7e7，比值 6.6/2.7=2.44
+    贴近正例锚（washRatio 披露语义；原夹具增 1.0e7 比值 6.6 属额独涨形态）。"""
     t0 = _dt.datetime(2026, 11, 17, 9, 19, tzinfo=_TZ).timestamp()
     return {"_id": "2026-11-17", "ticks": [
         _tick(t0, [{"s": "605999", "bidding_pct": 10.01, "bidding_amount": 2.9e7,
                     "zt_buy_amount": 5.2e7}]),                                     # 09:19:00
         _tick(t0 + 180, [{"s": "605999", "bidding_pct": 10.01, "bidding_amount": 4.8e7,
-                          "zt_buy_amount": 5.0e7}]),                               # 09:22:00
+                          "zt_buy_amount": 4.2e7}]),                               # 09:22:00
         _tick(t0 + 305, [{"s": "605999", "bidding_pct": 9.87, "bidding_amount": 5.3e7,
                           "zt_buy_amount": 4.7e7}]),                               # 09:24:05 首破
         _tick(t0 + 360, [{"s": "605999", "bidding_pct": 2.99, "bidding_amount": 1.14e8,
-                          "zt_buy_amount": 6.0e7}]),                               # 09:25:00
+                          "zt_buy_amount": 6.9e7}]),                               # 09:25:00
     ]}
 
 
@@ -590,7 +595,8 @@ def test_derive_absorb_inputs(monkeypatch):
     # head=09:19→09:22 增 1.9e7；tail=09:22→末帧 增 6.6e7 → 3.47 倍
     assert r["amtAccel"] == (1.14e8 - 4.8e7) / (4.8e7 - 2.9e7)
     assert r["amtTail"] == 1.14e8 - 4.8e7
-    # strength 判定（单源）：dd=(4.7e7-6.0e7)负→0≤10 + acc 3.47≥2 + 1.04>-2 → absorb
+    # strength 判定（单源）：dd=(4.7e7-6.9e7)负→0≤10 + acc 3.47≥2 + 1.04>-2
+    # + washRatio 6.6e7/2.7e7=2.44 披露（贴近正例锚 2.58）→ absorb
     from backend.analysis.hotlist.auction_strength import form_tag, row_basis
     rr = {**r, **row_basis("605999", r)}
     assert rr["formTag"] if False else form_tag(rr) == "absorb"
@@ -642,3 +648,91 @@ def test_amt_accel_unit():
     assert f({"09:19:00": 0.0, "09:22:00": 0.0, "09:24:00": 0.0}) == (None, 0.0)  # 无承接
     assert f({"09:22:00": 5e7}) == (None, None)                                    # 帧缺
     assert f({"09:19:00": 3e7, "09:22:00": 2e7, "09:24:00": 9e7}) == (None, 7e7)   # head<0
+
+
+# ── 骗炮形态守卫原料（2026-11-21 用户裁决形态全集阶段 1）──
+
+
+def test_zl_max_drawdown_unit():
+    f = M._zl_max_drawdown
+    # 002420 两段结构缩微：5.95 亿峰值 → 阴撤 5.56 亿 → 瞬撤 3300 万（mdd≈94.5）
+    seq = {"09:15:14": 5.95e8, "09:18:00": 5.56e8, "09:20:00": 3.3e7, "09:24:00": 3.35e7}
+    assert abs(f(seq) - (5.95e8 - 3.3e7) / 5.95e8 * 100) < 1e-9
+    # 撤了再挂锯齿：端点撤幅小（末帧≈峰值）但峰→谷大回撤（saw 披露原料）
+    assert f({"09:16:00": 1e8, "09:18:00": 2e7, "09:22:00": 9.5e7}) == 80.0
+    assert f({"09:16:00": 1e8, "09:22:00": 1.2e8}) == 0.0   # 单边加单无回撤
+    assert f({}) is None                                     # 空时间线不伪装
+    assert f({"09:16:00": 0.0}) is None                      # 峰值≤0 不可判
+
+
+def test_zl_tail_gain_unit():
+    f = M._zl_tail_gain
+    # 002771 型：09:22 委买 4.2e7 → 末帧 6.9e7 增 2.7e7（对倒比值分母）
+    assert f({"09:19:00": 5.2e7, "09:22:00": 4.2e7, "09:25:00": 6.9e7}) == 2.7e7
+    # ≤0 保留原值不伪装（委买不增=卖压主导语义，strength washRatio 披露）
+    assert f({"09:22:00": 5e7, "09:25:00": 4e7}) == -1e7
+    assert f({"09:22:00": 5e7, "09:25:00": 5e7}) == 0.0
+    assert f({"09:16:00": 5e7}) is None                      # 末帧≤09:22 末段窗无观测
+    assert f({"09:23:00": 5e7}) is None                      # 09:22 前无帧不配对
+    assert f({}) is None
+
+
+def test_pct_tail_delta_unit():
+    f = M._pct_tail_delta
+    # 002771 实录缩微：09:23 仍涨停 10.01 → 09:24:05 打开 → 末帧 1.04（-8.97，
+    # 打开落差主导——正例锚最负，披露不硬判的统计依据）
+    seq = {"09:23:01": 10.01, "09:24:05": 9.87, "09:25:00": 1.04}
+    assert abs(f(seq) - (1.04 - 10.01)) < 1e-9
+    assert f({"09:23:00": 5.0, "09:24:30": 6.2}) == pytest.approx(1.2)  # 末段回升正差
+    assert f({"09:22:00": 10.0}) is None                     # 09:23 后无帧→None
+    assert f({}) is None
+    assert f({"09:24:00": 7.0}) == 0.0                       # 单帧首尾同值=真 0
+
+
+def test_derive_guard_inputs_saw_slope_wash():
+    """锯齿/阴跌/对倒原料逐股聚合 + state 计数（缺帧 None 不伪装）。"""
+    t0 = _dt.datetime(2026, 11, 17, 9, 15, tzinfo=_TZ).timestamp()
+
+    def ts(hm):
+        h, m, s = (int(x) for x in hm.split(":"))
+        return _dt.datetime(2026, 11, 17, h, m, s, tzinfo=_TZ).timestamp()
+
+    doc = {"_id": "2026-11-17", "ticks": [
+        # 605997 锯齿型：峰 1e8 → 谷 2e7 → 挂回 9.5e7（端点小撤幅，mdd=80）
+        _tick(ts("09:16:00"), [{"s": "605997", "bidding_pct": 10.01,
+                                "bidding_amount": 1e7, "zt_buy_amount": 1e8}]),
+        _tick(ts("09:18:00"), [{"s": "605997", "bidding_pct": 10.01,
+                                "bidding_amount": 2e7, "zt_buy_amount": 2e7}]),
+        _tick(ts("09:22:00"), [{"s": "605997", "bidding_pct": 10.01,
+                                "bidding_amount": 3e7, "zt_buy_amount": 4e7}]),
+        _tick(ts("09:23:30"), [{"s": "605997", "bidding_pct": 9.0,
+                                "bidding_amount": 4e7, "zt_buy_amount": 9.5e7}]),
+        _tick(ts("09:25:00"), [{"s": "605997", "bidding_pct": 8.0,
+                                "bidding_amount": 5e7, "zt_buy_amount": 9.5e7}]),
+        # 605996 缺帧型：仅 09:22 前一帧（09:23 后无 pct 帧、无 09:22 锚）
+        _tick(ts("09:16:00"), [{"s": "605996", "bidding_pct": 10.01,
+                                "bidding_amount": 1e7, "zt_buy_amount": 5e7}]),
+    ]}
+    rows, state = M.derive_trial_rows_from_series(
+        FakeSeriesDb(doc, {"605997": {"plate": "机器人"}, "605996": {"plate": "机器人"}}),
+        "2026-11-17")
+    r = rows["605997"]
+    assert r["zlMaxDrawdown"] == 80.0
+    assert r["zlTailGain"] == 9.5e7 - 4e7          # 09:22→末帧增量
+    assert r["pctTailDelta"] == 8.0 - 9.0          # 09:23:30 首帧→末帧（阴跌 -1）
+    r2 = rows["605996"]
+    assert r2["zlMaxDrawdown"] == 0.0              # 单帧无回撤=真 0
+    assert r2["zlTailGain"] is None                # 09:22 前无锚帧不配对
+    assert r2["pctTailDelta"] is None              # 09:23 后无帧
+    assert state["zlTimelineN"] == 2 and state["zlTailGainN"] == 1
+    assert state["pctTailN"] == 1
+
+
+def test_derive_guard_inputs_historical_none():
+    """历史日形态（11-19 前 bidding_amount 未启用）：amtAccel/amtTail=None，
+    zl/pct 时间线在场仍可算（washRatio 披露原料；硬判守卫仅 thin 用既有字段）。"""
+    rows, state = M.derive_trial_rows_from_series(
+        FakeSeriesDb(_doc(), _mbl_rows()), "2026-11-17")
+    r = rows["605255"]
+    assert r["amtAccel"] is None                   # _doc 无 09:19/09:22 锚帧
+    assert "zlMaxDrawdown" in r and "zlTailGain" in r and "pctTailDelta" in r

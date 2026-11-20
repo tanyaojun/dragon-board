@@ -33,6 +33,7 @@ def env(monkeypatch):
     # 并行相专项：窗内 + MBL/腾讯假件（防墙钟真连上游）
     monkeypatch.setattr(L, "_in_auction_window", lambda: True)
     monkeypatch.setattr(L, "_sleep_until_mbl_floor", lambda: None)
+    monkeypatch.setattr(L, "_sleep_until_terminal_gate", lambda: None)  # 墙钟护栏
     monkeypatch.setattr(L, "collect_auction_bidding_direct",
                         lambda db, date: {"state": "ok", "n_rows": 1})
     monkeypatch.setattr(L, "get_auction_snapshot_tencent",
