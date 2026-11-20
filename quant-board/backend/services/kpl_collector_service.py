@@ -461,17 +461,24 @@ class KplCollectorService:
             # 竞价过程事实序列（2026-11-16 用户裁决：页面实时看竞价过程→事实采集落库）
             "bid_series_ok": 0, "bid_series_fail": 0,
             "last_error": ""}
-        # pid8 3s 重请求 lane（2026-11-19，App BaseTimerTaskFragment 3000ms 同款）。
-        # socket 无客户端频控（2026-11-19 用户裁决）：7 页×1 帧/3s≈2.33 帧/s、
-        # 全天≈33k 帧/日仅作 status 观测（非门控）；每页周期=App 静止
-        # 刷新周期（3s），非自创轮询；读循环 2s recv 网格量化→实际节拍 3-4s（披露）；
-        # frames_sent/send_drops 进 status fail-visible。裁决 C：窗门控已拆，会话在位
-        # 即重请求（App「页可见且静止」语义不限时刻），window_active 纯观测；
-        # ErrResp 1002 → 既有 fail-fast+退避梯，不新增重试循环（红线 9）。
-        self._pid8_refresh = bool(pid8_refresh)
-        self._pid8_refresh_stats: Dict[str, Any] = {
+        # 订阅页签 3s 重请求 lane（2026-11-19 裁决 C 立 pid8；2026-11-20 早盘事故
+        # 根因修复泛化到全部订阅页签，README §3.13；App BaseTimerTaskFragment
+        # 3000ms 同款）。socket 无客户端频控（2026-11-19 用户裁决）：默认 6 页签
+        # （pid8 7 页+其余各 1 页=12 帧）/3s≈4 帧/s、全天≈57.6k 帧/日仅作 status
+        # 观测（非门控）；每页周期=App 静止刷新周期（3s），非自创轮询；读循环
+        # 2s recv 网格量化→实际节拍 3-4s（披露）；frames_sent/send_drops 进 status
+        # fail-visible。会话在位即重请求（App「页可见且静止」语义不限时刻，
+        # headless 等价=订阅即可见），window_active 纯观测；ErrResp 1002 → 既有
+        # fail-fast+退避梯，不新增重试循环（红线 9）。kwarg/env 名 pid8 为历史兼容。
+        self._daban_refresh = bool(pid8_refresh)
+        self._daban_refresh_stats: Dict[str, Any] = {
             "frames_sent": 0, "last_ts": 0.0, "send_drops": 0}
-        self._pid8_last_refresh = 0.0   # 会话重建随 setup 初始 burst 重置（_session）
+        self._daban_last_refresh = 0.0   # 会话重建随 setup 初始 burst 重置（_session）
+        # 2026-11-20 §3.13：订阅面变更事件驱动 3001/3006 chunk 帧队列
+        # （API 线程加锁入队、会话线程单写者发送；面不变不重发防跑步机）
+        self._pending_group_frames: List[Dict[str, Any]] = []
+        self._group_q_lock = threading.Lock()
+        self._group_face_sig: Optional[tuple] = None   # setup 内联后设基线
         # 竞价序列：2026-11-18 窗门控+节流已拆，pid=8 推送即全量落库（§3.9）
         # 龙虎榜快照缓存（task-4 读口）：2112/3004 均**空帧抑制**（同 2103 规：空 items
         # 不覆盖非空快照，仅刷 ts + last_empty_seen；2112 以 total=0 为语义清空）
@@ -692,67 +699,127 @@ class KplCollectorService:
 
     _PID8_REFRESH_INTERVAL_S = 3.0   # App BaseTimerTaskFragment 默认 3000ms 同款
 
-    def _drain_pid8_refresh(self, sock: Any, next_seq: Any,
-                            now: Optional[float] = None) -> None:
-        """App 同款 pid8 3s 重请求（仅会话线程；密度根因修复，plan §3）。
+    def _drain_daban_refresh(self, sock: Any, next_seq: Any,
+                             now: Optional[float] = None) -> None:
+        """App 同款订阅页签 3s 重请求（仅会话线程）。
 
-        2026-11-19 用户裁决 C：窗门控拆除——App 语义=「页可见且静止」即 3s
-        重请求（不限时刻），headless 等价=会话在位即重请求；[09:15,09:30) 降级
-        为 status 纯观测（window_active）。每 3s 重发 pid=8 各页 2103 请求，
-        帧形态与 setup 6d 完全同款（pkg 0x40 + ext 02 0837，priority 前插语义
-        复用）；零节流（裁决 A，App SocketWriterThread 同款）；会话重建随 setup
-        初始 burst 自然重置；send 失败 fail-visible 后 fail-fast 上抛重连
-        （ErrResp 1002 由既有 dispatch 杀连链处理，不新增重试循环）。
+        2026-11-19 裁决 C 立 pid8 lane；2026-11-20 早盘事故根因修复泛化到全部
+        订阅页签（README §3.13）：裁决 A 零节流后 setup 一次性 2103 订阅帧同瞬
+        burst，上游对部分一次性请求不回包（pid=0/1/2/3/6 五页签全天无快照 →
+        no_pool_date 链式拒落库）；pid8 因 3s 重请求形成天然重试而幸存。App
+        语义=BaseTimerTaskFragment「页可见且静止」3000ms 重请求，headless 等价=
+        订阅即可见 → 会话在位即每 3s 重请求（不限时刻，window_active 纯观测）。
+        帧形态与 setup 6d 完全同款（pkg 0x40 + ext 02 0837）；零节流（裁决 A）；
+        send 失败 fail-visible 后 fail-fast 上抛重连（ErrResp 1002 既有杀连链）。
         落库联动：2103 pid8 每帧即归档（既有钩子不变）。
 
-        已知边界（review L2 登记，裁决 C 后更新）：每 tick 经 _drain_send 向
-        _sub_registry 写入 7 条 SubEntry(key=pid8:N)，max_entries=2000。全天
-        lane（~2.33 帧/s）长寿会话下会触上限——淘汰先终态（stale/unsubscribed）
-        否则 pop 最旧条目（evicted_n fail-visible）；pid8 条目即发即 ack、无
-        402 退订需求，淘汰不影响订阅正确性（220 ResubNt 有全量 fallback 兜底）。
+        订阅面预算观测（红线 10，非门控）：pid8 7 页+其余页签各 1 页（默认 6
+        页签=12 帧）/3s≈4 帧/s、全天≈57.6k 帧/日仅 status 观测；2s recv 网格
+        量化→实际节拍 3-4s（披露）。注册表同 topic 重登记合并更新既有条目
+        （kpl_sub_registry.register），不再每 tick 新增致淘汰洪泛。
         """
-        if not self._pid8_refresh or not self._daban_subs:
+        if not self._daban_refresh or not self._daban_subs:
             return
-        if 8 not in self._daban_list_pids:
+        if not self._daban_list_pids:
             return
         now = now if now is not None else time.time()
-        if now - self._pid8_last_refresh < self._PID8_REFRESH_INTERVAL_S:
+        if now - self._daban_last_refresh < self._PID8_REFRESH_INTERVAL_S:
             return
-        self._pid8_last_refresh = now
+        self._daban_last_refresh = now
         items = []
-        for page in range(self._daban_list_pages):
-            req_pb = daban.build_daban_stock_list_req_pb(
-                8, index=page * self._daban_list_page_size,
-                count=self._daban_list_page_size)
-            items.append({
-                "cmd": daban.CMD_DABAN_STOCK_LIST, "req": req_pb,
-                "ext": bytes([0x02]) + struct.pack(">H", daban.CMD_DABAN_STOCK_LIST),
-                "priority": True, "key": f"pid8:{page}"})
+        for pid in self._daban_list_pids:
+            n_pages = self._daban_list_pages if pid == 8 else 1
+            for page in range(n_pages):
+                req_pb = daban.build_daban_stock_list_req_pb(
+                    pid, index=page * self._daban_list_page_size,
+                    count=self._daban_list_page_size)
+                items.append({
+                    "cmd": daban.CMD_DABAN_STOCK_LIST, "req": req_pb,
+                    "ext": bytes([0x02]) + struct.pack(">H", daban.CMD_DABAN_STOCK_LIST),
+                    "priority": pid == 8, "key": f"pid{pid}:{page}"})
         try:
-            self._drain_send(sock, next_seq, items, "pid8_refresh")
+            self._drain_send(sock, next_seq, items, "daban_refresh")
         except OSError as exc:
             sent = getattr(exc, "sent_count", 0)
             dropped = len(items) - sent
             # review L1：部分发送成功帧也计入 frames_sent（观测面不少计）
-            self._pid8_refresh_stats["frames_sent"] += sent
-            self._pid8_refresh_stats["send_drops"] += dropped
-            self._err(f"pid8 refresh send failed: {exc} "
+            self._daban_refresh_stats["frames_sent"] += sent
+            self._daban_refresh_stats["send_drops"] += dropped
+            self._err(f"daban refresh send failed: {exc} "
                       f"(sent={sent} dropped={dropped}, fail-fast reconnect)")
             self._emit(KplEvent(type="subscribe_send_dropped", ts=time.time(),
-                                lane="pid8_refresh", cmd=daban.CMD_DABAN_STOCK_LIST,
+                                lane="daban_refresh", cmd=daban.CMD_DABAN_STOCK_LIST,
                                 sent=sent, dropped=dropped, session=self._session_no,
                                 error=str(exc)))
             raise
-        self._pid8_refresh_stats["frames_sent"] += len(items)
-        self._pid8_refresh_stats["last_ts"] = now
+        self._daban_refresh_stats["frames_sent"] += len(items)
+        self._daban_refresh_stats["last_ts"] = now
 
-    def _pid8_refresh_status(self) -> Dict[str, Any]:
-        """pid8 重请求 lane 结构化观测（status 透出；不藏状态）。"""
-        return {"enabled": self._pid8_refresh,
-                "frames_sent": self._pid8_refresh_stats["frames_sent"],
-                "last_ts": self._pid8_refresh_stats["last_ts"],
-                "send_drops": self._pid8_refresh_stats["send_drops"],
+    def _daban_refresh_status(self) -> Dict[str, Any]:
+        """订阅页签重请求 lane 结构化观测（status 透出；不藏状态）。"""
+        return {"enabled": self._daban_refresh,
+                "frames_sent": self._daban_refresh_stats["frames_sent"],
+                "last_ts": self._daban_refresh_stats["last_ts"],
+                "send_drops": self._daban_refresh_stats["send_drops"],
                 "window_active": self._auction_window_active()}
+
+    def _drain_group_frames(self, sock: Any, next_seq: Any) -> None:
+        """订阅面变更入队的 3001/3006 chunk 帧续发（仅会话线程）。
+
+        2026-11-20 早盘事故根因修复（README §3.13）：11-18 ka_mode=none 拆 3001
+        轮转保活后 set_subscriptions 只改内存清单无发送路径，动态面（relay 页
+        签引导/详情补订）交付依赖 setup 时刻竞态——POST 落在 setup 后则服务端
+        只有初始默认面（实弹观测：718 板块订阅面实际仅 3 id 在推）。修复=App
+        页开即订语义：面变更即入队 chunk 帧由读循环续发（零节流裁决 A）；面不变
+        不重发（relay 周期同清单 POST 不形成跑步机）。API 线程只入队（锁保护），
+        socket 单写者=会话线程不变；send 失败 fail-fast 重连重建。
+        """
+        with self._group_q_lock:
+            batch = self._pending_group_frames
+            self._pending_group_frames = []
+        if not batch:
+            return
+        try:
+            self._drain_send(sock, next_seq, batch, "dynamic_group")
+        except OSError as exc:
+            sent = getattr(exc, "sent_count", 0)
+            dropped = len(batch) - sent
+            self._err(f"dynamic group send failed: {exc} "
+                      f"(sent={sent} dropped={dropped}, fail-fast reconnect)")
+            self._emit(KplEvent(type="subscribe_send_dropped", ts=time.time(),
+                                lane="dynamic_group", cmd=proto.CMD_GROUP_QUOTAS,
+                                sent=sent, dropped=dropped, session=self._session_no,
+                                error=str(exc)))
+            raise
+
+    def _group_face_signature(self) -> tuple:
+        """当前 3001/3006 chunk 面签名（同面判定单一事实源）。"""
+        chunks3001 = list(self._sub_prio + self._sub_rest) or [list(self._stock_ids)]
+        chunks3006 = list(self._chunks(self._effective_stock_ids()))
+        return (tuple(tuple(c) for c in chunks3001),
+                tuple(tuple(c) for c in chunks3006))
+
+    def _queue_group_face_change(self) -> None:
+        """面变更 → 入队 3001/3006 chunk 帧（§3.13 事件驱动订阅）；同面短路。"""
+        sig = self._group_face_signature()
+        if sig == self._group_face_sig:
+            return
+        self._group_face_sig = sig
+        chunks3001 = list(self._sub_prio + self._sub_rest) or [list(self._stock_ids)]
+        chunks3006 = list(self._chunks(self._effective_stock_ids()))
+        frames: List[Dict[str, Any]] = []
+        for chunk in chunks3001:
+            frames.append({"cmd": proto.CMD_GROUP_QUOTAS,
+                           "req": proto.build_group_quotas_req_pb(chunk),
+                           "ext": bytes([0x02]) + struct.pack(">H", proto.CMD_GROUP_QUOTAS),
+                           "key": ",".join(chunk), "lane": "dynamic_group"})
+        for chunk in chunks3006:
+            hq = b"".join(proto.pb_bytes(1, sid.encode()) for sid in chunk)
+            frames.append({"cmd": proto.CMD_HQ_ID_LIST, "req": hq,
+                           "ext": bytes([0x02]) + struct.pack(">H", proto.CMD_HQ_ID_LIST),
+                           "key": ",".join(chunk), "lane": "dynamic_group"})
+        with self._group_q_lock:
+            self._pending_group_frames.extend(frames)
 
     def _persist_corpus(self, lane: str, payload: Dict[str, Any]) -> None:
         """单条推送即时落库（线程内同步写，单写者=本采集线程；失败不阻断收流）。
@@ -1308,6 +1375,7 @@ class KplCollectorService:
         self._stock_ids = ids
         self._sub_prio_all = prio
         self._resplit()
+        self._queue_group_face_change()   # §3.13 事件驱动：面变更即入队 3001/3006
         self._sub_source = "dynamic"
         return {"ok": True, "count": len(self._stock_ids),
                 "chunks": len(self._sub_prio) + len(self._sub_rest),
@@ -1369,7 +1437,8 @@ class KplCollectorService:
                 "chunks": len(self._sub_prio) + len(self._sub_rest),
             },
             # pid8 3s 重请求 lane 观测（2026-11-19 密度修复，fail-visible）
-            "pid8_refresh": self._pid8_refresh_status(),
+            "daban_refresh": self._daban_refresh_status(),
+            "pending_group_frames": len(self._pending_group_frames),
             "corpus_persist": dict(self._corpus_persist_stats),
             "anti_cheat_rounds": self._stats.get("anti_cheat_rounds", 0),
             # 会话寿命观测（2026-11-09 抖动根因修复验证）：setup=连接到订阅完成耗时，
@@ -1918,6 +1987,11 @@ class KplCollectorService:
                 self._sub_registry.register(SubEntry(
                     cmd=proto.CMD_HQ_ID_LIST, req=hq, ext=ext6, seq=hq_seq,
                     lane="setup", key=",".join(chunk), sent_at=time.time()))
+            # §3.13：setup 内联即基线面——清 setup 前竞态入队帧（与内联重复），
+            # 设签名基线（其后同面 POST 不重发）
+            with self._group_q_lock:
+                self._pending_group_frames = []
+            self._group_face_sig = self._group_face_signature()
             # 分波订阅（KPL_SUB_STAGED=1）：wave2 收集非竞价 2103 页 + lhb 帧
             staged_wave2_frames: List[Dict[str, Any]] = []
             # 6c) 打板/情绪订阅（service_hq_daban.proto，2026-10-27 逆向）：
@@ -2085,7 +2159,7 @@ class KplCollectorService:
             self._stats["last_setup_s"] = round(time.time() - t_setup, 1)
             self._session_streaming = True   # 死因观测：进入收流（区分 setup 早退）
             # pid8 重请求节拍重置：setup 初始 burst 已发，首次重请求 +3s（App 同款）
-            self._pid8_last_refresh = time.time()
+            self._daban_last_refresh = time.time()
             self._emit(KplEvent(type="status", ts=time.time(), status="streaming",
                                 session=self._session_no))
             # 7) 收流 + 保活：3001 按块轮转（优先块与普通块交替，单请求 ≤200 id）；
@@ -2185,8 +2259,11 @@ class KplCollectorService:
                 # 零节流后块长仅帧数/网络耗时，flush 合同不变。
                 # 分波订阅到点释放（KPL_SUB_STAGED=1；iso1 体积阈值定案，+150s failsafe）
                 self._release_staged_waves(now)
-                # pid8 3s 重请求（开关开+会话在位；裁决 C 窗门控已拆；密度根因修复，plan §3）
-                self._drain_pid8_refresh(sock, next_seq, now)
+                # 订阅面变更事件驱动 3001/3006 续发（§3.13；面不变零发送）
+                self._drain_group_frames(sock, next_seq)
+                # 订阅页签 3s 重请求（开关开+会话在位；裁决 C 窗门控已拆；
+                # 2026-11-20 泛化全页签=一次性订阅丢包天然重试，§3.13）
+                self._drain_daban_refresh(sock, next_seq, now)
                 self._drain_detail_subs(sock, next_seq)
                 self._drain_zt_reason_subs(sock, next_seq)
                 self._drain_theme_subs(sock, next_seq)

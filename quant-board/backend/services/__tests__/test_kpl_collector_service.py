@@ -1854,16 +1854,51 @@ class TestZeroPacing20261119:
         assert proto.CMD_STOCK_RELATED_THEME in sent_cmds, "2013 lane 未覆盖"
         assert proto.CMD_STOCK_ZT_BIG_ORDER in sent_cmds, "detail lane 未覆盖"
 
-    def test_zero_sleep_pid8_refresh_lane(self, monkeypatch):
-        """pid8 3s 重请求 lane 经 _drain_send（第五 lane），同样零 sleep。"""
+    def test_zero_sleep_daban_refresh_and_group_lanes(self, monkeypatch):
+        """订阅页签 3s 重请求 lane + 动态面 3001/3006 lane 经 _drain_send，
+        同样零 sleep（§3.13 泛化后 12 帧/ tick）。"""
         svc = KplCollectorService(FakeCodec(), device_id="d", daban_list_pages=7)
         sleeps: list[float] = []
         monkeypatch.setattr("backend.services.kpl_collector_service.time.sleep",
                             lambda s: sleeps.append(s))
         fake = FakeSocket([])
-        svc._pid8_last_refresh = 0.0
-        svc._drain_pid8_refresh(fake, iter(range(1, 100)).__next__, now=1000.0)
-        assert len(fake.sent) == 7, "7 页×1 帧"
+        svc._daban_last_refresh = 0.0
+        svc._drain_daban_refresh(fake, iter(range(1, 100)).__next__, now=1000.0)
+        assert len(fake.sent) == 12, "pid8 7 页+其余 5 页签各 1 页"
+        svc.set_subscriptions(["801044", "801045"])
+        svc._drain_group_frames(fake, iter(range(100, 200)).__next__)
+        assert len(fake.sent) == 14, "3001+3006 各一 chunk 续发"
+        assert sleeps == []
+
+    def test_pre_setup_post_not_double_sent(self, monkeypatch):
+        """§3.13 竞态守卫：setup 前落地的动态面 POST 入队帧被 setup 内联基线
+        清除（不重复发）；setup 后同面 POST 零入队。"""
+        svc = KplCollectorService(
+            FakeCodec(), device_id="d", user_id="0", token="",
+            stock_ids=["801044"], host="127.0.0.1", port=1)
+        svc.set_subscriptions(["801044", "801045", "600156"])   # 竞态：落在 setup 前
+        assert svc.status()["pending_group_frames"] > 0
+        sleeps: list[float] = []
+        monkeypatch.setattr("backend.services.kpl_collector_service.time.sleep",
+                            lambda s: sleeps.append(s))
+        auth_resp_payload = b"\xaa" + proto.pb_bytes(1, b"10.0.0.1:1234")
+        fake = FakeSocket([
+            _make_260(),
+            _echo(1, 610, 0x11, auth_resp_payload),
+            _echo(2, 602, 0x01, b"\xaa\x02\x03"),
+            _echo(3, 2301, 0x09, b"\xaa\x02\x03"),
+            _echo(4, 2303, 0x01, b"\xaa\x08\x00"),
+            _echo(5, 2304, 0x01, b"\xaa\x08\x00"),
+        ])
+        monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
+        svc._session()
+        n3001 = sum(1 for f in fake.sent if len(f) >= 9
+                    and int.from_bytes(f[7:9], "big") == proto.CMD_GROUP_QUOTAS)
+        assert n3001 == len(svc._sub_prio) + len(svc._sub_rest), \
+            "setup 内联=基线面，竞态入队帧不重复发"
+        assert svc.status()["pending_group_frames"] == 0
+        svc.set_subscriptions(["801044", "801045", "600156"])   # 同面 → 零入队
+        assert svc.status()["pending_group_frames"] == 0
         assert sleeps == []
 
     def test_status_exposes_session_observability(self, svc):

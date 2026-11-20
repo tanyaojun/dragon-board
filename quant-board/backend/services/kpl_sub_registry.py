@@ -64,6 +64,7 @@ class SubRegistry:
             "orphan_ack_n": 0,        # seq 无匹配的订阅 ack（fail-visible）
             "ext_parse_err_n": 0,     # ack ext 属性解析失败
             "sub_id_collision_n": 0,  # 服务端 subId 重复（不合并，只计数）
+            "refresh_merged_n": 0,   # §3.13：同 topic 重请求重登记合并更新（不新增条目）
             "push_topic_hit_n": 0,    # 推送 topic 命中注册表（观测，不改路由）
             "push_topic_miss_n": 0,
             "resub_selective_n": 0,   # 220 选择性重发条目累计
@@ -79,7 +80,21 @@ class SubRegistry:
 
     def register(self, entry: SubEntry) -> SubEntry:
         """已发订阅登记（drain/inline 发送成功后调用）。超上限先淘汰终态条目，
-        仍超限淘汰最旧 pending（fail-visible 计数，不静默丢）。"""
+        仍超限淘汰最旧 pending（fail-visible 计数，不静默丢）。
+
+        §3.13（2026-11-20）：daban_refresh lane 同 key 重登记=同订阅槽真重订
+        （App 3s 页刷新语义）→ 合并更新既有条目（seq/sent_at/state 回 pending），
+        不新增条目——长寿会话下重请求不再洪泛淘汰 setup 条目。"""
+        if entry.lane == "daban_refresh":
+            for e in self._entries:
+                if e.lane == entry.lane and e.key == entry.key:
+                    e.seq = entry.seq
+                    e.req = entry.req
+                    e.ext = entry.ext
+                    e.sent_at = entry.sent_at
+                    e.state = STATE_PENDING
+                    self._counters["refresh_merged_n"] += 1
+                    return e
         if len(self._entries) >= self._max_entries:
             terminal = [e for e in self._entries
                         if e.state in (STATE_STALE, STATE_UNSUBSCRIBED)]

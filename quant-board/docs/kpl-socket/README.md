@@ -577,7 +577,8 @@ ticks 实测 16,767,304B≈BSON 16MB 上限（tick 中位 26KB，旧 SERIES_MAX_
 初始 burst 重置；ErrResp 1002 → 既有 fail-fast+退避梯，不新增重试循环。
 **帧数观测（非门控；2026-11-19 用户裁决 socket 无客户端频控，杀连真凶=协议非法帧归红线 9）**：
 7 页×1 帧/3s≈2.33 帧/s；~~窗 15min≈2100 帧/日~~ 裁决 C 后全天在窗≈交易时段
-4h×2.33≈33k 帧/日（观测非门控）；每页周期=App 静止刷新周期（3s），
+4h×2.33≈33k 帧/日（观测非门控）；~~2026-11-20 起泛化全页签 12 帧/3s≈4 帧/s、
+全天≈57.6k 帧/日，见 §3.13~~；每页周期=App 静止刷新周期（3s），
 非自创轮询；App 自身 3s 重请求即服务端接受证据。开关 `KPL_PID8_REFRESH`（默认 1）；
 status 观测 `pid8_refresh:{enabled,frames_sent,last_ts,send_drops,window_active}`。
 
@@ -628,6 +629,8 @@ window_check/backfill）全切 load_bidding_series。残留（会话 ~39s 被杀
 - **C pid8 窗门控拆除**：`_drain_pid8_refresh` 不再判 `_auction_window_active`，
   会话在位即每 3s 重请求（App「页可见且静止」语义不限时刻）；窗字段降级为
   status 纯观测（window_active）。帧数观测更新：全天≈33k 帧/日（非门控）。
+  **2026-11-20 supersede（§3.13）**：lane 泛化全部订阅页签（12 帧/3s≈57.6k/日），
+  status 键更名 daban_refresh；pid8 单独口径作废。
   注册表压力披露（review L2 更新）：长寿会话下 pid8 条目触 max_entries=2000
   上限时淘汰先终态否则 pop 最旧（evicted_n fail-visible）；pid8 即发即 ack、
   无 402 需求，淘汰不影响订阅正确性（220 ResubNt 全量 fallback 兜底）。
@@ -643,6 +646,59 @@ window_check/backfill）全切 load_bidding_series。残留（会话 ~39s 被杀
   全绿，本轮未触 archiver，非本轮引入）。生产重启 :8002 后实弹观测：
   setup_s 预期再降（停顿拆除）、死因分布 eof_clean 主导、pid8 全天 frames_sent
   线性增长、evicted_n 与 silence timeout 计数披露。
+
+### 3.13 2026-11-20 早盘事故根因修复：订阅页签重请求泛化 + 订阅面事件驱动交付
+
+**现象**（早盘 relay 页截图 + :8002 status 实弹）：`[板块行情] rt/fc push persist
+failed: no_pool_date` ×479+；`[涨停复盘] no_daban_list_snapshot`（pid_type=1/2/6，
+订阅页签=[8,0,6,1,2,3]）；回退 11-19 存档。status：单会话零死因（**B 排除**）、
+pushes 16060 在流、fc_fail=1031/rt_fail=1103 全 no_pool_date、bid_series_ok=1454
+（pid8 自带 date 不受影响）。
+
+**归因链**（红线 9：先读代码/源码/实弹观测，不盲猜）：
+1. `_persist_corpus` 的交易日唯一源=`_pool_date_for_corpus()`=2103 pid=1 快照
+   date；dispatch 对 2103 **无条件存**（无注册表门禁）→ 五页签无快照=服务端
+   根本没回包，非客户端拒收。
+2. pid=8 页级 ts 分布（0/30/60 在更、90+ 冻结于 max_size 收缩前）证明 2103 是
+   **按请求回包**（变化触发/超 max_size 静默），非逐帧槽覆盖——推翻中途 H2
+   共享 subId 槽覆盖假设；3001 单 sector 幸存另因（见 4）。
+3. **R1**：裁决 A 零节流后 setup 一次性 2103 订阅帧同瞬 burst，上游对部分一次性
+   请求不回包；pid8 因裁决 C 的 3s 重请求形成天然重试而幸存。昨日 0.1–0.3s
+   帧间停顿客观分散 burst 掩盖缺陷（停顿本身非协议必需，App 零节流同款不变）。
+4. **R2**：30s WS 只读观测：718 板块订阅面实际仅 801044+2 个股在推=**初始默认面**。
+   11-18 `ka_mode=none` 拆 3001 轮转保活后 `set_subscriptions` 只改内存清单无
+   发送路径，动态面（relay 页签引导/详情补订）交付依赖 setup 时刻竞态——今日
+   relay POST 落在 setup（07:05 进程、09:00 会话）之后 → 服务端永远只有默认面。
+
+**修复**（均 App 语义依据，不加门禁、不恢复停顿）：
+1. **daban_refresh lane 泛化全部订阅页签**（原 pid8 lane）：App「页可见且静止」
+   3s 重请求的 headless 等价=订阅即可见；一次性丢包由周期重请求天然重试。
+   默认 6 页签=pid8 7 页+其余各 1 页=12 帧/3s≈4 帧/s、全天≈57.6k 帧/日仅观测
+   （红线 10 面预算：订什么已裁决，节拍=App 同款）。status 键 `daban_refresh`
+   （`pid8_refresh` 退役；env/kwarg 名 pid8 历史兼容）。
+2. **订阅面变更事件驱动 3001/3006 chunk 帧入队续发**（`_queue_group_face_change`
+   → `_drain_group_frames`，lane=dynamic_group）：App 页开即订语义；面不变零重发
+   （relay 周期同清单 POST 不形成跑步机）；API 线程锁入队、会话线程单写者发送；
+   setup 内联=基线面（清竞态入队帧+设签名基线 `_group_face_signature`）。
+3. **注册表同 topic 重登记合并**（`register` daban_refresh lane 同 key 更新既有
+   条目，`refresh_merged_n` 计数）：长寿会话重请求不再洪泛淘汰 setup 条目
+   （昨夜 evicted_n=9020 洪泛根除）。
+
+**披露**：① 今日 09:00–修复生效间 fc/rt/2103 非 pid8 语料缺口不可恢复（推送未落库，
+fail-visible 计数在 corpus_persist）；bid_series 不受影响。② 面变更后旧 chunk 槽
+不退订（402 列表型 diff 仍关，既有裁决），泄漏至会话重建自然失效——推送浪费非
+数据丢失，relay 客户端按自身清单过滤。③ 修复需重启 :8002 生效。
+
+**守卫**（全 mock）：`tests/hotlist/test_kpl_pid8_refresh.py` 重写（12 帧节拍/帧形态/
+全页签泛化/无 pid8 页签集照常/注册表合并零淘汰/动态面入队续发+同面短路+fail-fast）；
+`TestZeroPacing20261119` 扩 daban_refresh+dynamic_group 零 sleep 与 setup 前竞态
+POST 不重复发守卫。实跑：KPL 专项 192 passed；services+api 647 passed；
+hotlist+operations 2313 passed, 6 skipped（xdist flake 同昨夜登记，单跑/重跑绿）。
+
+**重启后实弹观测判据**：pid=1/2/6 快照数秒–~50s 内出现（初始 push 延迟 11-17 实测）；
+corpus_persist fc_ok/rt_ok 起计；WS quotes 板块覆盖≈订阅面（非 3 id）；
+daban_refresh frames_sent 线性、refresh_merged_n 增长、evicted_n 停增；
+death_cause_counts 无升级。
 
 ## 四、数据语义与已知限制
 
