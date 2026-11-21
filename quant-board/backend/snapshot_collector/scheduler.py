@@ -90,8 +90,10 @@ class SnapshotCollectorScheduler:
         self._auction_leader_settle_last: dict[str, Any] | None = None
         self._auction_matched_last: dict[str, Any] | None = None
         self._auction_matched_gate_last: dict[str, Any] | None = None
-        # 盘初确认观测面（2026-11-21 用户裁决 3；三槽最近一次结果）
+        # 盘初确认观测面（2026-11-21 用户裁决 3；三槽最近一次结果）；
+        # 独立定时循环 task（2026-11-21 用户裁决：后续项 5 串行解耦，评审 P2-4 关闭）
         self._auction_open_check_last: dict[str, Any] | None = None
+        self._open_check_task: asyncio.Task[None] | None = None
 
     # ── lifecycle ──────────────────────────────────────────────────────────
 
@@ -105,6 +107,8 @@ class SnapshotCollectorScheduler:
         self._task = loop.create_task(self._run_loop())
         if self._jiuyan_task is None or self._jiuyan_task.done():
             self._jiuyan_task = loop.create_task(run_jiuyan_loop(self))
+        if self._open_check_task is None or self._open_check_task.done():
+            self._open_check_task = loop.create_task(run_auction_open_check_loop(self))
 
     async def stop(self) -> None:
         task = self._task
@@ -119,6 +123,12 @@ class SnapshotCollectorScheduler:
             jiuyan_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await jiuyan_task
+        open_check_task = self._open_check_task
+        self._open_check_task = None
+        if open_check_task is not None:
+            open_check_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await open_check_task
 
     @property
     def running(self) -> bool:
@@ -929,28 +939,10 @@ async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
                         logger.info("auction matched morning %s: %s", trading_date,
                                     json.dumps(mtm_result, ensure_ascii=False,
                                                default=str)[:300])
-                # 盘初 60s 确认观测面（2026-11-21 用户裁决 3）：三槽各 1 发腾讯
-                # 批量（≤10 只候选），日 ≤3 发预算/退避/窗门/QPS 节奏在 run 内单源；
-                # 同槽幂等（重启补跑不重发），错过槽=缺席披露（fail-visible）。
-                # 评审 P2-4：置于龙头打标块之前——打标含 jev 叙事（~3–4min）+
-                # 重试可阻塞循环，前置降低观测槽被挡概率（残余风险 docs 登记）。
-                for oc_slot in _AUCTION_OPEN_CHECK_SLOTS:
-                    oc_key = f"auction_open_check:{oc_slot.isoformat()}"
-                    if oc_key in state["done"] or now.time() < oc_slot:
-                        continue
-                    state["done"].add(oc_key)
-                    from backend.operations.schedule import (
-                        run_auction_open_check_once, auction_open_check_enabled)
-                    if not auction_open_check_enabled():
-                        continue
-                    oc_result = await asyncio.to_thread(
-                        run_auction_open_check_once, trading_date, oc_slot.isoformat())
-                    sched._auction_open_check_last = {
-                        **oc_result, "at": now.isoformat(timespec="seconds")}
-                    logger.info("auction open check %s %s: %s", trading_date,
-                                oc_slot.isoformat(),
-                                json.dumps(oc_result, ensure_ascii=False,
-                                           default=str)[:300])
+                # 盘初 60s 确认观测面：已挪至独立定时循环 run_auction_open_check_loop
+                # （2026-11-21 用户裁决，后续项 5 串行解耦）：原串行块内龙头打标
+                # （jev ~3–4min + 重试）可挡观测窗（评审 P2-4 残余风险），解耦后
+                # 打标阻塞不再波及观测槽。
                 # 竞价龙头晨间投喂（09:25:20，vA1 预登记 A1；2026-11-19 裁决 1+2 前移）
                 # + A 持久化 / B 窗上界（2026-11-19 用户裁决）：决策逻辑抽到
                 # _auction_leader_slot_tick（可测），此处只保留开关门控。
@@ -1056,3 +1048,58 @@ async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
             logger.exception("jiuyan scheduler cycle failed")
             sched._jiuyan_last = {"status": "loop_error", "at": datetime.datetime.now(TZ_SHANGHAI).isoformat()}
             await asyncio.sleep(60)
+
+
+async def run_auction_open_check_loop(sched: "SnapshotCollectorScheduler") -> None:
+    """盘初 60s 确认观测面独立定时循环（2026-11-21 用户裁决：后续项 5 串行解耦）。
+
+    三槽 09:30:05/09:30:35/09:31:05 从 run_jiuyan_loop 串行块挪出（评审 P2-4
+    残余风险关闭）：同循环内龙头打标含 jev 叙事（~3–4min）+ 重试可挡观测窗，
+    极端时第 3 槽缺席；本循环独立 task（同进程同 DB，单写者不变），打标阻塞
+    不再波及观测窗。
+
+    合同原样迁移：60s tick 粒度（同闸门槽模式）；同槽幂等（重启补跑不重发，
+    done 按日重置）；窗门 [09:30,09:32) 与预算 ≤3 发/lastCallAt 节奏门控单源在
+    run_open_check_once（本循环只做槽位决策，窗外零外呼缺席披露不变）。
+    开关仅 AUCTION_OPEN_CHECK_ENABLED（解耦后不再继承 JIUYAN_ENABLED 门）。
+    失败下一槽自愈；本层异常只留痕不退出（fail-visible）。"""
+    from backend.snapshot_collector.trading_calendar import trading_date_from_ts
+
+    state: dict[str, Any] = {"date": None, "done": set()}
+    while True:
+        try:
+            now = datetime.datetime.now(TZ_SHANGHAI)
+            trading_date = trading_date_from_ts(int(now.timestamp() * 1000))
+            if trading_date:
+                if state["date"] != trading_date:
+                    state = {"date": trading_date, "done": set()}
+                await _auction_open_check_tick(sched, state, now, trading_date)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("auction open check loop tick failed")
+        await asyncio.sleep(60)
+
+
+async def _auction_open_check_tick(sched: "SnapshotCollectorScheduler",
+                                   state: dict[str, Any],
+                                   now: datetime.datetime,
+                                   trading_date: str) -> None:
+    """观测面单 tick 槽位决策（可测，同 _auction_leader_slot_tick 范式）：
+    到点未跑的槽逐个补跑；同槽幂等靠 state["done"]（按日重置）；开关关闭时
+    槽位照记 done（当日不再尝试）；窗外/预算/节奏门控单源在 run_open_check_once。"""
+    for oc_slot in _AUCTION_OPEN_CHECK_SLOTS:
+        oc_key = oc_slot.isoformat()
+        if oc_key in state["done"] or now.time() < oc_slot:
+            continue
+        state["done"].add(oc_key)
+        from backend.operations.schedule import (
+            run_auction_open_check_once, auction_open_check_enabled)
+        if not auction_open_check_enabled():
+            continue
+        oc_result = await asyncio.to_thread(
+            run_auction_open_check_once, trading_date, oc_key)
+        sched._auction_open_check_last = {
+            **oc_result, "at": now.isoformat(timespec="seconds")}
+        logger.info("auction open check %s %s: %s", trading_date, oc_key,
+                    json.dumps(oc_result, ensure_ascii=False, default=str)[:300])

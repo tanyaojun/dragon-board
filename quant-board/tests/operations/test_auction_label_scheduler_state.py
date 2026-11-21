@@ -386,3 +386,102 @@ def test_open_check_schedule_wrapper(monkeypatch):
     monkeypatch.setattr(OC, "run_open_check_once", boom)
     r = SCH.run_auction_open_check_once(DATE, "09:30:05")
     assert r["ok"] is False and "RuntimeError" in r["error"]
+
+
+# ── 盘初观测面串行解耦（2026-11-21 用户裁决，后续项 5 / 评审 P2-4 关闭）──────
+
+def test_open_check_tick_fires_due_slots_once(monkeypatch):
+    """独立循环 tick：到点未跑槽逐个补跑（≤3 槽连发由 run 内 lastCallAt 节奏门
+    控），同槽幂等（第二次 tick 零重跑），未到点槽不跑。"""
+    import backend.operations.schedule as SCH
+    from backend.operations import auction_open_check as OC
+    fired: list[str] = []
+
+    def fake_run(date, slot):
+        fired.append(slot)
+        return {"ok": True, "state": "ok", "slot": slot}
+
+    monkeypatch.setattr(OC, "run_open_check_once", fake_run)
+    monkeypatch.setattr(SCH, "run_auction_open_check_once", fake_run)
+    sched = types.SimpleNamespace(_auction_open_check_last=None)
+    state = {"date": DATE, "done": set()}
+    now = _now(9, 31, 10)
+    asyncio.run(S._auction_open_check_tick(sched, state, now, DATE))
+    assert fired == ["09:30:05", "09:30:35", "09:31:05"]
+    assert sched._auction_open_check_last["slot"] == "09:31:05"
+    assert state["done"] == {"09:30:05", "09:30:35", "09:31:05"}
+    asyncio.run(S._auction_open_check_tick(sched, state, now, DATE))
+    assert fired == ["09:30:05", "09:30:35", "09:31:05"], "同槽幂等：tick 重入零重跑"
+
+
+def test_open_check_tick_skips_future_and_disabled(monkeypatch):
+    """未到点槽不跑；开关关闭时槽位照记 done（当日不再尝试，不打观察窗）。"""
+    import backend.operations.schedule as SCH
+    fired: list[str] = []
+    monkeypatch.setattr(SCH, "run_auction_open_check_once",
+                        lambda date, slot: fired.append(slot) or {})
+    monkeypatch.setattr(SCH, "auction_open_check_enabled", lambda: False)
+    sched = types.SimpleNamespace(_auction_open_check_last=None)
+    state = {"date": DATE, "done": set()}
+    asyncio.run(S._auction_open_check_tick(sched, state, _now(9, 30, 20), DATE))
+    assert fired == [] and sched._auction_open_check_last is None
+    assert state["done"] == {"09:30:05"}, "到点销档（含关闭开关）；未到点槽不记"
+
+
+def test_open_check_loop_day_reset_and_error_resilience(monkeypatch):
+    """槽内异常向上抛（由独立循环层留痕自愈，不退出进程）；跨日 done 重置
+    （幂等按日）。对照原串行块：异常会连带跳过同循环后续槽与整个 jiuyan 链。"""
+    import backend.operations.schedule as SCH
+    from backend.operations import auction_open_check as OC
+    calls = {"n": 0}
+
+    def fake_run(date, slot):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("db down")
+        return {"ok": True, "slot": slot}
+
+    monkeypatch.setattr(OC, "run_open_check_once", fake_run)
+    monkeypatch.setattr(SCH, "run_auction_open_check_once", fake_run)
+    monkeypatch.setattr(SCH, "auction_open_check_enabled", lambda: True)
+    sched = types.SimpleNamespace(_auction_open_check_last=None)
+    state = {"date": DATE, "done": set()}
+    with pytest.raises(RuntimeError):
+        asyncio.run(S._auction_open_check_tick(sched, state, _now(9, 31, 10), DATE))
+    assert calls["n"] == 1 and sched._auction_open_check_last is None, "异常槽不写 last"
+    assert state["done"] == {"09:30:05"}, "异常槽已销档（下一槽自愈，本槽当日不再重试）"
+    # 次日：done 重置后三槽重新可跑
+    state = {"date": "2026-11-21", "done": set()}
+    asyncio.run(S._auction_open_check_tick(sched, state, _now(9, 31, 10), "2026-11-21"))
+    assert calls["n"] == 4
+
+
+def test_open_check_loop_task_wired_in_start_stop(monkeypatch):
+    """start() 拉起独立观测面 task（与 jiuyan loop 并行，串行解耦落地）；
+    stop() 取消三 task。"""
+    from backend.snapshot_collector import trading_calendar as TC
+
+    async def _stub_loop(self):   # 主采集循环 stub：避免拉起全量采集依赖
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(S.SnapshotCollectorScheduler, "_run_loop", _stub_loop)
+    monkeypatch.setattr(TC, "trading_date_from_ts", lambda ts: None)
+
+    async def scenario():
+        sched = S.SnapshotCollectorScheduler.__new__(S.SnapshotCollectorScheduler)
+        # 最小 start/stop 状态（绕开全量 __init__）：只填 task 相关字段
+        sched.enabled = True
+        sched._task = None
+        sched._jiuyan_task = None
+        sched._open_check_task = None
+        sched.start()
+        try:
+            assert sched._task is not None and not sched._task.done()
+            assert sched._jiuyan_task is not None and not sched._jiuyan_task.done()
+            assert sched._open_check_task is not None and not sched._open_check_task.done()
+        finally:
+            await sched.stop()
+        assert sched._open_check_task is None
+        assert sched._jiuyan_task is None and sched._task is None
+
+    asyncio.run(scenario())

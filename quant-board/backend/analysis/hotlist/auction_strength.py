@@ -257,6 +257,41 @@ TRIAL_CALIBER_TERMINAL = "terminal"
 TRIAL_CALIBERS = (TRIAL_CALIBER_PROCESS, TRIAL_CALIBER_TERMINAL)
 
 
+def compute_market_regime(rows: list[dict], mapped: list[dict],
+                          guard_hits: dict) -> dict:
+    """日级退潮温度计聚合（2026-11-21 形态全集阶段 3 单源提取）：
+
+    trial_strength_roster（selection 冻结档/读口透传）与日级终值档
+    hotlist_jev_market_regime（operations/auction_market_regime，2026-11-21
+    用户裁决后续项 6）共用本单一实现，禁第二套。rows=全行（含 unmapped），
+    mapped=有板籍行（分位口径），guard_hits=form_guard_hits 计数。
+    纯行统计零外呼；空宇宙/空样本 → None 不伪装 0。absorb 存活率/t1 溢价
+    分位属日档 outcome 块（盘后回填），不在本函数。"""
+    _ever = [r for r in rows
+             if fnum(r.get("maxBidPct")) is not None and r.get("limit")
+             and fnum(r["maxBidPct"]) >= r["limit"] * 0.99]
+    _lock_n = sum(1 for r in rows if r.get("formTag") == "lock")
+    _dds = [v for v in (_zl_drawdown_pct(r) for r in mapped) if v is not None]
+    _turs = [v for v in (fnum(r.get("jj_turnover")) for r in mapped) if v is not None]
+    _lock_mdds = [v for v in (fnum(r.get("zlMaxDrawdown")) for r in rows
+                              if r.get("formTag") == "lock") if v is not None]
+    # 纯排单占比（2026-11-21 五样本登记候选 8）：曾涨停且竞价额时间线全 0 =
+    # 排单表演股占比（退潮温度计聚合原料；amtAllZero=None 行不计入也不否认）
+    _pure_n = sum(1 for r in _ever if r.get("amtAllZero") is True)
+    return {
+        "everSealedN": len(_ever),
+        "lockShare": (_lock_n / len(_ever)) if _ever else None,
+        "pureOrderN": _pure_n,
+        "pureOrderShare": (_pure_n / len(_ever)) if _ever else None,
+        "ddMedian": _quantile(_dds, 0.5),
+        "ddP75": _quantile(_dds, 0.75),
+        "guardHitsTotal": sum(guard_hits.values()),
+        "jjTurnoverMedian": _quantile(_turs, 0.5),
+        # 锯齿披露积累锚（lock 行全窗回撤最大值；真 lock 000889-11-19=71.94
+        # 反例在案，待样本积累再议硬判阈值）
+        "lockMddMax": max(_lock_mdds) if _lock_mdds else None}
+
+
 def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
                           max_per_board: int | None = None,   # 退役参数（兼容保留，忽略）
                           max_total: int | None = None,
@@ -405,34 +440,10 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
         "n": len(_lock_tur),
         "median": _quantile(_lock_tur, 0.5),
         "max": max(_lock_tur) if _lock_tur else None}
-    # 日级退潮温度计（2026-11-21 形态全集阶段 3：纯库行统计零外呼；
-    # everSealedN/lockShare/lockMddMax 全行口径，dd/jjTurnover 分位 mapped 行口径）；
-    # 同形态退潮日结局不同——情绪周期结构化观测面，判定仍交 jev（用户裁决），
-    # 本块只出统计不硬判。随既有 selection 冻结档/label 落库链携带，无新集合。
-    # absorb 存活率回灌需历史积累，不在本轮（docs 登记后续项）。
-    _ever = [r for r in rows
-             if fnum(r.get("maxBidPct")) is not None and r.get("limit")
-             and fnum(r["maxBidPct"]) >= r["limit"] * 0.99]
-    _lock_n = sum(1 for r in rows if r.get("formTag") == "lock")
-    _dds = [v for v in (_zl_drawdown_pct(r) for r in mapped) if v is not None]
-    _turs = [v for v in (fnum(r.get("jj_turnover")) for r in mapped) if v is not None]
-    _lock_mdds = [v for v in (fnum(r.get("zlMaxDrawdown")) for r in rows
-                              if r.get("formTag") == "lock") if v is not None]
-    # 纯排单占比（2026-11-21 五样本登记候选 8）：曾涨停且竞价额时间线全 0 =
-    # 排单表演股占比（退潮温度计聚合原料；amtAllZero=None 行不计入也不否认）
-    _pure_n = sum(1 for r in _ever if r.get("amtAllZero") is True)
-    state["marketRegime"] = {
-        "everSealedN": len(_ever),
-        "lockShare": (_lock_n / len(_ever)) if _ever else None,
-        "pureOrderN": _pure_n,
-        "pureOrderShare": (_pure_n / len(_ever)) if _ever else None,
-        "ddMedian": _quantile(_dds, 0.5),
-        "ddP75": _quantile(_dds, 0.75),
-        "guardHitsTotal": sum(guard_hits.values()),
-        "jjTurnoverMedian": _quantile(_turs, 0.5),
-        # 锯齿披露积累锚（lock 行全窗回撤最大值；真 lock 000889-11-19=71.94
-        # 反例在案，待样本积累再议硬判阈值）
-        "lockMddMax": max(_lock_mdds) if _lock_mdds else None}
+    # 日级退潮温度计（2026-11-21 形态全集阶段 3）：聚合单源提取为
+    # compute_market_regime（selection 冻结档透传 + 日级终值档共用，禁第二套）；
+    # 同形态退潮日结局不同——判定仍交 jev（用户裁决），本块只出统计不硬判。
+    state["marketRegime"] = compute_market_regime(rows, mapped, guard_hits)
     if not out:
         state["reason"] = ("form_undecidable_no_terminal"
                            if caliber == TRIAL_CALIBER_PROCESS

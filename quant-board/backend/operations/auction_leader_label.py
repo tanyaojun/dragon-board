@@ -80,6 +80,7 @@ from backend.operations.auction_bidding_facts import (
     apply_trio,
     resolve_bidding_trio)
 from backend.operations.auction_trial_derive import derive_trial_rows_from_series
+from backend.operations.auction_market_regime import write_daily_market_regime
 from backend.operations.theme_leader_baseline import (day_leader_rows, sealed_and_info,
                                                       trading_dates)
 from backend.operations.jev_label_jiuyan import jiuyan_streak_map
@@ -846,6 +847,15 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         if not push_rows:
             reason = (push_meta or {}).get("reason") or "auction_push_missing"
             timings["total_s"] = round(time.monotonic() - _t0, 2)   # 早退也报全程耗时（review nit）
+            # marketRegime 日级终值档独立派生（写路径 A，2026-11-21 用户裁决后续项 6）：
+            # 推送源缺席不再连带温度计缺席（纯库读零外呼；写失败 advisory 不改早退语义）
+            if not dry_run:
+                try:
+                    write_daily_market_regime(db, date,
+                                              src="standalone_push_missing",
+                                              standalone=True)
+                except Exception as exc:   # noqa: BLE001 — advisory 留痕不阻断早退
+                    print(f"{date} marketRegime 日档独立派生失败：{exc}（fail-visible 留痕）")
             print(f"{date} 推送源缺席（{reason}），跳过打标（fail-visible，不兜底选龙；"
                   "第三源不单独触发）")
             return {"ok": not fetch_failed, "date": date, "timings": timings, "leaders": 0,
@@ -855,6 +865,13 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                     "selectionFrozen": False, "freezeState": freeze_state}
         if fetch_failed:
             # B3：瞬时取数失败先重试（不吃掉推送样本）
+            if not dry_run:
+                try:
+                    write_daily_market_regime(db, date,
+                                              src="standalone_push_missing",
+                                              standalone=True)
+                except Exception as exc:   # noqa: BLE001 — advisory 留痕
+                    print(f"{date} marketRegime 日档独立派生失败：{exc}（fail-visible 留痕）")
             print(f"{date} 竞价推送取数失败，交退避重试")
             return {"ok": False, "date": date, "timings": timings, "leaders": 0,
                     "skippedReason": "auction_push_missing",
@@ -964,7 +981,8 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             "note": "审计源不阻断投喂，线程独立完成归档"}
     # 竞价三字段单一投影层（2026-11-19 用户裁决）：腾讯补源合并 + MBL 审计源
     # join 后、语料构造前调 apply_trio → 龙头/板块两条叙事链同修（peers 对比段
-    # 同用投影值）。腾讯补源实测值优先于派生（apply_trio 内 tencent_auction 分支）。
+    # 同用投影值）。投影值权威（2026-11-21 sup_live_only 清退，红线 1）：腾讯注入
+    # 项与普通项同语义，有投影 fact → 投影值覆写，无 fact → 原样保留。
     # 纯库读零外呼，dry-run 亦可用；失败降级留痕不阻断投喂（§4.0）。
     # parallel_pending 态冻结未落库 → 投影读既有源（mbl_series 帧/bid/series），
     # 缺位如实披露，不等待不阻断。
@@ -1033,6 +1051,21 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         # 无新集合无双轨；corpusState.trialStrengthState 仍带完整 tstate）
         if tstate.get("marketRegime") is not None:
             selection["marketRegime"] = tstate["marketRegime"]
+        # marketRegime 日级终值档（写路径 A，2026-11-21 用户裁决后续项 6）：
+        # 复用 tstate 已算聚合块（单源 compute_market_regime），不重复计算；
+        # 写失败 advisory 不阻断打标（fail-visible 留痕）。dry-run 零写。
+        if not dry_run:
+            try:
+                write_daily_market_regime(
+                    db, date, block=tstate.get("marketRegime"),
+                    form_tags=tstate.get("formTags"), guard_hits=tstate.get("guardHits"),
+                    caliber=caliber, mapped_n=tstate.get("mappedN"),
+                    universe_n=len(trial_rows),
+                    roster_state={"state": tstate.get("state"),
+                                  "reason": tstate.get("reason")},
+                    src="label_run")
+            except Exception as exc:   # noqa: BLE001 — advisory 留痕
+                print(f"{date} marketRegime 日档写入失败：{exc}（fail-visible 留痕）")
         overlap_trial_n = 0
         trial_new: list[dict] = []
         for tr in trows:

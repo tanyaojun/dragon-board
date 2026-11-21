@@ -172,7 +172,8 @@ absorb 分支零确认伪正例。（2026-11-21 五样本分析注：002579 的 
   **零龙头日也冻结**（评审 2026-11-21 P2-3）：空 rows+marketRegime 落冻结档，
   读口空行也透传（退潮温度计恰在退潮日不缺席）；限制：推送源缺席日
   （auction_push_missing 早退，第三源不单独触发既有裁决）温度计缺席，
-  日级档独立落库需用户裁决（后续项 6）。
+  日级档独立落库需用户裁决（后续项 6，已实施：hotlist_jev_market_regime 日档，
+  推送缺席日独立派生落库）。
 - trialStrength 载荷增量：全入选行 zlMaxDrawdown/pctTailDelta/lastAmount；
   lock 行 jjTurnover/thinRatio；absorb 行 washRatio/zlTailGain（缺=None）。
   排序/软上限不变（absorb 按 pct0925、lock 按末帧委买额）。
@@ -182,7 +183,8 @@ absorb 分支零确认伪正例。（2026-11-21 五样本分析注：002579 的 
 - **触发**：collector（8001）run_jiuyan_loop 三槽 09:30:05 / 09:30:35 / 09:31:05
   （60s tick 粒度，同闸门槽模式）；窗门 [09:30,09:32) 窗外零外呼（重启补跑不
   伪造帧，错过槽=缺席披露）；同槽幂等不重发。观测面块置于龙头打标块之前
-  （评审 P2-4：降低 jev 打标耗时/重试阻塞观测窗概率；残余风险见后续项 5）。
+  （评审 P2-4：降低 jev 打标耗时/重试阻塞观测窗概率；残余风险已由串行解耦
+  关闭——三槽挪独立 asyncio 循环，见后续项 5 实施记录）。
 - **数据源**（裁决 3）：腾讯批量 qt.gtimg（get_auction_snapshot_tencent 增量
   buy1_price/buy1_vol 透传 + force 绕 TTL）；候选=冻结 selection roster 的
   absorb/lock 股（≤10，冻结缺档回退 roster 纯库读重算）。
@@ -220,15 +222,31 @@ absorb 分支零确认伪正例。（2026-11-21 五样本分析注：002579 的 
 
 ### 后续项（登记待积累，不在本轮）
 
-1. absorb 存活率回灌 marketRegime（需历史积累）。
+1. absorb 存活率回灌 marketRegime（需历史积累）→ **日档 outcome 块已预置
+   （2026-11-21 用户裁决，后续项 6 实施）**：hotlist_jev_market_regime 日档
+   outcome 块由盘后回填任务（auction_outcome，双口径 absorbSurvival/t1 溢价
+   分位）增量更新，历史积累后回灌路径已通。
 2. 锯齿/阴跌/对倒硬判阈值再议（样本积累后；阴跌可议打开后窗口/末帧vs后低变体）。
 3. open_check CONF_DROP/CONF_FLOOR 观测校准（首版初值只披露不选股）。
 4. relay 页 openCheck 徽章/marketRegime 温度计 UI（可选，首版数据透传）。
-5. 观测窗与 jev 打标串行耦合残余风险（评审 P2-4）：打标首跑+重试极端耗时
-   （~09:34）仍可挡第 3 槽→当日部分帧缺席（fail-visible 留痕）；彻底解耦需
-   独立 asyncio 任务/定时器（改 scheduler 结构，待裁决）。
-6. 推送源缺席日（auction_push_missing 早退）marketRegime 不落冻结档——日级档
-   独立落库或第三源单独触发需用户裁决（既有「第三源不单独触发」裁决不动）。
+5. 【已实施 2026-11-21 用户裁决，串行解耦】观测窗与 jev 打标串行耦合残余风险
+   （评审 P2-4）：三槽 09:30:05/09:30:35/09:31:05 从 run_jiuyan_loop 串行块挪至
+   collector startup create_task 独立 asyncio 定时循环
+   （run_auction_open_check_loop，同进程同 DB，单写者不变）；窗门
+   [09:30,09:32)/同槽幂等/预算 ≤3 发/lastCallAt 节奏门控原样保留（单源
+   run_open_check_once，tick 层只做槽位决策 _auction_open_check_tick 可测）；
+   打标阻塞不再波及观测窗。开关仅 AUCTION_OPEN_CHECK_ENABLED（不再继承
+   JIUYAN_ENABLED 门）。
+6. 【已实施 2026-11-21 用户裁决，日级终值档】推送源缺席日 marketRegime 缺席：
+   新集合 hotlist_jev_market_regime（_id=date，单源
+   operations/auction_market_regime）为温度计**终值权威**。写路径 A：label run
+   正常路径复用 tstate 聚合块（单源提取 compute_market_regime，selection 冻结
+   档与日档禁第二套）；推送缺席早退日独立派生落库（derive+roster 纯库读零外呼）
+   ——推送源缺席不再连带温度计缺席；终值未覆盖（matched 缺席/过程口径）→
+   pending_terminal 披露档不落伪 0；序列缺席 → absent 档照落。写路径 B：
+   outcome 块盘后回填增量更新（见项 1）。双份语义 docs 明示：selection 冻结档内
+   marketRegime=盘中时点快照，日档=终值，两份写入时点不同非双源；读口/UI/jev
+   消费日档。
 7. 【已实施 2026-11-21】amtAccel 盲区锚点 002579：诊断脚本
    backend/operations/diagnose_auction_disclosure_variants.py（只读纯库读）输出
    两变体全场分布+锚点对照；derive 新增 _pct_low_after_open 原料（打开后 pct
