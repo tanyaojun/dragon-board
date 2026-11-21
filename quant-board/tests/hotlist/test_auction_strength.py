@@ -786,3 +786,42 @@ def test_board_open_mean_gate_boundary_zero_blocks():
     assert out == []
     assert state["boardGateFilteredN"] == 1
     assert state["boardOpenMean"]["机器人"] == 0.0
+
+
+def test_board_gate_multi_membership_any_positive():
+    """裁决 B：多归属任一板块均值>0 即过——弱产业树板+强打标组背书→过。"""
+    from backend.operations.jiuyan_store import COLLECTION_ACTION, action_doc_id
+    db = FakeDb()
+    rows = _form_fixture(db, [
+        ("600100", "absorb", "算力", {"pct0925": 2.0}),    # 产业树=算力（弱）
+        ("600101", "flee", "算力", {"pct0925": -8.2}),     # 算力均值 -3.1
+        ("600102", "absorb", "国产算力", {"pct0925": 6.0}),  # 打标组成员（强板均值 4.0）
+    ])
+    # 600100 同时入当日打标分组「国产算力」（多归属背书）
+    db[COLLECTION_ACTION].docs[action_doc_id(DATE, "final")] = {
+        "_id": action_doc_id(DATE, "final"), "tradingDate": DATE,
+        "fields": [{"name": "国产算力", "stocks": [{"code": "600100"}, {"code": "600102"}]}]}
+    out, state = AS.trial_strength_roster(db, DATE, rows)
+    assert [o["code"] for o in out] == ["600102", "600100"]  # 600100 靠打标组背书过门
+    assert "boardGateFilteredN" not in state
+    assert state["boardOpenMean"]["国产算力"] == 4.0   # (2+6)/2 多归属聚合
+    assert state["boardOpenMean"]["算力"] == -3.1
+    # 透传=最强背书板均值
+    assert out[1]["trialStrength"]["boardOpenMean"] == 4.0
+
+
+def test_board_gate_multi_membership_all_weak_blocks():
+    """多归属全弱板 → 挡外（any 语义不放大通过率）。"""
+    from backend.operations.jiuyan_store import COLLECTION_ACTION, action_doc_id
+    db = FakeDb()
+    rows = _form_fixture(db, [
+        ("600200", "absorb", "算力", {"pct0925": 2.0}),
+        ("600201", "flee", "算力", {"pct0925": -8.2}),
+        ("600202", "flee", "国产算力", {"pct0925": -9.0}),  # 打标组也弱
+    ])
+    db[COLLECTION_ACTION].docs[action_doc_id(DATE, "final")] = {
+        "_id": action_doc_id(DATE, "final"), "tradingDate": DATE,
+        "fields": [{"name": "国产算力", "stocks": [{"code": "600200"}, {"code": "600202"}]}]}
+    out, state = AS.trial_strength_roster(db, DATE, rows)
+    assert out == []                      # 算力 -3.1 / 国产算力 (2-9)/2=-3.5 全弱
+    assert state["boardGateFilteredN"] == 1

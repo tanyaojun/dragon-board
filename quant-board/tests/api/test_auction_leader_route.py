@@ -887,3 +887,19 @@ def test_auction_leaders_market_regime_daily_read_error_trace(client, monkeypatc
         from backend.services.jev import jiuyan_board, jiuyan_industry_root
         jiuyan_board.reset_jiuyan_board_cache()
         jiuyan_industry_root.reset_jiuyan_industry_root_cache()
+
+
+def test_auction_trial_read_label_groups_membership(client):
+    """归属单源沉底（2026-11-21 裁决 B）：读口 rows 透传 labelGroups
+    （当日涨停打标分组多归属），board/bridge/hist 语义不变。"""
+    from backend.operations.jiuyan_store import COLLECTION_ACTION, action_doc_id
+    c, db = client
+    _seed_trial_series(db)
+    db[COLLECTION_ACTION].docs[action_doc_id(DATE, "final")] = {
+        "_id": action_doc_id(DATE, "final"), "tradingDate": DATE,
+        "fields": [{"name": "国产算力", "stocks": [{"code": "600100"}]}]}
+    doc = c.get("/api/hotlist-jev/auction-trial", params={"date": DATE}).json()
+    assert doc["ok"]
+    r = doc["doc"]["rows"]["600100"]
+    assert r.get("labelGroups") == ["国产算力"]
+    assert "labelGroups" not in doc["doc"]["rows"]["600101"]  # 未入组不伪装

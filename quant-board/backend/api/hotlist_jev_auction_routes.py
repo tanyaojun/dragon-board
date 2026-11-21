@@ -502,9 +502,13 @@ def get_auction_trial(date: str | None = None) -> dict[str, Any]:
             root_idx, root_alias = {}, {}
         try:
             from backend.services.jev import jiuyan_board
-            b_idx, b_meta = jiuyan_board.board_index(db)
+            _b_idx, b_meta = jiuyan_board.board_index(db)
+            # 归属单源沉底（2026-11-21 用户裁决 B）：board/bridge/hist/打标组
+            # 统一由 board_attribution 计算（原 inline join 退役，门禁同消费）
+            attr = jiuyan_board.board_attribution(db, rows, date=served)
         except Exception:
-            b_idx, b_meta = {}, {"nodes": 0, "codes": 0, "reason": "jiuyan_board_import_failed"}
+            _b_idx, b_meta = {}, {"nodes": 0, "codes": 0, "reason": "jiuyan_board_import_failed"}
+            attr = {}
         named_rows: dict[str, dict] = {}
         n_name_miss = 0
         n_board_miss = 0
@@ -514,31 +518,15 @@ def get_auction_trial(date: str | None = None) -> dict[str, Any]:
             r["name"] = bridge["names"].get(c6)
             if not r["name"]:
                 n_name_miss += 1
-            r["board"] = b_idx.get(c6)   # 已在 jiuyan_board.board_index 内单点归一到粗桶主名
-            if not r["board"] and bridge["maps"]:
-                bb: list[str] = []
-                for n in _bridge_lookup(r.get("bk_name"), bridge["maps"], bridge["inds"]):
-                    rn = root_idx.get(n) or n   # 桥名归一到粗桶，unmapped 保留原值
-                    if rn and rn not in bb:
-                        bb.append(rn)
-                r["boardBridge"] = bb
+            a = attr.get(c6) or {}
+            r["board"] = a.get("board")   # 已在 board_index 内单点归一到粗桶主名
+            if a.get("boardBridge"):
+                r["boardBridge"] = a["boardBridge"]
+            if a.get("boardHist"):
+                r["boardHist"] = a["boardHist"]
+            if a.get("labelGroups"):
+                r["labelGroups"] = a["labelGroups"]
             named_rows[str(code)] = r
-        # ③ 近 60 日打标链兑底：仅限仍无任何韭研板块归属的股（need 非空且 hist 原料
-        #    非空才扫，最近身位优先；hist 已在 _bridge_maps 内缓存——hist 兜底独立于
-        #    names/映射层故障，只看自身原料，review minor-1）
-        need = {c for c, r in named_rows.items()
-                if not r.get("board") and not r.get("boardBridge")}
-        if need and bridge["hist"]:
-            hist = _bridge_hist(bridge["hist"], need)
-            for c in need:
-                if hist.get(c):
-                    seen: list[str] = []
-                    for n in hist[c]:
-                        rn = root_alias.get(n, n)   # 同义归一到主名（粗桶口径统一）
-                        if rn and rn not in seen:
-                            seen.append(rn)
-                    if seen:
-                        named_rows[c]["boardHist"] = seen
         unmapped_bk: set[str] = set()
         try:   # 事件桶词表单源（review minor-4）：与 _bridge_hist/_root_event_buckets 同用 VOTE_EXCLUDE
             from backend.services.jev.jiuyan_industry_root import VOTE_EXCLUDE as _EXCL

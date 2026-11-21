@@ -236,3 +236,77 @@ def _bridge_hist(hist: list, need: set[str]) -> dict[str, list[str]]:
                     if nm not in out[c]:
                         out[c].insert(0, nm)   # 同日多组：后组插前（fields 逆序优先，后组为更新身位）
     return out
+
+
+# ── 板块归属单源（2026-11-21 沉底：读口 inline join 迁此，用户裁决 B 多归属门）──
+
+def board_attribution(db: Any, rows: dict, date: str | None = None) -> dict[str, dict]:
+    """{code6: {board, boardBridge, boardHist, labelGroups}} 板块归属单源。
+
+    ① board=韭研产业树粗桶主名（board_index 单点归一）；② 产业树未收录→
+    板块名称桥（_bridge_lookup + root_index 粗桶归一，unmapped 保留原值）；
+    ③ 仍无归属→近 60 日打标链兑底（_bridge_hist + root_alias 归一）；
+    ④ labelGroups=当日涨停打标分组（date  given 且 action doc 在场；事件桶
+    VOTE_EXCLUDE 排除；final 优先 midday 回落）。读口/门禁/工作台板块聚合
+    共用本集合（红线 1 单源；原读口 inline 与前端叠加两套实现退役合一）。
+    打标组读失败降级空列表（board/bridge/hist 仍在，fail-visible 由门计数）。
+    """
+    from backend.services.jev import jiuyan_industry_root
+    bridge = _bridge_maps(db)
+    try:
+        root_idx = jiuyan_industry_root.root_index(db)
+        root_alias = jiuyan_industry_root.root_alias_map(db)
+    except Exception:
+        root_idx, root_alias = {}, {}
+    try:
+        b_idx, _meta = board_index(db)
+    except Exception:
+        b_idx = {}
+    out: dict[str, dict] = {}
+    for code, row in (rows or {}).items():
+        r = row or {}
+        c6 = str(code)[-6:]
+        b = b_idx.get(c6)
+        bb: list[str] = []
+        if not b and bridge.get("maps"):
+            for n in _bridge_lookup(r.get("bk_name"), bridge["maps"], bridge["inds"]):
+                rn = root_idx.get(n) or n
+                if rn and rn not in bb:
+                    bb.append(rn)
+        out[c6] = {"board": b, "boardBridge": bb, "boardHist": [], "labelGroups": []}
+    need = {c for c, a in out.items() if not a["board"] and not a["boardBridge"]}
+    if need and bridge.get("hist"):
+        hist = _bridge_hist(bridge["hist"], need)
+        for c in need:
+            seen: list[str] = []
+            for n in hist.get(c) or []:
+                rn = root_alias.get(n, n)
+                if rn and rn not in seen:
+                    seen.append(rn)
+            out[c]["boardHist"] = seen
+    if date:
+        try:
+            from backend.operations.jiuyan_store import get_action_doc
+            from backend.services.jev.jiuyan_industry_root import VOTE_EXCLUDE
+            doc = get_action_doc(db, date, "final") or get_action_doc(db, date, "midday")
+            for f in (doc or {}).get("fields") or []:
+                name = f.get("name")
+                if not name or name in VOTE_EXCLUDE:
+                    continue
+                for s in f.get("stocks") or []:
+                    c6 = str(s.get("code") or "")[-6:]
+                    if c6 in out and name not in out[c6]["labelGroups"]:
+                        out[c6]["labelGroups"].append(name)
+        except Exception:
+            pass
+    return out
+
+
+def membership_boards(entry: dict) -> list[str]:
+    """多归属并集去重（门 any>0 / 板块均值聚合口径；一股计多板各一次）。"""
+    seen: list[str] = []
+    for b in ([entry.get("board")] + list(entry.get("labelGroups") or [])
+              + list(entry.get("boardBridge") or []) + list(entry.get("boardHist") or [])):
+        if b and b not in seen:
+            seen.append(b)
+    return seen

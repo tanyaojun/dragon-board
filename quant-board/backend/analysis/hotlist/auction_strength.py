@@ -434,22 +434,31 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
         state["mblGateFilteredN"] = mbl_n
     _mbl_passed = [r for r in _qual if r.get("open0925Src") == "mbl_terminal"]
     # 板块开盘涨幅均值门（2026-11-21 用户裁决：环境门简化版=MBL 在池后
-    # 再加「板块开盘涨幅均值>0」；语义=工作台板块表同名列（板块成员
-    # 09:25 开盘涨幅平均，缺值不计入）。后端单源=mapped 行按 board 单归属
-    # 聚合 terminal_pct(pct0925) 均值（前端列为多归属展示口径，不构成
-    # 判据并行源）；均值缺（板块无有效终值）≠≤0，不伪装负值，挡外+
-    # 计数披露，boardOpenMean 全量透出供审计。更严版（板块成交额阈值）
-    # 待历史回测裁决，本轮不设。
+    # 再加「板块开盘涨幅均值>0」；**裁决 B：多归属任一板块均值>0 即过**
+    # （与工作台板块表视觉口径一致：一股计多板各一次）。语义=板块成员
+    # 09:25 开盘涨幅平均，缺值不计入。单源=jiuyan_board.board_attribution
+    # （打标组+产业树+桥+hist 并集，读口同消费）；聚合宇宙=全试盘行按
+    # 多归属展开；均值缺（板块无有效终值）≠≤0 不伪装；无任何>0 归属板
+    # 挡外+boardGateFilteredN 计数，boardOpenMean 全量透出供审计。
+    # 更严版（板块成交额阈值）回测无区分度（预登记 §10.4），不设。
+    from backend.services.jev.jiuyan_board import (
+        board_attribution, membership_boards)
+    _attr = board_attribution(db, {r["code"]: r for r in rows}, date=date)
     _bp: dict[str, list[float]] = {}
-    for r in mapped:
+    for r in rows:
         p = fnum(r.get("terminal_pct"))
-        if p is not None:
-            _bp.setdefault(r["board"], []).append(p)
+        if p is None:
+            continue
+        for b in membership_boards(_attr.get(r["code"], {})):
+            _bp.setdefault(b, []).append(p)
     board_open_mean = {b: round(sum(v) / len(v), 4) for b, v in _bp.items()}
     state["boardOpenMean"] = board_open_mean
-    picked = [r for r in _mbl_passed
-              if board_open_mean.get(r["board"]) is not None
-              and board_open_mean[r["board"]] > 0]
+
+    def _board_gate_ok(r: dict) -> bool:
+        return any(board_open_mean.get(b) is not None and board_open_mean[b] > 0
+                   for b in membership_boards(_attr.get(r["code"], {})))
+
+    picked = [r for r in _mbl_passed if _board_gate_ok(r)]
     board_n_filtered = len(_mbl_passed) - len(picked)
     if board_n_filtered:
         state["boardGateFilteredN"] = board_n_filtered
@@ -466,7 +475,10 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
                       "caliber": caliber,
                       "pct0925": r.get("terminal_pct"),
                       "open0925Src": r.get("open0925Src"),
-                      "boardOpenMean": board_open_mean.get(r["board"]),
+                      "boardOpenMean": max(
+                          (board_open_mean[b] for b in membership_boards(
+                              _attr.get(r["code"], {}))
+                           if board_open_mean.get(b) is not None), default=None),
                       "openTs": r.get("openTs"),
                       "amtAccel": r.get("amtAccel"),
                       # 骗炮形态披露原料（2026-11-21 形态全集：锯齿/阴跌降级
