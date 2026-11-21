@@ -422,9 +422,10 @@ def test_get_trial_roster_labelmissing(client):
         assert rows["600102"]["trialStrength"]["rank"] == 1
         assert rows["600102"]["trialStrength"]["formTag"] == "absorb"
         assert rows["600102"]["name"] == "丙"
-        assert "600103" in rows                        # 每板前三退役（pct0925 6.5 末位）
-        # 推送缺档 600327 + 4 trial = 5；已打标 603135 不重复
-        assert doc["nodeFilter"]["labelMissingRows"] == 5
+        # 每板前三复活（2026-11-21 旧方案门链）：600103（65% 板内第 4）被 cap 挡
+        assert "600103" not in rows
+        # 推送缺档 600327 + 3 trial = 4；已打标 603135 不重复
+        assert doc["nodeFilter"]["labelMissingRows"] == 4
         assert "trialRosterError" not in doc["nodeFilter"]
     finally:
         from backend.services.jev import jiuyan_board, jiuyan_industry_root

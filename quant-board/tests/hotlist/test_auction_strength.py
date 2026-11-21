@@ -129,15 +129,15 @@ def test_row_basis_st_probe_and_preseal():
 # ── roster：form_tag 形态判据选龙（2026-11-20 晚用户裁决，旧判据退役）──────
 
 def _crow(code, tag="absorb", board=None, **kw):
-    """候选行夹具：tag→form_tag 原料自动配齐；kw 覆写任意字段。
-
-    absorb 原料：maxBidPct 10.01（曾涨停）+ openZl 4.7e7 + last 6.0e7（撤幅 0）
-    + pct0925 1.04（>-2）+ amtAccel 3.5（≥2）。lock：pct0925=10.0。
-    flee：openZl=None 全窗撤幅 79%。none：maxBidPct=9.5（未涨停）。"""
+    """候选行夹具：tag→form_tag 原料自动配齐（tag 仅披露，不再决定入选）；
+    kw 覆写任意字段。默认值满足新门链（2026-11-21 旧方案复活）：
+    pct0925=6.0（60%→mid50_95）+ jj_amount=3e8（单股板 Σ=中热档）
+    + mbl_terminal 在池。lock：pct0925=9.0（90% 甜区）+大委买额。
+    flee：pct0925=-8.2（low 档，新门下也挡外）。none：pct0925 缺位。"""
     base = {"maxBidPct": 10.01, "openZlAmount": 4.7e7, "max_amount": 5.8e7,
-            "last_amount": 6.0e7, "pct0925": 1.04, "amtAccel": 3.5,
-            "jj_amount": 5e7, "percent": 5.0,
-            # 默认 MBL 在池终值（生产形态合格股两日全 mbl_terminal，夹具与
+            "last_amount": 6.0e7, "pct0925": 6.0, "amtAccel": 3.5,
+            "jj_amount": 1e8, "percent": 5.0,
+            # 默认 MBL 在池终值（生产合格股两日全 mbl_terminal，夹具与
             # 真实分布一致）；门禁专项测试用 kw 覆写 tencent_open/None
             "open0925Src": "mbl_terminal"}
     if tag == "lock":
@@ -145,7 +145,7 @@ def _crow(code, tag="absorb", board=None, **kw):
     elif tag == "flee":
         base.update(openZlAmount=None, pct0925=-8.2, amtAccel=None, last_amount=1.8e7)
     elif tag == "none":
-        base.update(maxBidPct=9.5)
+        base.pop("pct0925")
     base.update(kw)
     return {"code": code, "bk_name": board or (code + "板"), **base}
 
@@ -164,7 +164,8 @@ def _form_fixture(db, spec):
 
 
 def test_roster_absorb_and_lock_selected():
-    """absorb（买入主标）与 lock（确认信号）入榜；flee/None 排除；absorb 优先排序。"""
+    """新门链（2026-11-21 旧方案复活）：mid50_95+中热额档选股；formTag 仅披露
+    （lock 撬合涨停=top95 挡外、flee 深低开=low 挡外、none 终值缺挡外）。"""
     db = FakeDb()
     rows = _form_fixture(db, [
         ("600101", "absorb", "机器人"),
@@ -174,37 +175,41 @@ def test_roster_absorb_and_lock_selected():
         ("600104", "absorb", "国产算力", {"pct0925": 2.5}),
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows)
-    assert state["selectedN"] == 3
-    assert [(r["code"], r["trialStrength"]["formTag"]) for r in out] == [
-        ("600104", "absorb"), ("600101", "absorb"), ("600100", "lock")]
+    assert state["selectedN"] == 1
+    assert [(r["code"], r["trialStrength"]["formTag"]) for r in out] == [("600101", "absorb")]
     assert out[0]["trialStrength"]["rank"] == 1
+    # formTag 保留披露计数（选股退役但打标照算）
     assert state["formTags"]["flee"] == 1 and state["formTags"]["absorb"] == 2
+    assert state["formTags"]["lock"] == 1 and state["formTags"][None] == 1
 
 
 def test_roster_absorb_sorted_by_pct0925_lock_by_last_amount():
+    """新门链：全局 jjRatio 降序；lock（拢合涨停=top95）挡外不参与排序。"""
     db = FakeDb()
     rows = _form_fixture(db, [
-        ("600101", "absorb", "机器人", {"pct0925": 0.5}),
-        ("600100", "absorb", "机器人", {"pct0925": 3.0}),    # 浅回落更强 → 排前
-        ("600103", "lock", "机器人", {"last_amount": 1.0e8}),
-        ("600102", "lock", "机器人", {"last_amount": 2.5e8}),  # 封单大 → 排前
+        ("600101", "absorb", "机器人", {"pct0925": 6.0}),   # 60%
+        ("600100", "absorb", "机器人", {"pct0925": 7.0}),   # 70% → 排前
+        ("600103", "absorb", "机器人", {"pct0925": 8.5}),   # 85% → 最前
+        ("600102", "lock", "机器人"),                        # 100% top95 → 挡外
     ])
     out, _ = AS.trial_strength_roster(db, DATE, rows)
-    assert [r["code"] for r in out] == ["600100", "600101", "600102", "600103"]
-    assert out[2]["trialStrength"]["formTag"] == "lock"
+    assert [r["code"] for r in out] == ["600103", "600100", "600101"]
+    assert out[0]["trialStrength"]["jjRatio"] == 85.0
+    assert all(r["trialStrength"]["jjtier"] == "mid50_95" for r in out)
 
 
 def test_roster_max_total_truncation_absorb_priority():
-    """软上限截断：absorb 优先保留（旧 jj_ratio 全局降序退役）。"""
+    """软上限截断：jjRatio 全局降序保留（旧 form 优先级退役）。"""
     db = FakeDb()
     rows = _form_fixture(db, [
-        ("600101", "lock", "机器人", {"last_amount": 3.0e8}),
-        ("600100", "absorb", "机器人"),
-        ("600102", "absorb", "国产算力", {"pct0925": 2.0}),
+        ("600101", "absorb", "机器人", {"pct0925": 6.0}),
+        ("600100", "absorb", "机器人", {"pct0925": 7.0}),
+        ("600102", "absorb", "机器人", {"pct0925": 8.5}),
+        ("600103", "absorb", "机器人", {"pct0925": 9.0}),   # 90% 甜区内
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows, max_total=2)
     assert state["cap"] == 2 and state["truncatedN"] == 1
-    assert [r["code"] for r in out] == ["600102", "600100"]   # pct0925 降序（2.0>1.04），lock 截断
+    assert [r["code"] for r in out] == ["600103", "600102"]   # ratio 降序 top2
 
 
 def test_roster_empty_trial_absent():
@@ -222,14 +227,15 @@ def test_roster_no_qualified_not_error():
     _seed_tree(db, "冷板", ["600300"])
     out, state = AS.trial_strength_roster(db, DATE, {"600300": _crow("600300", "none")})
     assert out == [] and state["state"] == "ok"
-    assert state["selectedN"] == 0 and state["reason"] == "no_qualified"
+    # none 夹具=终值缺位 → 判据不可判（fail-visible 语义，非门挡外）
+    assert state["selectedN"] == 0 and state["reason"] == "jj_undecidable_no_terminal"
     assert state["mappedN"] == 1
 
 
 def test_roster_retired_tier_params_ignored():
     """退役参数 tier/max_per_board 兼容保留：传旧值不炸、不影响判据。"""
     db = FakeDb()
-    rows = _form_fixture(db, [("600100", "absorb", "机器人")])
+    rows = _form_fixture(db, [("600100", "absorb", "机器人", {"jj_amount": 3e8})])
     out, _ = AS.trial_strength_roster(db, DATE, rows, tier="strict", max_per_board=3)
     assert [r["code"] for r in out] == ["600100"]
 
@@ -243,11 +249,11 @@ def test_roster_bridge_mapping():
     db["jiuyan_industry_root_mapping"].docs["机器人产业"] = {
         "_id": "机器人产业", "rootName": "机器人"}
     rows = {"601000": _crow("601000", "absorb", bk_name="机器人概念"),
-            "601001": _crow("601001", "absorb", bk_name="机器人概念", pct0925=2.0)}
+            "601001": _crow("601001", "absorb", bk_name="机器人概念", pct0925=7.0)}
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert state["mappedN"] == 2 and state["unmappedN"] == 0
     assert [(r["code"], r["board"], r["trialStrength"]["rank"]) for r in out] == [
-        ("601001", "机器人", 1), ("601000", "机器人", 2)]   # pct0925 降序
+        ("601001", "机器人", 1), ("601000", "机器人", 2)]   # jjRatio 降序（70%>60%）
 
 
 def test_roster_hist_fallback_mapping():
@@ -255,7 +261,7 @@ def test_roster_hist_fallback_mapping():
     db["jiuyan_action"].docs["2026-11-12:final"] = {
         "_id": "2026-11-12:final", "tradingDate": "2026-11-12",
         "fields": [{"name": "机器人", "stocks": [{"code": "602000"}]}]}
-    rows = {"602000": _crow("602000", "absorb")}
+    rows = {"602000": _crow("602000", "absorb", jj_amount=3e8)}
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert state["mappedN"] == 1 and state["unmappedN"] == 0
     assert out[0]["board"] == "机器人" and out[0]["trialStrength"]["rank"] == 1
@@ -265,7 +271,7 @@ def test_roster_names_joined_from_stock_names():
     db = FakeDb()
     _seed_tree(db, "机器人", ["600100"])
     db["stock_names"].docs["600100"] = {"code": "600100", "name": "甲"}
-    out, _ = AS.trial_strength_roster(db, DATE, {"600100": _crow("600100", "absorb")})
+    out, _ = AS.trial_strength_roster(db, DATE, {"600100": _crow("600100", "absorb", jj_amount=3e8)})
     assert out[0]["name"] == "甲"
 
 
@@ -302,18 +308,18 @@ def test_roster_st_name_fix_form_tag():
 
 
 def test_roster_st_filtered_20261121():
-    """ST 过滤（2026-11-21 用户裁决）：ST 形态合格股（lock）也被剔出榜，
-    stFilteredN 计数披露；对照非 ST 股正常入选。"""
+    """ST 过滤：ST 股出榜前剔除 stFilteredN 计数披露；对照非 ST 股入选
+    （新门链：lock top95 挡外，对照股改 absorb 甜区行）。"""
     db = FakeDb()
     _seed_tree(db, "机器人", ["600100", "600101"])
     db["stock_names"].docs["600100"] = {"code": "600100", "name": "*ST香雪"}
     db["stock_names"].docs["600101"] = {"code": "600101", "name": "盛剑科技"}
-    rows = {"600100": _crow("600100", "lock"),   # 形态合格（lock）但 ST → 剔除
-            "600101": _crow("600101", "lock")}
+    rows = {"600100": _crow("600100", "lock"),          # ST → 剔除（先于门链）
+            "600101": _crow("600101", "absorb")}        # 非ST 甜区 → 入选
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert [r["code"] for r in out] == ["600101"]
     assert state["stFilteredN"] == 1
-    assert state["formTags"]["lock"] == 2   # 形态层仍计数（过滤在出榜层）
+    assert state["formTags"]["lock"] == 1   # 形态层仍计数（打标不受选股退役影响）
 
 
 def test_roster_bridge_degraded_fail_visible(monkeypatch):
@@ -330,7 +336,7 @@ def test_roster_bridge_degraded_fail_visible(monkeypatch):
 
     monkeypatch.setattr(jiuyan_board, "_bridge_maps", degraded)
     rows = {"600100": _crow("600100", "absorb"),
-            "600101": _crow("600101", "absorb", pct0925=2.0)}
+            "600101": _crow("600101", "absorb", pct0925=7.0)}
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert state["bridgeDegraded"] == {"stock_names": "stock_names:RuntimeError"}
     assert state["selectedN"] == 2
@@ -341,7 +347,7 @@ def test_roster_negative_max_total_clamped():
     """负 max_total → 钳 0（截断记账不得虚增/负切片）。"""
     db = FakeDb()
     rows = _form_fixture(db, [("600100", "absorb", "机器人"),
-                              ("600101", "absorb", "机器人", {"pct0925": 2.0})])
+                              ("600101", "absorb", "机器人", {"pct0925": 7.0})])
     out, state = AS.trial_strength_roster(db, DATE, rows, max_total=-2)
     assert out == []
     assert state["cap"] == 0 and state["truncatedN"] == 2
@@ -349,12 +355,12 @@ def test_roster_negative_max_total_clamped():
 
 
 def test_roster_nan_row_excluded_not_misincluded():
-    """NaN 委买/涨幅 → form_tag 原料缺 → None 排除（不硬判不误纳）。"""
+    """NaN 涨幅 → 终值缺位排除（不硬判不误纳）；非 NaN 甜区行 jjRatio 降序。"""
     db = FakeDb()
     _seed_tree(db, "机器人", ["600100", "600101", "600102"])
     rows = {"600100": _crow("600100", "absorb"),
-            "600101": _crow("600101", "absorb", pct0925=2.0),
-            "600102": _crow("600102", "absorb", maxBidPct=float("nan"))}
+            "600101": _crow("600101", "absorb", pct0925=7.0),
+            "600102": _crow("600102", "absorb", pct0925=float("nan"))}
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert [r["code"] for r in out] == ["600101", "600100"]
     assert state["formTags"][None] == 1
@@ -366,15 +372,15 @@ def test_roster_terminal_caliber_universe():
     """终值口径榜：宇宙=pct0925 在场子集；form_tag 在终值上判定；掉池股有终值行即保留。"""
     db = FakeDb()
     rows = _form_fixture(db, [
-        ("600100", "absorb", "机器人"),                                  # 有终值 → absorb
-        ("600101", "absorb", "机器人", {"pct0925": None}),              # 无终值 → None
-        ("600102", "lock", "国产算力"),                                  # 有终值 → lock
+        ("600100", "absorb", "机器人"),                                  # 有终值 → 甜区合格
+        ("600101", "absorb", "机器人", {"pct0925": None}),              # 无终值 → 缺位挡外
+        ("600102", "lock", "国产算力", {"jj_amount": 3e8}),              # 拢合涨停 → top95 挡外
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
     assert state["caliber"] == "terminal"
     assert state["terminalUniverseN"] == 2 and state["terminalExcludedN"] == 1
-    assert [r["code"] for r in out] == ["600100", "600102"]
-    assert out[0]["trialStrength"]["formTag"] == "absorb"
+    assert [r["code"] for r in out] == ["600100"]
+    assert state["jjTierFilteredN"] == 1     # 600102 top95（拢合涨停非甜区）
     assert all(r["trialStrength"]["caliber"] == "terminal" for r in out)
 
 
@@ -387,7 +393,7 @@ def test_roster_process_no_terminal_undecidable():
     out, state = AS.trial_strength_roster(db, DATE, rows)   # 默认 process
     assert out == []
     assert state["terminalAbsentN"] == 2
-    assert state["reason"] == "form_undecidable_no_terminal"
+    assert state["reason"] == "jj_undecidable_no_terminal"
     assert state["formTags"][None] == 2
 
 
@@ -559,18 +565,14 @@ def test_roster_guard_hits_and_lock_disclosure():
     out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
     assert state["guardHits"] == {"thin": 1}
     assert state["guardsDisclosureOnly"] == ["saw", "slope", "wash"]
-    assert state["selectedN"] == 2
+    # 新门链：lock（top95）挡外仅 600101 甜区入选；lock 披露改经 state 验证
+    assert state["selectedN"] == 1
     by_code = {r["code"]: r["trialStrength"] for r in out}
-    lock_ts = by_code["600100"]
-    assert lock_ts["jjTurnover"] == 1.55
-    assert lock_ts["thinRatio"] == pytest.approx(2.29e8 / 1.42e9)
-    assert lock_ts["zlMaxDrawdown"] == 43.2
-    assert lock_ts["lastAmount"] == 2.29e8
+    assert "600100" not in by_code
+    assert state["lockTurnoverStats"] == {"n": 1, "median": 1.55, "max": 1.55}
     assert "jjTurnover" not in by_code["600101"]   # 换手披露仅 lock 行（裁决 2）
     assert by_code["600101"]["zlMaxDrawdown"] is None   # 缺=None 不伪装
-    # lock 行换手统计（含被 thin 守卫降 flee 前的 lock 标签行？——统计口径=
-    # formTag 终值 lock 行；600102 已 flee 不入）
-    assert state["lockTurnoverStats"] == {"n": 1, "median": 1.55, "max": 1.55}
+    assert state["formTags"]["lock"] == 1 and state["formTags"]["flee"] == 1  # 600102 thin→flee
 
 
 def test_roster_market_regime_20261121():
@@ -593,13 +595,14 @@ def test_roster_market_regime_20261121():
     assert mr["lockShare"] == pytest.approx(1 / 3)  # 终值 lock 1 / 曾涨停 3
     dd100 = (2.87e8 - 2.29e8) / 2.87e8 * 100
     dd102 = (3.5e7 - 3.35e7) / 3.5e7 * 100
-    # mapped 4 行端点 dd：[0(absorb), dd100, dd102, 0(none 未涨停也有 dd)]
-    assert mr["ddMedian"] == pytest.approx(dd102 / 2)
-    assert mr["ddP75"] == pytest.approx(dd102 + (dd100 - dd102) * 0.25)
+    # 有效 dd 2 行（600103 none 终值缺不计；600101 max<last 撤幅负不计）：
+    # [dd102, dd100]
+    assert mr["ddMedian"] == pytest.approx(dd102)
+    assert mr["ddP75"] == pytest.approx(dd102 + (dd100 - dd102) * 0.5)
     assert mr["guardHitsTotal"] == 1               # thin 命中 1（600102）
-    assert mr["jjTurnoverMedian"] == pytest.approx((1.55 + 1.58) / 2)  # 4 值中位
+    assert mr["jjTurnoverMedian"] == pytest.approx(1.58)  # 4 值线性插值 i=2 → s[2]
     assert mr["lockMddMax"] == 43.2                # 锯齿披露积累锚
-    assert state["selectedN"] == 2
+    assert state["selectedN"] == 1                 # 新门：仅 600101 甜区入选
 
 
 def test_roster_market_regime_empty_universe_absent():
@@ -675,8 +678,8 @@ def test_form_tag_absorb_rescue_002579():
 
 
 def test_roster_rescue_selection_002579_rank():
-    """roster 层兜底入选+排序：002579（兜底 absorb，撮合 2.55）按撮合涨幅
-    降序排在 002771（主门 absorb，1.04）之前 rank1；603324 lock 随后。"""
+    """兜底 absorb 退役后仅披露不入选（form 不参与选股）：002771 甜区行入选；
+    002579（撮合 2.55→low 档）与 603324（lock top95）被新门挡外，打标照算。"""
     db = FakeDb()
     _seed_tree(db, "PCB", ["002579"])
     _seed_tree(db, "算力", ["002771"])
@@ -684,14 +687,14 @@ def test_roster_rescue_selection_002579_rank():
     rows = {
         "002579": _crow("002579", "absorb", pct0925=2.55, openZlAmount=1.136e7,
                         last_amount=1.016e7, max_amount=1.647e8, amtAccel=None,
-                        amtTail=3.764e7, pctRebound=1.48),
-        "002771": _crow("002771", "absorb"),
-        "603324": _crow("603324", "lock"),
+                        amtTail=3.764e7, pctRebound=1.48, jj_amount=3e8),
+        "002771": _crow("002771", "absorb", jj_amount=3e8),
+        "603324": _crow("603324", "lock", jj_amount=3e8),
     }
     out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
-    assert [o["code"] for o in out] == ["002579", "002771", "603324"]
-    assert out[0]["trialStrength"]["formTag"] == "absorb"
-    assert state["formTags"]["absorb"] == 2
+    assert [o["code"] for o in out] == ["002771"]
+    assert state["formTags"]["absorb"] == 2        # 兜底打标照算（披露层）
+    assert state["jjTierFilteredN"] == 2           # 002579 low + 603324 top95
 
 
 # ── MBL 在池终值门禁（2026-11-21 用户裁决）──────────────────────────────
@@ -730,7 +733,7 @@ def test_form_tag_mbl_gate_no_count_when_all_in_pool():
     db = FakeDb()
     rows = _form_fixture(db, [
         ("600300", "absorb", "机器人"),
-        ("600301", "lock", "机器人"),
+        ("600301", "absorb", "机器人", {"pct0925": 7.0}),
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert len(out) == 2 and "mblGateFilteredN" not in state
@@ -746,13 +749,13 @@ def test_board_open_mean_gate_blocks_weak_board():
     rows = _form_fixture(db, [
         ("600100", "absorb", "机器人", {"pct0925": 2.0}),
         ("600101", "flee", "机器人", {"pct0925": -8.2}),   # 成员拉低均值→-3.1
-        ("600102", "absorb", "算力", {"pct0925": 3.0}),    # 算力均值 3.0 通过
+        ("600102", "absorb", "算力", {"pct0925": 6.0, "jj_amount": 3e8}),  # 均值 6.0 过+中热档
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert [o["code"] for o in out] == ["600102"]
-    assert state["boardGateFilteredN"] == 1
+    assert state["boardGateFilteredN"] == 2   # 600100+600101 挡外统计=mbl 后全集
     assert state["boardOpenMean"]["机器人"] == -3.1
-    assert out[0]["trialStrength"]["boardOpenMean"] == 3.0
+    assert out[0]["trialStrength"]["boardOpenMean"] == 6.0
 
 
 def test_board_open_mean_gate_missing_not_faked_negative():
@@ -766,12 +769,12 @@ def test_board_open_mean_gate_missing_not_faked_negative():
     # 用 kw 覆写 terminal 前原料使 form=lock 但 terminal_pct 缺不可行（lock
     # 需 pct0925≥lim）；改验混合板块：一股有效一股缺，缺值不计入均值。
     rows = _form_fixture(db, [
-        ("600200", "absorb", "机器人", {"pct0925": 2.0}),
+        ("600200", "absorb", "机器人", {"pct0925": 6.0, "jj_amount": 3e8}),
         ("600201", "none", "机器人", {"pct0925": None}),   # 缺值不计入
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert [o["code"] for o in out] == ["600200"]
-    assert state["boardOpenMean"]["机器人"] == 2.0   # 非 (2+0)/2
+    assert state["boardOpenMean"]["机器人"] == 6.0   # 非 (6+0)/2
     assert "boardGateFilteredN" not in state
 
 
@@ -784,7 +787,7 @@ def test_board_open_mean_gate_boundary_zero_blocks():
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert out == []
-    assert state["boardGateFilteredN"] == 1
+    assert state["boardGateFilteredN"] == 2   # 挡外统计=mbl 后全集（含 flee 行）
     assert state["boardOpenMean"]["机器人"] == 0.0
 
 
@@ -802,12 +805,14 @@ def test_board_gate_multi_membership_any_positive():
         "_id": action_doc_id(DATE, "final"), "tradingDate": DATE,
         "fields": [{"name": "国产算力", "stocks": [{"code": "600100"}, {"code": "600102"}]}]}
     out, state = AS.trial_strength_roster(db, DATE, rows)
-    assert [o["code"] for o in out] == ["600102", "600100"]  # 600100 靠打标组背书过门
-    assert "boardGateFilteredN" not in state
+    # 600100 靠打标组背书过均值门，但个股甜区门（2.0→low）挡外——多归属只放
+    # 环境门，不放个股门
+    assert [o["code"] for o in out] == ["600102"]
+    assert state["boardGateFilteredN"] == 1 and state["jjTierFilteredN"] == 1
     assert state["boardOpenMean"]["国产算力"] == 4.0   # (2+6)/2 多归属聚合
     assert state["boardOpenMean"]["算力"] == -3.1
-    # 透传=最强背书板均值
-    assert out[1]["trialStrength"]["boardOpenMean"] == 4.0
+    # 透传=最强背书板均值（600102 归属算力+国产算力，最强=国产算力 4.0）
+    assert out[0]["trialStrength"]["boardOpenMean"] == 4.0
 
 
 def test_board_gate_multi_membership_all_weak_blocks():
@@ -824,4 +829,4 @@ def test_board_gate_multi_membership_all_weak_blocks():
         "fields": [{"name": "国产算力", "stocks": [{"code": "600200"}, {"code": "600202"}]}]}
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert out == []                      # 算力 -3.1 / 国产算力 (2-9)/2=-3.5 全弱
-    assert state["boardGateFilteredN"] == 1
+    assert state["boardGateFilteredN"] == 3   # 挡外统计=mbl 后全集

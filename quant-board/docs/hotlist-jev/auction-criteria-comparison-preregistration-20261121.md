@@ -362,3 +362,31 @@ decrease（撤减，strict）∧ 每板 jj_ratio 前三。jp=jj_percent（termin
 +1.43 vs tr -1.03=正收益又属不可买一字板）。分月无稳定正月。
 结论：列位/口径未定案前不下「绝技证伪」结论（红线 9：禁盲猜归因）；
 待用户确认高峰额数据来源与胜率口径（买卖点/宇宙）后重跑。
+
+## 14. 生产判据重写实施（2026-11-21 用户裁决：form_tag 选股退役，换旧方案门链）
+
+### 14.1 新门链（auction_strength.trial_strength_roster 单源重写）
+
+资格链逐级 fail-visible：① ST 过滤（stFilteredN）→ ② MBL 在池门
+（open0925Src==mbl_terminal，mblGateFilteredN）→ ③ 板块均值门（多归属
+any>0，boardGateFilteredN）→ ④ **中热额档**（板块 Σjj_amount∈[2e8,5e8)
+多归属 any，hotTierFilteredN；常量 MID_HOT_LO/HI）→ ⑤ **mid50_95 相对
+甜区**（jj_tier_ratio 单源：jp=terminal_pct，denom=preseal?pre_percent:limit，
+jjTierFilteredN）→ ⑥ 每板前三（主板单归属 jjRatio 降序，perBoardCappedN，
+ROSTER_MAX_PER_BOARD=3）→ 全局 jjRatio 降序 rank。max_total 软上限保留。
+
+- **form_tag 选股退役**：absorb/lock/flee 不再参与选股；打标照算保留
+  披露（formTags/guardHits/marketRegime/lockTurnoverStats 不动，derive
+  层零改动，风控/温度计职能不受影响）。002579 兜底同理转披露。
+- 板块额聚合口径修正：terminal 口径下用过滤前全行（full_rows，旧合同
+  board_amt=全板试盘股求和，缺终值行也占板额）。
+- trialStrength 透传新增 jjRatio/jjtier/boardAmt/btier；boardOpenMean
+  多归属最强背书保留。
+- reason 语义：process 口径全缺终值 → jj_undecidable_no_terminal。
+- 测试：strength 48（夹具适配新门：默认 pct0925=6.0/jj_amount=1e8/mbl 在池；
+  form 选股断言改披露断言+新门链断言）+ route 42（每板前三复活断言）全过；
+  扩面 1738 passed。
+- **两日重算（生产库）**：11-20 空榜（st8/mbl89/board50/hot2/jj2 逐级挡，
+  算力板额出中热档）；11-19 仅 002197 证通电子（absorb 67.1%，算力板额
+  4.19e8 中热）——符合 §12 strict 日均 ~2 股/38% 天空榜分布，选股显著收紧。
+- `auction-form-tag-selection-20261120.md` 头部已标作废（保留为历史档案）。

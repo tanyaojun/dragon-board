@@ -5,7 +5,7 @@
   姿态×板块均值门全废；新判据=竞价形态三分类 form_tag 单源，本模块承载）：
   absorb（承接型，买入主标）与 lock（锁死型，龙头确认信号，可能买不进）入榜，
   absorb 优先排序；flee/None 排除。判据依赖撮合终值 pct0925——硬闸门 process
-  口径（终值未到）下全 None → 0 候选 + reason=form_undecidable_no_terminal
+  口径（终值未到）下全 None → 0 候选 + reason=jj_undecidable_no_terminal
   （fail-visible，不伪装替代判据）。run() 与读口共用单一实现。
 
 单一事实源（AGENTS §1.2-1；2026-11-18 raw 退役 sweep：原 bre 评估脚本共享纯函数
@@ -25,7 +25,7 @@ fail-visible：trial_rows 缺/空 → 整源缺席 + reason（双源不受影响
 
 分层出榜（2026-11-20 用户裁决任务 C，收敛只发生在排序/出榜层）：
 - caliber="process"（过程口径）：宇宙=全试盘行，终值未到 → form_tag 全 None
-  → 0 候选 + reason=form_undecidable_no_terminal（判据需要终值，缺位不伪装）。
+  → 0 候选 + reason=jj_undecidable_no_terminal（判据需要终值，缺位不伪装）。
 - caliber="terminal"（终值口径榜）：宇宙=MBL 覆盖子集（pct0925 在场行），强度输入
   =pct0925 撮合终值（单主链 MorningBiddingList）；掉池股保留——是否在候选内只看
   matched 快照有无该行（002652 掉池但终值纠正早退值）。
@@ -67,6 +67,19 @@ from backend.services.jev import jiuyan_board, jiuyan_industry_root
 # 603324 封单 2.29 亿/流通 14.22 亿=16.1%（真锁死）；11-20/11-19 两日全部
 # 真 lock 行厚度≥2.55%（非 ST 最小 7.64%），0.02 居伪锚之上、真 lock 之下零误伤。
 LOCK_THIN_RATIO = 0.02
+
+# ── 旧方案复活门链常量（2026-11-21 用户裁决：form_tag 选股退役，换
+# 中热额档+mid50_95；102 日回测+消融证据=预登记 §12，alpha 主源=中热档
+# [2e8,5e8)（去之转负）+次源=相对甜区 mid50_95（去之掉 0.39pp））──
+# 板块 Σjj_amount 中热档（左闭右开，元；消融 abl_no_boardtier -0.12 vs 全门 +0.49）
+MID_HOT_LO = 2e8
+MID_HOT_HI = 5e8
+MID_HOT_NAME = "中热 2-5亿"
+# 相对甜区=涨停幅的 50-95%（jp/denom×100；非绝对 3-7%，消融 abl_no_mid50 +0.10）
+JJ_TIER_MID50 = 50.0
+JJ_TIER_MID95 = 95.0
+# 每板前三（旧合同 max_per_board 默认）
+ROSTER_MAX_PER_BOARD = 3
 # absorb 主门撤幅上限（行为阈值，非涨跌幅——撤幅=委买额回落比例，与个股
 # 涨跌幅制度无关，不绑 limit_rules）：锚 002771-11-20 打开窗不撤 0%。
 ABSORB_DD_MAX = 10.0
@@ -138,6 +151,21 @@ def _zl_drawdown_pct(r: dict) -> float | None:
     if not (math.isfinite(base) and math.isfinite(last)) or base <= 0:
         return None
     return max(0.0, (base - last) / base * 100.0)
+
+
+def jj_tier_ratio(r: dict) -> tuple[str | None, float | None]:
+    """相对甜区单源（旧合同 tier_jj+jj_ratio 合体，2026-11-21 复活）：
+    jp=terminal_pct（撮合终值开盘涨幅，回测 terminal 口径）；
+    denom=preseal?pre_percent:limit（昨涨停用昨涨幅否则限价）。
+    返回 (tier, ratio)；缺值 → (None, None)（fail-visible，不伪装）。"""
+    jp = fnum(r.get("terminal_pct"))
+    denom = fnum(r.get("pre_percent")) if r.get("preseal") else fnum(r.get("limit"))
+    if jp is None or not denom:
+        return None, None
+    ratio = jp / denom * 100
+    tier = ("top95" if ratio >= JJ_TIER_MID95
+            else "mid50_95" if ratio >= JJ_TIER_MID50 else "low_lt50")
+    return tier, ratio
 
 
 def _classify(r: dict) -> tuple[str | None, dict]:
@@ -329,7 +357,7 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     absorb（承接型，买入主标）与 lock（锁死型，龙头确认信号，可能买不进）入榜，
     absorb 优先排序；flee（撤退型）与 None（未涨停/终值缺/时间线缺）排除。
     判据依赖撮合终值 pct0925——硬闸门 process 口径（终值未到）下全 None →
-    0 候选 + reason=form_undecidable_no_terminal（fail-visible，不伪装替代判据）。
+    0 候选 + reason=jj_undecidable_no_terminal（fail-visible，不伪装替代判据）。
 
     trial_rows = dict[code→试盘行具名字段]（run() 窗内采集 / kpl_bidding_series 派生日档）。
     返回 (rows, state)：rows = [{code, name, board, trialStrength:{formTag, rank,
@@ -347,7 +375,8 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     if caliber not in TRIAL_CALIBERS:
         raise ValueError(f"trial_strength_roster: 未知 caliber {caliber!r}")
     state["caliber"] = caliber
-    state["selection"] = "form_tag: absorb+lock 入榜，absorb 优先（旧判据 2026-11-20 晚退役）"
+    state["selection"] = ("legacy_amount: 中热额档+mid50_95+每板前三（form_tag 选股"
+                          "退役 2026-11-21，预登记 §12 回测证据；formTag 保留披露）")
     if max_total is not None:
         max_total = max(0, max_total)   # 负值钳 0（评审：截断记账不得虚增/负切片）
     if not trial_rows:
@@ -366,12 +395,16 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     if caliber == TRIAL_CALIBER_TERMINAL:
         # 终值口径榜宇宙=MBL 覆盖子集（pct0925 在场）；掉池股有终值行即保留
         #（掉池不作判据，2026-11-20 晚裁决：不跟未经验证不实施，仅披露）
+        # full_rows=过滤前全行（板块额聚合用：旧合同 board_amt=全板试盘股求和，
+        # 缺终值行也占板额，2026-11-21 新门链口径修正）
+        full_rows = list(rows)
         full_n = len(rows)
         rows = [r for r in rows if r["terminal_pct"] is not None]
         state["terminalUniverseN"] = len(rows)
         state["terminalExcludedN"] = full_n - len(rows)
     else:
-        # 过程口径：终值缺席只披露（form_tag 判据依赖 pct0925，未到→全 None→不可选）
+        full_rows = rows
+        # 过程口径：终值缺席只披露（判据需要终值，未到→全 None→不可选）
         state["terminalAbsentN"] = sum(1 for r in rows if r["terminal_pct"] is None)
     if not rows:
         return [], {**state, "state": "absent",
@@ -410,69 +443,96 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     # 形态判据入选（旧判据退役：中热门/均值门/jj_ratio/posture 全废）：
     # absorb 优先于 lock；类内 absorb 按 pct0925 降序（浅回落者承接强）、
     # lock 按末帧委买额降序（封单大者强）；flee/None 排除（fail-visible 计数在 formTags）
-    # ST 股过滤（2026-11-21 用户裁决：形态判据不适用于 ST 5cm——同一撤单薄
-    # 形态在 10cm/5cm 下语义失真，11-20 000838/300147 lock 反例）：出榜前剔除，
-    # 计数披露（fail-visible，不静默吞）。
+    # 资格链（2026-11-21 用户裁决：form_tag 选股退役，换旧方案门链；
+    # formTag 保留为披露字段不参与选股）：
+    # ① ST 过滤 → ② MBL 在池门 → ③ 板块均值门（多归属 any>0）→
+    # ④ 中热额档（板块 Σjj_amount∈[2e8,5e8) 多归属 any）→ ⑤ mid50_95 →
+    # ⑥ 每板 jj_ratio 前三。计数逐级 fail-visible。
     def _is_st(code: str) -> bool:
         return "ST" in str(names.get(code, "")).upper()
 
     st_n = sum(1 for r in mapped if _is_st(r["code"]))
     if st_n:
         state["stFilteredN"] = st_n
-    # MBL 在池终值门禁（2026-11-21 用户裁决：竞价龙头=MBL 池内跟踪股——
-    # KPL 服务端竞价池本身即风控筛选；App 源码定案（main_src/sources
-    # MorningBiddingFragment.mh:1260 addAll 不删）掉池=服务端池成员变更
-    # 黑盒，客户端无本地判据）。门禁以终值主链为准：open0925Src==
-    # "mbl_terminal"（服务端跟踪至撮合并冻结收录）才可入选；掉池但被
-    # App 同屏收录（mbl_terminal）保留资格（与「掉池仅披露」裁决解耦）；
-    # 腾讯补源股（tencent_open）=MBL 榜外二手资格+二手终值、src 缺位股
-    # 一并挡外。计数仅对形态合格集统计（挡了几个真合格股），fail-visible。
-    _qual = [r for r in mapped if r.get("formTag") in ("absorb", "lock")
-             and not _is_st(r["code"])]
-    mbl_n = sum(1 for r in _qual if r.get("open0925Src") != "mbl_terminal")
+    _base = [r for r in mapped if not _is_st(r["code"])]
+    # ② MBL 在池终值门禁：open0925Src=="mbl_terminal"（服务端跟踪至撮合并
+    # 冻结收录）才可入选；腾讯补源股/src 缺位股挡外（fail-visible）。
+    mbl_n = sum(1 for r in _base if r.get("open0925Src") != "mbl_terminal")
     if mbl_n:
         state["mblGateFilteredN"] = mbl_n
-    _mbl_passed = [r for r in _qual if r.get("open0925Src") == "mbl_terminal"]
-    # 板块开盘涨幅均值门（2026-11-21 用户裁决：环境门简化版=MBL 在池后
-    # 再加「板块开盘涨幅均值>0」；**裁决 B：多归属任一板块均值>0 即过**
-    # （与工作台板块表视觉口径一致：一股计多板各一次）。语义=板块成员
-    # 09:25 开盘涨幅平均，缺值不计入。单源=jiuyan_board.board_attribution
-    # （打标组+产业树+桥+hist 并集，读口同消费）；聚合宇宙=全试盘行按
-    # 多归属展开；均值缺（板块无有效终值）≠≤0 不伪装；无任何>0 归属板
-    # 挡外+boardGateFilteredN 计数，boardOpenMean 全量透出供审计。
-    # 更严版（板块成交额阈值）回测无区分度（预登记 §10.4），不设。
+    _mbl_passed = [r for r in _base if r.get("open0925Src") == "mbl_terminal"]
+    # ③ 板块开盘涨幅均值门（多归属任一>0 即过，单源=jiuyan_board。
+    # board_attribution；聚合宇宙=全试盘行多归属展开；缺≠≤0 不伪装）。
+    # ④ 中热额档：板块 Σjj_amount∈[2e8,5e8)（多归属 any，旧合同 board_amt
+    # 复活；消融证 alpha 主源）。⑤ mid50_95 相对甜区（jj_tier_ratio 单源）。
     from backend.services.jev.jiuyan_board import (
         board_attribution, membership_boards)
-    _attr = board_attribution(db, {r["code"]: r for r in rows}, date=date)
+    _attr = board_attribution(db, {r["code"]: r for r in full_rows}, date=date)
     _bp: dict[str, list[float]] = {}
-    for r in rows:
+    _amt: dict[str, float] = {}
+    for r in full_rows:
         p = fnum(r.get("terminal_pct"))
-        if p is None:
-            continue
+        ja = fnum(r.get("jj_amount")) or 0.0
         for b in membership_boards(_attr.get(r["code"], {})):
-            _bp.setdefault(b, []).append(p)
+            if p is not None:
+                _bp.setdefault(b, []).append(p)
+            _amt[b] = _amt.get(b, 0.0) + ja
     board_open_mean = {b: round(sum(v) / len(v), 4) for b, v in _bp.items()}
     state["boardOpenMean"] = board_open_mean
+    state["boardAmount"] = {b: round(v, 2) for b, v in sorted(_amt.items())}
 
     def _board_gate_ok(r: dict) -> bool:
         return any(board_open_mean.get(b) is not None and board_open_mean[b] > 0
                    for b in membership_boards(_attr.get(r["code"], {})))
 
-    picked = [r for r in _mbl_passed if _board_gate_ok(r)]
-    board_n_filtered = len(_mbl_passed) - len(picked)
-    if board_n_filtered:
-        state["boardGateFilteredN"] = board_n_filtered
-    picked.sort(key=lambda r: (
-        0 if r["formTag"] == "absorb" else 1,
-        -(r.get("terminal_pct") or 0) if r["formTag"] == "absorb" else -(r.get("last_amount") or 0),
-        r["code"],
-    ))
+    def _hot_tier_ok(r: dict) -> bool:
+        return any(MID_HOT_LO <= _amt.get(b, 0.0) < MID_HOT_HI
+                   for b in membership_boards(_attr.get(r["code"], {})))
+
+    mean_passed = [r for r in _mbl_passed if _board_gate_ok(r)]
+    _bn = len(_mbl_passed) - len(mean_passed)
+    if _bn:
+        state["boardGateFilteredN"] = _bn
+    hot_passed = [r for r in mean_passed if _hot_tier_ok(r)]
+    _hn = len(mean_passed) - len(hot_passed)
+    if _hn:
+        state["hotTierFilteredN"] = _hn
+    _jj_passed = []
+    _jn = 0
+    for r in hot_passed:
+        tier, ratio = jj_tier_ratio(r)
+        if tier == "mid50_95" and ratio is not None:
+            r["_jjRatio"] = ratio
+            _jj_passed.append(r)
+        else:
+            _jn += 1
+    if _jn:
+        state["jjTierFilteredN"] = _jn
+    # ⑥ 每板前三：板归属=主板（assign_root_boards 单归属，与旧合同一致）；
+    # 板内 jj_ratio 降序取前三，再全局 ratio 降序出 rank。
+    groups: dict[str, list[tuple[float, dict]]] = {}
+    for r in _jj_passed:
+        groups.setdefault(r["board"], []).append((r["_jjRatio"], r))
+    _capped = 0
+    picked: list[dict] = []
+    for b in sorted(groups):
+        gg = sorted(groups[b], key=lambda x: (-x[0], x[1]["code"]))
+        if len(gg) > ROSTER_MAX_PER_BOARD:
+            _capped += len(gg) - ROSTER_MAX_PER_BOARD
+        picked += [r for _, r in gg[:ROSTER_MAX_PER_BOARD]]
+    if _capped:
+        state["perBoardCappedN"] = _capped
+    picked.sort(key=lambda r: (-(r["_jjRatio"]), r["code"]))
     board_n = Counter(r["board"] for r in mapped)
     out: list[dict] = []
     for rank, r in enumerate(picked[:max_total] if max_total is not None else picked, 1):
         ts_payload = {"formTag": r["formTag"], "rank": rank,
                       "boardTrialN": board_n[r["board"]],
                       "caliber": caliber,
+                      "jjRatio": round(r["_jjRatio"], 2),
+                      "jjtier": "mid50_95",
+                      "boardAmt": _amt.get(r["board"]),
+                      "btier": MID_HOT_NAME,
                       "pct0925": r.get("terminal_pct"),
                       "open0925Src": r.get("open0925Src"),
                       "boardOpenMean": max(
@@ -518,7 +578,7 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     # 同形态退潮日结局不同——判定仍交 jev（用户裁决），本块只出统计不硬判。
     state["marketRegime"] = compute_market_regime(rows, mapped, guard_hits)
     if not out:
-        state["reason"] = ("form_undecidable_no_terminal"
+        state["reason"] = ("jj_undecidable_no_terminal"
                            if caliber == TRIAL_CALIBER_PROCESS
                            and state.get("terminalAbsentN") == len(mapped) and mapped
                            else "no_qualified")
