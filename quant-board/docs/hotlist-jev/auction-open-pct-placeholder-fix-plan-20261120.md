@@ -224,7 +224,9 @@ TDX 当日日线棒的 open 需开盘后才成形（refresh_today 也刷不出�
 - **保留边界（非替代源）**：trio 投影层（auction_bidding_facts，11-19 裁决单一投影层；
   socket pid8 与 HTTP MBL 双通道**逐值同源**，非替代源）；pct0915/首加/峰值/末帧/
   start/end=pid8 试盘过程观测列（试盘页本体数据）；prev_pct 昨涨幅（独立列）。
-  trio 内腾讯补源（sup_live_only）是否清退另待裁决。
+  trio 内腾讯补源（sup_live_only）是否清退另待裁决。→ **已裁决清退
+  （2026-11-21，红线 1/2）**：apply_trio 内 tencent_auction 特权分支整路径删除，
+  投影值权威、缺席优于替代源（与本章 open_pct TDX 应急链退役同判例）。
 
 **数据退役（红线 4）**：mongoexport --fields _id,open_pct,open_pct_state 归档
 `data/backups/kpl_bidding_series_open_pct_tdx_retired_20261120.json`（5020 records，

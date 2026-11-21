@@ -308,8 +308,10 @@ def test_no_mbl_series_day_fallback_state_gate():
     assert c["bidding_net"] == -8183651.0 and c["bidding_amount"] == 420443307.0
 
 
-def test_not_in_auction_pool_and_tencent_priority():
-    """榜外入选股三 None；腾讯补源实测值优先于派生（sup_live_only 留痕）。"""
+def test_not_in_auction_pool_and_tencent_privilege_retired():
+    """榜外入选股三 None；腾讯注入项与普通项同语义（2026-11-21 sup_live_only
+    清退，红线 1：投影值权威，缺席优于替代源）。有投影 fact → 投影值覆写；
+    无投影 fact → 原样保留。"""
     db = _mk_db(bid_items=[{"stock_id": "603030", "bidding_amount": 1.0,
                             "last_seen_ts": 1.0}])
     out = M.resolve_bidding_trio(db, DATE, codes=["999999"])
@@ -317,16 +319,23 @@ def test_not_in_auction_pool_and_tencent_priority():
     assert f["trio_state"] == "not_in_auction_pool"
     assert f["bidding_amount"] is None and f["bidding_net"] is None
     assert out["census"]["not_in_pool_n"] == 1
+    # 有投影 fact（not_in_auction_pool 三 None）：腾讯实测值被投影缺位覆写，
+    # 不再有 sup_live_only 特权标记与 tencent_auction src 留痕
     items = {"999999": {"source": "tencent_auction", "bidding_pct": 10.0,
                         "bidding_amount": 5e6, "bidding_turnover": 0.5,
                         "bidding_net": -1e5, "zt_buy_amount": 8e6}}
     M.apply_trio(items, out["facts"])
     it = items["999999"]
-    assert it["bidding_amount"] == 5e6 and it["bidding_net"] == -1e5
-    assert it["bidding_amount_src"] == "tencent_auction"
-    assert it["bidding_net_state"] == "published"
-    assert "sup_live_only" in it["trio_reasons"]
+    assert it["bidding_amount"] is None and it["bidding_net"] is None
+    assert it["trio_state"] == "not_in_auction_pool"
+    assert it["bidding_net_state"] == "missing"
+    assert "sup_live_only" not in (it.get("trio_reasons") or [])
+    assert it.get("bidding_amount_src") != "tencent_auction"
     assert it["zt_buy_amount"] == 8e6   # 非三字段不碰
+    # 无投影 fact：注入项原样保留（fail-visible，不伪装已投影）
+    items2 = {"888888": {"source": "tencent_auction", "bidding_amount": 7e6}}
+    M.apply_trio(items2, out["facts"])
+    assert items2["888888"]["bidding_amount"] == 7e6
 
 
 def test_read_failure_degrades_not_blocks():

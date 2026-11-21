@@ -41,8 +41,7 @@ raw 四存档（bid_items / kpl_morning_bidding_raw / kpl_bidding_series / kpl_m
   not_in_auction_pool / no_mbl_series_day（≤11-16 历史日回退 + 状态门）；
   reason：no_float_cap / read_failed:<coll>:<exc> / exit_at_pub_frame /
   amount_mismatch_bid_frozen / bid_frozen_stale_diff / net_pub_pending /
-  pub_values_equal_virtual / no_pub_beacon / sup_live_only（腾讯补源仅 live
-  内存缓存未落库，离线重建不可恢复）。
+  pub_values_equal_virtual / no_pub_beacon。
 
 消费方：/daban-list、/daban-list-history、/daban-bidding 读口合并（apply_trio）；
 auction_trial_derive jj_amount/jj_turnover；auction_leader_label 龙头/板块语料；
@@ -277,8 +276,8 @@ def resolve_bidding_trio(db: Any, date: str, codes: Any = None) -> dict:
     """纯库读投影：{"facts": {code6: TrioFact}, "census": {...}, "state": {...}}。
 
     零外呼、零写入；按请求计算，不加跨请求缓存（避免双事实源）。
-    codes 给出时并入宇宙（榜外入选股 → not_in_auction_pool，live 腾讯补源经
-    apply_trio 优先保留实测值）。
+    codes 给出时并入宇宙（榜外入选股 → not_in_auction_pool，三 None 缺位；
+    缺席优于替代源，2026-11-21 sup_live_only 清退）。
     """
     src = _load_sources(db, date)
     reasons: list[str] = list(src["reasons"])
@@ -561,10 +560,11 @@ def apply_trio(items: Any, facts: dict[str, dict]) -> Any:
     """消费方合并助手：三字段覆写为投影值 + 附 src/state 结构化字段（原地合并）。
 
     items = {code: item} 或 [item（stock_id/code）]。非三字段（quotas/price/pct/
-    zt_buy_amount/…）一律不碰（raw 观测保全）。腾讯补源（source=tencent_auction）
-    实测值优先于投影派生（计划 §4.3）：保留其 net/turnover/amount，src 留痕
-    tencent_auction；缺位字段仍缺位（sup_live_only：离线重建不可恢复）。
-    无投影 fact 的 code 不碰（fail-visible：不伪装已投影）。
+    zt_buy_amount/…）一律不碰（raw 观测保全）。投影值权威（2026-11-21 用户裁决
+    sup_live_only 清退，红线 1）：原腾讯补源（source=tencent_auction）实测值优先
+    特权分支删除——腾讯注入项与普通项同语义：有投影 fact → 投影值覆写
+    （09:25:40 闸门后 MBL 全市场冻结=终值权威）；无投影 fact → 不碰
+    （fail-visible：不伪装已投影）。
     """
     if isinstance(items, dict):
         pairs = items.items()
@@ -578,20 +578,6 @@ def apply_trio(items: Any, facts: dict[str, dict]) -> Any:
             continue
         fact = facts.get(str(code)[-6:])
         if fact is None:
-            continue
-        if it.get("source") == "tencent_auction":
-            for fld, src_key in (("bidding_amount", "bidding_amount_src"),
-                                 ("bidding_turnover", "bidding_turnover_src")):
-                if _f(it.get(fld)) is not None:
-                    it[src_key] = "tencent_auction"
-            net = _f(it.get("bidding_net"))
-            it["bidding_net"] = net
-            it["bidding_net_state"] = "published" if net is not None else "missing"
-            it["trio_state"] = fact["trio_state"]
-            rs = list(fact["reasons"])
-            if "sup_live_only" not in rs:
-                rs.append("sup_live_only")
-            it["trio_reasons"] = rs
             continue
         it["bidding_amount"] = fact["bidding_amount"]
         it["bidding_amount_src"] = fact["bidding_amount_src"]
@@ -671,8 +657,8 @@ def rebuild_auction_bid_lines(db: Any, date: str, *,
     - 路径 B（存量档无 bidLine）：行首前缀 fallback 定位，报告逐 doc old/new。
     - 冻结守卫：corpusFrozen=True 默认拒绝（skipped_frozen_n）；显式
       authorize_frozen_bypass=True 才绕过（用户授权留痕 rebuildReason/rebuiltAt）。
-    - 零 jev（§1.2-7）、零外呼：basis/腾讯补源离线不可恢复 → 竞昨比段原串保留
-      （伪 0 剔除），sup_live_only 留痕；**禁止整篇 narrative 重生成**。
+    - 零 jev（§1.2-7）、零外呼：basis 离线不可恢复 → 竞昨比段原串保留
+      （伪 0 剔除）；**禁止整篇 narrative 重生成**。
     - 单写者 = 本入口：update_one 字段级 $set（narrative/bidLine/bidLineState/
       rebuiltAt/rebuildReason），不碰 answers/outcome*/gate（防 look-ahead 漂移）。
     返回重建报告 {docs_n, replaced_n, removed_n, no_change_n, fallback_n,
