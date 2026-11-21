@@ -67,6 +67,21 @@ from backend.services.jev import jiuyan_board, jiuyan_industry_root
 # 603324 封单 2.29 亿/流通 14.22 亿=16.1%（真锁死）；11-20/11-19 两日全部
 # 真 lock 行厚度≥2.55%（非 ST 最小 7.64%），0.02 居伪锚之上、真 lock 之下零误伤。
 LOCK_THIN_RATIO = 0.02
+# absorb 主门撤幅上限（行为阈值，非涨跌幅——撤幅=委买额回落比例，与个股
+# 涨跌幅制度无关，不绑 limit_rules）：锚 002771-11-20 打开窗不撤 0%。
+ABSORB_DD_MAX = 10.0
+# lock 塔方守卫撤幅上限：锚 002420-11-20 瞬撒 94.4% vs 603324 真封单 20.2%。
+LOCK_DD_COLLAPSE = 50.0
+# absorb 兜底（2026-11-21 用户裁决，锚=002579 中京电子一进二压价吸筹型：
+# 11-19 首板（昨涨幅 10.04%）→ 11-20 竞价深 V 尾段爆量压价 → 回封涨停；
+# 主门 dd=10.53 刚超 ABSORB_DD_MAX + amtAccel head=0 双盲区）：dd 略超主门
+# （≤11，锚 10.53+余量）但打开后 pct 回抽（rebound>0.5pp，锚 002579=1.48 vs
+# 002077 骗炮=0.00）且竞价额尾段爆量（amtTail≥2e7，锚 002579=3764万 vs
+# 002077=0）→ 承接。两日全量模拟零误伤：11-20 仅 002579 新增；11-19 七只
+# 真承接全走主门不变。
+ABSORB_DD_RESCUE = 11.0
+RESCUE_REBOUND_MIN = 0.5
+RESCUE_AMT_TAIL_MIN = 2e7
 # 锯齿/阴跌/对倒三项阶段 0 统计无区分度 → 降级披露不硬判（不立阈值常量，
 # 红线 9 禁盲猜）：锯齿目标形态唯一在场实例 11-19 000889 为真 lock（mdd=71.94）；
 # 阴跌正例锚 002771 ptd=-8.97 全场最负（打开落差主导）；对倒 11-19 五只真承接
@@ -144,7 +159,7 @@ def _classify(r: dict) -> tuple[str | None, dict]:
         # 对照 603324 真封单撤 20.2%。>50% → 撤退型（flee）；dd 缺（时间线缺）
         # 不硬剔，维持 lock（确认信号本就带买不进风险披露）。
         dd_lock = _zl_drawdown_pct(r)
-        if dd_lock is not None and dd_lock > 50.0:
+        if dd_lock is not None and dd_lock > LOCK_DD_COLLAPSE:
             return "flee", hits
         # 封单厚度守卫（2026-11-21 形态全集：薄单伪锁死——残余薄单把撮合顶在
         # 涨停价，002420 型端点撤幅守卫的厚度维补充）。circulated_value 缺/≤0
@@ -157,12 +172,21 @@ def _classify(r: dict) -> tuple[str | None, dict]:
                 return "flee", hits
         return "lock", hits         # 撮合=涨停价（锁死）
     dd = _zl_drawdown_pct(r)
-    if (dd is not None and dd <= 10.0
+    if (dd is not None and dd <= ABSORB_DD_MAX
             and acc is not None and acc >= 2.0
             and m925 > -2.0):
         # 对倒比值降级披露（阶段 0：11-19 五只真承接回封股比值 4.18~8.09 与
         # 正例锚 2.58 重叠，零确认伪正例——不硬判；washRatio 透传供积累）。
         return "absorb", hits       # 承接型（用户裁决 1/2/3 全满足）
+    # 兜底（2026-11-21 用户裁决，002579 一进二压价吸筹锚）：dd 略超主门但
+    # 打开后 pct 回抽 + 竞价额尾段爆量 → 承接（amtAccel head=0 盲区修正）
+    reb = fnum(r.get("pctRebound"))
+    tail = fnum(r.get("amtTail"))
+    if (dd is not None and dd <= ABSORB_DD_RESCUE
+            and reb is not None and reb > RESCUE_REBOUND_MIN
+            and tail is not None and tail >= RESCUE_AMT_TAIL_MIN
+            and m925 > -2.0):
+        return "absorb", hits
     return "flee", hits
 
 
@@ -174,7 +198,9 @@ def form_tag(r: dict) -> str | None:
       （薄单伪锁死守卫，2026-11-21 形态全集；原料缺不硬判维持 lock）；
     - absorb：撮合价低于涨停价（用户裁决 1）且委买撤幅≤10% + 竞价额末段加速
       ≥2倍（用户裁决 2）+ 撮合涨幅>-2%（用户裁决 3）——承接型买入主标
-      （对倒比值降级披露不硬判，2026-11-21 阶段 0 统计无区分度）；
+      （对倒比值降级披露不硬判）；兜底（2026-11-21 用户裁决，002579 一进二
+      压价吸筹锚）：dd≤11 + 打开后 pct 回抽>0.5pp + 竞价额尾段≥2e7 +
+      撮合>-2%（amtAccel head=0 盲区修正）；
     - flee：打开但承接条件不满足 / 守卫命中（撤退型，排除候选）；
     - None：竞价未涨停 / 撮合终值缺（硬闸门 process 口径）/ ST 5cm 探测盲区 /
       委买或竞价额时间线缺（历史日 11-19 前 bidding_amount 未启用）——不硬判。
@@ -296,7 +322,8 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
                           max_per_board: int | None = None,   # 退役参数（兼容保留，忽略）
                           max_total: int | None = None,
                           tier: str | None = None,             # 退役参数（兼容保留，忽略）
-                          caliber: str = TRIAL_CALIBER_PROCESS) -> tuple[list[dict], dict]:
+                          caliber: str = TRIAL_CALIBER_PROCESS,
+                          return_all_tags: bool = False) -> tuple[list[dict], dict]:
     """第三源选龙（2026-11-20 晚用户裁决：旧判据退役——中热板档×jj_ratio 档位
     ×posture 姿态×板块均值门全废；新判据=竞价形态三分类 form_tag 单源）：
     absorb（承接型，买入主标）与 lock（锁死型，龙头确认信号，可能买不进）入榜，
@@ -449,4 +476,8 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
                            if caliber == TRIAL_CALIBER_PROCESS
                            and state.get("terminalAbsentN") == len(mapped) and mapped
                            else "no_qualified")
+    # 全行形态标签（return_all_tags=True 供结局回填候选轨消费：picked 仅含
+    # mapped 出榜行，absorb/lock 校准人群需含无板籍行；单源 _classify 不复制管道）
+    if return_all_tags:
+        state["evaluatedTags"] = {r["code"]: r.get("formTag") for r in rows}
     return out, state

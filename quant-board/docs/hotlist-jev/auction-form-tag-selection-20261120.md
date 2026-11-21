@@ -247,10 +247,15 @@ absorb 分支零确认伪正例。（2026-11-21 五样本分析注：002579 的 
    outcome 块盘后回填增量更新（见项 1）。双份语义 docs 明示：selection 冻结档内
    marketRegime=盘中时点快照，日档=终值，两份写入时点不同非双源；读口/UI/jev
    消费日档。
-7. 【已实施 2026-11-21】amtAccel 盲区锚点 002579：诊断脚本
+7. 【已实施→裁决升级 2026-11-21】amtAccel 盲区锚点 002579：诊断脚本
    backend/operations/diagnose_auction_disclosure_variants.py（只读纯库读）输出
    两变体全场分布+锚点对照；derive 新增 _pct_low_after_open 原料（打开后 pct
-   最低点，末帧回抽 rebound=末帧 tick pct−本值）。样本积累后裁决硬判。
+   最低点，末帧回抽 rebound=末帧 tick pct−本值）。**同日用户裁决升级为硬判
+   兜底**（002579 一进二证据链：11-19 首板昨涨幅 10.04% → 11-20 竞价深 V
+   尾段爆量压价 → 回封涨停 +10.02%）：absorb 兜底 dd≤ABSORB_DD_RESCUE(11)
+   + pctRebound>RESCUE_REBOUND_MIN(0.5pp) + amtTail≥RESCUE_AMT_TAIL_MIN(2e7)
+   + 撮合>-2%；derive 行级 pctRebound 原料。两日重算零误伤：11-20 仅 002579
+   新增（兜底 absorb rank1，撮合 2.55）；11-19 七只真承接全走主门不变。
 8. 【已实施 2026-11-21】纯排单指纹聚合原料：derive 新增 amtAllZero 行字段
    （竞价额时间线全 0=True/有成交=False/历史日未启用=None 不硬判）+ state
    amtAllZeroN 计数 + marketRegime pureOrderN/pureOrderShare（曾涨停且全 0

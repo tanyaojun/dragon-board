@@ -640,3 +640,52 @@ def test_roster_market_regime_pure_order_share():
     assert mr["everSealedN"] == 3
     assert mr["pureOrderN"] == 1
     assert mr["pureOrderShare"] == pytest.approx(1 / 3)
+
+
+def test_form_tag_absorb_rescue_002579():
+    """兜底判据（2026-11-21 用户裁决，002579 中京电子一进二压价吸筹锚）：
+    dd=10.53 略超 ABSORB_DD_MAX(10) + amtAccel=None（head=0）双盲区，但
+    打开后回抽 1.48 + 竞价额尾段 3764 万 → absorb；002077 反例（rebound=0/
+    tail=0）仍 flee；边界：rebound 恰 0.5 不触发、dd>11 不触发。"""
+    # 002579 缩微：打开窗 dd 10.53（openZl 1136万→末帧 1016万）
+    r2579 = _frow(pct0925=2.55, openZlAmount=1.136e7, last_amount=1.016e7,
+                  max_amount=1.647e8, amtAccel=None, amtTail=3.764e7,
+                  pctRebound=1.48)
+    assert AS.form_tag(r2579) == "absorb"
+    # 002077 反例：rebound=0 → 兜底不触发 → flee
+    r077 = _frow(pct0925=-2.48, openZlAmount=9.0e6, last_amount=6.6e6,
+                 max_amount=1.4e8, amtAccel=None, amtTail=0.0, pctRebound=0.0)
+    assert AS.form_tag(r077) == "flee"        # 深低开门（-2.48≤-2）独立拦截
+    r077b = _frow(pct0925=1.0, openZlAmount=9.0e6, last_amount=6.6e6,
+                  max_amount=1.4e8, amtAccel=None, amtTail=0.0, pctRebound=0.0)
+    assert AS.form_tag(r077b) == "flee"       # 浅撮合但无回抽无爆量
+    # 边界：rebound 恰 0.5（不>）→ 不触发
+    assert AS.form_tag(_frow(pct0925=2.55, openZlAmount=1.136e7, last_amount=1.016e7,
+                             max_amount=1.647e8, amtAccel=None, amtTail=3.764e7,
+                             pctRebound=0.5)) == "flee"
+    # 边界：dd 12 超 ABSORB_DD_RESCUE → flee
+    assert AS.form_tag(_frow(pct0925=2.55, openZlAmount=1.0e7, last_amount=8.8e6,
+                             max_amount=1.647e8, amtAccel=None, amtTail=3.764e7,
+                             pctRebound=1.48)) == "flee"
+    # 主门不受影响：dd≤10 + acc≥2 仍走主门（无需 pctRebound）
+    assert AS.form_tag(_frow()) == "absorb"
+
+
+def test_roster_rescue_selection_002579_rank():
+    """roster 层兜底入选+排序：002579（兜底 absorb，撮合 2.55）按撮合涨幅
+    降序排在 002771（主门 absorb，1.04）之前 rank1；603324 lock 随后。"""
+    db = FakeDb()
+    _seed_tree(db, "PCB", ["002579"])
+    _seed_tree(db, "算力", ["002771"])
+    _seed_tree(db, "半导体", ["603324"])
+    rows = {
+        "002579": _crow("002579", "absorb", pct0925=2.55, openZlAmount=1.136e7,
+                        last_amount=1.016e7, max_amount=1.647e8, amtAccel=None,
+                        amtTail=3.764e7, pctRebound=1.48),
+        "002771": _crow("002771", "absorb"),
+        "603324": _crow("603324", "lock"),
+    }
+    out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
+    assert [o["code"] for o in out] == ["002579", "002771", "603324"]
+    assert out[0]["trialStrength"]["formTag"] == "absorb"
+    assert state["formTags"]["absorb"] == 2

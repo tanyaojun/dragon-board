@@ -422,6 +422,12 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
         from backend.analysis.hotlist.auction_strength import limit_pct
         _ots, _ozl = _open_event(pct_tl.get(code) or {}, zl_tl.get(code) or {},
                                  limit_pct(str(code)[-6:]))
+        # 打开后回抽幅度（2026-11-21 五样本登记候选 7 → 用户裁决兜底判据原料）：
+        # 末帧 tick pct − 打开事件后 pct 最低点（002579 二次崩塌后回抽 +1.48；
+        # 002077 阴跌无回抽 0.00——pctTailDelta 端点失真的修正变体）
+        _pct_low = _pct_low_after_open(_pct_seq, _ots)
+        pct_rebound = ((pct_last - _pct_low)
+                       if (pct_last is not None and _pct_low is not None) else None)
         rf = _f((last_it.get(code) or {}).get("real_float"))
         if rf is not None:
             float_n += 1
@@ -514,6 +520,7 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             "amtTail": amt_tail,
             "amtAllZero": amt_az,
             "pctLastTick": pct_last,
+            "pctRebound": pct_rebound,
             "openTs": _ots,
             "openZlAmount": _ozl,
             "zlMaxDrawdown": zl_mdd,

@@ -815,3 +815,42 @@ def test_diagnosis_variant_row_002579():
     pct_tl2 = {"09:19:00": 5.78, "09:19:57": 4.13}
     v2 = variant_row(r2, pct_tl2)
     assert v2["pctLowAfterOpen"] == 4.13 and v2["rebound"] == 0.0
+
+
+def test_pct_rebound_field():
+    """兜底判据原料（2026-11-21 用户裁决，002579 一进二锚）：行级
+    pctRebound=末帧 tick pct−打开事件后 pct 最低点；002579 缩微：打开
+    09:16:20 → 最低 1.07（二次崩塌）→ 末帧 2.55 → rebound=1.48；002077 缩微
+    （最低=末帧无回抽）→ 0.0；未打开 → None。"""
+    t0 = _dt.datetime(2026, 11, 17, 9, 15, 3, tzinfo=_TZ).timestamp()
+    doc = {"_id": "2026-11-17", "ticks": [
+        _tick(t0, [{"s": "605996", "bidding_pct": 10.02, "bidding_amount": 1.2e7,
+                    "zt_buy_amount": 1.4e7}]),                                # 09:15:03
+        _tick(t0 + 80, [{"s": "605996", "bidding_pct": 9.86, "bidding_amount": 1.1e7,
+                         "zt_buy_amount": 1.1e7}]),                           # 09:16:23 打开
+        _tick(t0 + 145, [{"s": "605996", "bidding_pct": 3.70, "bidding_amount": 6e6,
+                          "zt_buy_amount": 6e6}]),                            # 09:17:28 阴跌
+        _tick(t0 + 200, [{"s": "605996", "bidding_pct": 6.41, "bidding_amount": 9.8e6,
+                          "zt_buy_amount": 9.8e6}]),                          # 09:18:23 回抽
+        _tick(t0 + 240, [{"s": "605996", "bidding_pct": 1.07, "bidding_amount": 2.0e7,
+                          "zt_buy_amount": 8e6}]),                            # 09:19:03 二次崩塌（最低）
+        _tick(t0 + 300, [{"s": "605996", "bidding_pct": 2.55, "bidding_amount": 4.7e7,
+                          "zt_buy_amount": 1e7}]),                            # 09:20:03 末帧（回抽）
+    ]}
+    rows, _ = M.derive_trial_rows_from_series(
+        FakeSeriesDb(doc, {"605996": {"code": "605996", "plate": "PCB"}},
+                     matched={"605996": {"pct": 2.55, "price": 12.48,
+                                         "amount": 4.7e7, "turnover": 0.9}}),
+        "2026-11-17")
+    r = rows["605996"]
+    assert r["openTs"] == "09:16:23"
+    assert r["pctLastTick"] == 2.55 and r["pctRebound"] == pytest.approx(2.55 - 1.07)
+    # 未打开 → pctRebound None（flee 主门夹具 605998 型无打开事件）
+    rows2, _ = M.derive_trial_rows_from_series(
+        FakeSeriesDb({"_id": "2026-11-17", "ticks": [
+            _tick(t0, [{"s": "605995", "bidding_pct": 10.0, "bidding_amount": 0.0,
+                        "zt_buy_amount": 5e7}])]},
+            {"605995": {"code": "605995", "plate": "化工"}},
+            matched={"605995": {"pct": -8.2, "price": 8.17,
+                                "amount": None, "turnover": None}}), "2026-11-17")
+    assert rows2["605995"]["pctRebound"] is None
