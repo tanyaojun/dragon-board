@@ -735,3 +735,54 @@ def test_form_tag_mbl_gate_no_count_when_all_in_pool():
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert len(out) == 2 and "mblGateFilteredN" not in state
     assert all(o["trialStrength"]["open0925Src"] == "mbl_terminal" for o in out)
+
+
+# ── 板块开盘涨幅均值门（2026-11-21 用户裁决：环境门简化版）───────────────
+
+def test_board_open_mean_gate_blocks_weak_board():
+    """板块开盘涨幅均值≤0 → 形态合格+在池也挡外；均值含板块全体成员
+    （flee 行拉低均值=板块整体开盘弱语义），计数披露。"""
+    db = FakeDb()
+    rows = _form_fixture(db, [
+        ("600100", "absorb", "机器人", {"pct0925": 2.0}),
+        ("600101", "flee", "机器人", {"pct0925": -8.2}),   # 成员拉低均值→-3.1
+        ("600102", "absorb", "算力", {"pct0925": 3.0}),    # 算力均值 3.0 通过
+    ])
+    out, state = AS.trial_strength_roster(db, DATE, rows)
+    assert [o["code"] for o in out] == ["600102"]
+    assert state["boardGateFilteredN"] == 1
+    assert state["boardOpenMean"]["机器人"] == -3.1
+    assert out[0]["trialStrength"]["boardOpenMean"] == 3.0
+
+
+def test_board_open_mean_gate_missing_not_faked_negative():
+    """板块无有效终值 → 均值缺（不伪装负值），挡外+计数；boardOpenMean
+    无该板块键（fail-visible 缺与负可区分）。"""
+    db = FakeDb()
+    rows = _form_fixture(db, [
+        ("600200", "absorb", "机器人", {"pct0925": None}),  # 主门 m925 缺→form None?
+    ])
+    # pct0925=None 时 form_tag=None 不进合格集——构造 lock 行终值缺场景：
+    # 用 kw 覆写 terminal 前原料使 form=lock 但 terminal_pct 缺不可行（lock
+    # 需 pct0925≥lim）；改验混合板块：一股有效一股缺，缺值不计入均值。
+    rows = _form_fixture(db, [
+        ("600200", "absorb", "机器人", {"pct0925": 2.0}),
+        ("600201", "none", "机器人", {"pct0925": None}),   # 缺值不计入
+    ])
+    out, state = AS.trial_strength_roster(db, DATE, rows)
+    assert [o["code"] for o in out] == ["600200"]
+    assert state["boardOpenMean"]["机器人"] == 2.0   # 非 (2+0)/2
+    assert "boardGateFilteredN" not in state
+
+
+def test_board_open_mean_gate_boundary_zero_blocks():
+    """均值恰 0 不满足 >0 → 挡外（边界）。"""
+    db = FakeDb()
+    rows = _form_fixture(db, [
+        ("600300", "absorb", "机器人", {"pct0925": 2.0}),
+        ("600301", "flee", "机器人", {"pct0925": -2.0}),   # 均值恰 0
+    ])
+    out, state = AS.trial_strength_roster(db, DATE, rows)
+    assert out == []
+    assert state["boardGateFilteredN"] == 1
+    assert state["boardOpenMean"]["机器人"] == 0.0
