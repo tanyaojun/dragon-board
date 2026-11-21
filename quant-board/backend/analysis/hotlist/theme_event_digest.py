@@ -935,6 +935,7 @@ def build_theme_evidence_block(db, *, board_name: str, date: str,
     flash_state: str | None = None
     flash_date: str | None = None
     flash_hits: list[dict] = []
+    flash_coverage: dict | None = None
     if include_flash:
         flash_date = date
         if is_not_a_theme(board_name):
@@ -948,6 +949,18 @@ def build_theme_evidence_block(db, *, board_name: str, date: str,
             except Exception as exc:      # noqa: BLE001 读不到如实当缺档，不伪造；留痕
                 logger.warning("快讯读口异常（date=%s）：%s", date, exc)
                 flash_items = []
+            # 覆盖档透传（2026-11-21，§3.1）：隔夜窗是否采全/页失败/预算耗尽
+            # 结构化披露，不阻断已采条目展示；读失败如实 None，不伪造。
+            try:
+                from backend.operations import ths_flash_store as TS2
+                _fmeta = TS2.get_meta(db, date=date)
+                if _fmeta:
+                    flash_coverage = {"state": _fmeta.get("state"),
+                                      "reachedWindowStart": _fmeta.get("reachedWindowStart"),
+                                      "oldestCtime": _fmeta.get("oldestCtime"),
+                                      "fetchedAt": _fmeta.get("fetchedAt")}
+            except Exception as exc:      # noqa: BLE001
+                logger.warning("快讯覆盖档读口异常（date=%s）：%s", date, exc)
             flash_hits = match_flash_items(flash_items, board_name)
             flash_state = "ok" if flash_hits else (
                 "no_hit" if flash_items else "missing")
@@ -1068,6 +1081,7 @@ def build_theme_evidence_block(db, *, board_name: str, date: str,
             "flashState": flash_state,
             "flashDate": flash_date,
             "flashHits": flash_hits,
+            "flashCoverage": flash_coverage,
             "s3State": s3_state,
             "s3Term": s3_term,
             "s3Node": s3_node_name,

@@ -87,3 +87,17 @@ curl http://127.0.0.1:8001/api/snapshot-collector/scheduler/status
 - 测试禁真 jev/真网络（§1.2-7），全 monkeypatch/假库。
 - 不动 vA1 题集、不动 MBL 窗、不动 _in_auction_window 定义。
 - 临时产物放 `tmp/` 用完即删；提交只 add 明确路径。
+
+## 7. 增补（2026-11-21）：重跑覆盖归档 + flashCoverage 披露
+
+- **重跑覆盖归档**：`_label_one` 全量覆写前旧档追加落
+  `data/backups/auction_leader_label_overwrites/{date}.jsonl`（每日一份 JSONL，
+  含 archivedAt/collection/doc 全文；红线 4 对照数据文件归档不进业务库）。
+  起因：11-20 晨间原版被 14:26（竞价价格修复）/17:36 重跑覆盖，「晨间 vs 重跑」
+  不可审计。归档失败 advisory（logger.exception 留痕，不阻塞打标）；首跑无旧档不归档；
+  settle 链走 `$set` 只补 outcome，不触发归档。测试：
+  test_force_rerun_archives_overwritten_doc / test_archive_failure_does_not_block_labeling。
+- **flashCoverage 披露**：竞价 corpusState（leader+sector）增 `flashCoverage`
+  （来自 ths_flash_meta：state/reachedWindowStart/oldestCtime/fetchedAt），隔夜快讯
+  覆盖缺口结构化可见；叙事字节与题面 hash 不动。详见
+  auction-preopen-catalyst-preregistration-20261114.md §7b。

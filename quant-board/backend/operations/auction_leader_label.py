@@ -117,6 +117,11 @@ COLLECTION = "hotlist_jev_auction_leader_labels"
 # ammo 等）重试照常取最新库值——人群冻结、数据新鲜。单写者=label run（§1.2-1）；
 # dry_run 不读不写；force 绕过（单股重跑可跑任意 code，披露 forcedOutsideSelection）。
 SELECTION_FREEZE_COLLECTION = "hotlist_jev_auction_leader_selections"
+# 重跑覆盖归档（2026-11-21 修复：11-20 晨间原版被 14:26/17:36 重跑覆盖不可审计）：
+# _label_one 全量覆写前旧档追加落 data/backups JSONL（每日一份，红线 4 对照数据
+# 文件归档不进业务库）；归档失败不阻塞打标（advisory，logger.exception 留痕）。
+OVERWRITE_ARCHIVE_DIR = (Path(__file__).resolve().parents[2] / "data" / "backups"
+                         / "auction_leader_label_overwrites")
 FREEZE_SLOT = "s0925"
 ORIGIN = "auction_leader_label_v1"
 RESULT_MARKER = "AUCTION_LEADER_RESULT_JSON:"
@@ -466,6 +471,7 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
                             "morningDate": block.get("morningDate"),
                             "flashState": block.get("flashState"),
                             "flashDate": block.get("flashDate"),
+                            "flashCoverage": block.get("flashCoverage"),
                             "trialState": ({"state": "ok",
                                             "source": trial.get("source"),
                                             "fetchedAt": trial.get("fetchedAt"),
@@ -538,8 +544,34 @@ def build_sector_one(db: Any, date: str, prev_date: str | None, board: str,
                             "morningState": block.get("morningState"),
                             "morningDate": block.get("morningDate"),
                             "flashState": block.get("flashState"),
-                            "flashDate": block.get("flashDate")},
+                            "flashDate": block.get("flashDate"),
+                            "flashCoverage": block.get("flashCoverage")},
             "chars": len(narrative), "estimatedTokens": estimate_tokens(len(narrative))}
+
+
+def _archive_overwritten_doc(old: dict, *, archive_dir: Path | None = None) -> str | None:
+    """覆写前旧档追加归档（每日 JSONL；单写者=label run，§1.2-1）。
+
+    返回归档路径；失败 logger.exception 留痕返回 None（advisory，不阻塞打标）。
+    并发前提（评审 P2-2）：当前 _label_one 仅串行 for 循环调用（并行线程只在
+    取数相），同进程追加天然串行；跨进程靠调度防重入。若未来引入并行打标或
+    人工 CLI 与调度重叠，须改每 doc 一文件或加锁（Windows O_APPEND 大字符串
+    多次底层 write 非原子，可致 JSONL 行交错）。
+    """
+    try:
+        root = Path(archive_dir) if archive_dir is not None else OVERWRITE_ARCHIVE_DIR
+        root.mkdir(parents=True, exist_ok=True)
+        path = root / f"{old.get('tradingDate') or 'unknown'}.jsonl"
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"archivedAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                                "collection": COLLECTION, "doc": old},
+                               ensure_ascii=False,
+                               default=lambda o: o.isoformat()
+                               if isinstance(o, datetime) else str(o)) + "\n")
+        return str(path)
+    except Exception:  # noqa: BLE001 — 归档失败不得连带阻断打标链路
+        logger.exception("auction label 覆盖归档失败：%s", old.get("_id"))
+        return None
 
 
 def _label_one(db, col, date: str, built: dict, *,
@@ -637,6 +669,10 @@ def _label_one(db, col, date: str, built: dict, *,
         "outcomeSealedToday": None,
     })
     old = col.find_one({"_id": doc["_id"]}) or {}
+    if old:
+        arc_path = _archive_overwritten_doc(old)
+        if arc_path:
+            logger.info("auction label 覆盖归档：%s → %s", old.get("_id"), arc_path)
     for k, v in old.items():
         if k.startswith("outcome"):
             doc[k] = v

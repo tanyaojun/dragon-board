@@ -187,6 +187,36 @@ NOT_A_THEME）/ 竞价（morningState 落库、冻结重跑叙事逐字一致）
 | 11 | P2 | legacy 证据读口未传 flag → 同传 True |
 | 12 | P2 | 枚举注释/文档漂移（auth_failed 缺、C2 来源措辞）→ 修正 |
 
+## 7b. 修复记录（2026-11-21：flash meta 永不落档事故 + 重跑覆盖归档）
+
+**事故实证（11-20）**：`ths_flash_meta` 全日期空；`ths_api_calls` 11-20 于 11:12:55
+烧满预算 8；已采条目最早 ctime=06:17（隔夜窗起点 T−1 15:00 从未到达）；落库批次
+08:55/09:15/11:01/11:12 每批 ≤1 页。根因：THS 慢响应 drip 挂起（requests timeout
+是读级超时，非总时限）→ 子进程 300s 被杀 → `save_meta` 永不执行 → ok 短路失效、
+每槽/重启重采烧穿预算、覆盖缺口静默（§7a-2 的 300s 核算只覆盖有限重试路径，
+未覆盖无限挂起）。
+
+**修复（同轮测试回归）**：
+1. `collect_once` 总 deadline `COLLECT_DEADLINE_SECONDS=240`（< 子进程 300s）+
+   单发硬帽 `FETCH_ATTEMPT_CAP_SECONDS=45`（daemon 线程 join 截断）；剩余时间不够
+   退避+重试即不重试——fetch/预算/时限出口必落 meta（failed 也是事实）；页循环
+   另加意外异常 except 兜底（畸形 ctime 溢出等，评审 P2-1）同走 failed 出口；
+   DB 本身不可用时 save_meta 同样失败，属固有边界。
+2. 预算耗尽出口补落 failed meta（保留前轮 pages/written/oldestCtime，不抹既有事实）。
+3. meta 增 `reachedWindowStart`；digest 读口透传 `flashCoverage`
+   （state/reachedWindowStart/oldestCtime/fetchedAt）→ 竞价 corpusState 落库披露；
+   覆盖不足不阻断已采条目展示（§3.1）。
+4. 竞价重跑覆盖归档：`_label_one` 全量覆写前旧档追加落
+   `data/backups/auction_leader_label_overwrites/{date}.jsonl`（红线 4 文件归档不进
+   业务库；归档失败 logger.exception 留痕不阻塞打标）。11-20 晨间原版被 14:26/17:36
+   重跑覆盖不可审计事故不再复发。
+
+**残留（维持 §6 登记项，不静默上调）**：隔夜窗 >150 条（两槽各 ≤3 页×50）时
+15:00 起点段仍采不全——meta failed + reachedWindowStart=False 如实披露；
+加页/加预算须另裁决。早报迟到频次实测（11-14 起）：11-16 ok@09:11、11-17 ok@12:06（late）、
+11-18 全天 not_published、11-19 ok@09:10、11-20 ok@10:51（late）——晨间可用率约 2/5，
+是否退役早报晨间通道待用户裁决（late 截止已防前视，保留零额外成本）。
+
 ## 7. 验证命令
 
 ```powershell

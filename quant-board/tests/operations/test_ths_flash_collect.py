@@ -134,6 +134,10 @@ def test_collect_budget_exhausted(monkeypatch):
     monkeypatch.setattr(F, "fetch_flash_page", _boom)
     out = C.collect_once(db=db, fetch_date=TODAY)
     assert out["ok"] is False and out["skippedByBudget"] == [C.SOURCE_FLASH]
+    meta = S.get_meta(db, date=TODAY)
+    assert meta is not None and meta["state"] == "failed", \
+        "预算耗尽出口也必须落 meta（覆盖状态可观察，2026-11-21 修复）"
+    assert "budget_exhausted" in str(meta.get("error"))
 
 
 def test_collect_disabled_switch(monkeypatch):
@@ -252,3 +256,177 @@ def test_flash_window_half_open_excludes_exact_end():
     S.save_flash_items(db, fetch_date=TODAY, items=[at_start, at_end, inside])
     got = [g["id"] for g in S.get_flash_window(db, start_epoch=start, end_epoch=end)]
     assert sorted(got) == ["1001", "1003"], "半开窗口：起点含、终点 09:26:00 不含（降序返回）"
+
+
+# ── 2026-11-21 修复回归：总时限/单发硬帽/meta 必落/覆盖披露 ──────────────
+# 事故实录（11-20）：THS 慢响应挂起 → 子进程 300s 被杀 → save_meta 永不执行 →
+# ok 短路失效、每槽重采烧穿预算 8、隔夜窗覆盖缺口静默。修复合同：
+# 1. collect_once 总 deadline（< 子进程超时）+ 单发硬帽，任何出口 meta 必落；
+# 2. 预算耗尽出口落 failed meta（保留既有覆盖事实，不清零）；
+# 3. meta 增 reachedWindowStart，digest/corpusState 透传 flashCoverage（§3.1）。
+
+def test_collect_hanging_fetch_deadline_still_writes_meta(monkeypatch):
+    """单发挂起（慢响应 drip）不得拖死整轮：硬帽超时→meta failed 必落。"""
+    import threading
+    db = _fake_db()
+    monkeypatch.setattr(C, "COLLECT_DEADLINE_SECONDS", 0.3)
+    monkeypatch.setattr(C, "FETCH_ATTEMPT_CAP_SECONDS", 0.05)
+    monkeypatch.setattr(C, "RETRY_SLEEP_SECONDS", 0.01)
+    stop = threading.Event()
+
+    def hang(page, **kw):
+        stop.wait(5)
+        return {"ok": True, "payload": _payload([])}
+    monkeypatch.setattr(F, "fetch_flash_page", hang)
+    out = C.collect_once(db=db, fetch_date=TODAY)
+    stop.set()
+    assert out["ok"] is False and out["state"] == "failed"
+    meta = S.get_meta(db, date=TODAY)
+    assert meta is not None and meta["state"] == "failed", \
+        "挂起被硬帽截断后 meta 仍必落（fail-visible，不得静默无档）"
+    assert "timeout" in str(meta.get("error")) or "deadline" in str(meta.get("error"))
+
+
+def test_collect_deadline_skips_retry_when_no_time(monkeypatch):
+    """剩余时间不够退避+重试时不重试（有限次+总时限），meta 落 failed。"""
+    db = _fake_db()
+    monkeypatch.setattr(C, "COLLECT_DEADLINE_SECONDS", 0.2)
+    monkeypatch.setattr(C, "FETCH_ATTEMPT_CAP_SECONDS", 5.0)
+    sleeps = []
+    monkeypatch.setattr(C.time, "sleep", lambda s: sleeps.append(s))
+    calls = {"n": 0}
+
+    def fail(page, **kw):
+        calls["n"] += 1
+        return {"ok": False, "error": "ths_flash: HTTP 503"}
+    monkeypatch.setattr(F, "fetch_flash_page", fail)
+    out = C.collect_once(db=db, fetch_date=TODAY)
+    assert out["ok"] is False and out["state"] == "failed"
+    assert calls["n"] == 1 and sleeps == [], "时限内不够退避即不重试"
+    assert S.get_meta(db, date=TODAY)["state"] == "failed"
+
+
+def test_collect_budget_exhausted_preserves_prior_coverage(monkeypatch):
+    """预算耗尽补落 meta 时保留前轮 pages/written/oldestCtime（不抹既有事实）。"""
+    db = _fake_db()
+    S.save_meta(db, fetch_date=TODAY, state="failed", pages=1, written=50,
+                oldest_ctime=1795000000, reached_window_start=False)
+    for _ in range(8):
+        S.record_api_calls(db, TODAY, 1)
+    monkeypatch.setattr(F, "fetch_flash_page",
+                        lambda page, **kw: (_ for _ in ()).throw(
+                            AssertionError("预算耗尽不得发 HTTP")))
+    out = C.collect_once(db=db, fetch_date=TODAY)
+    assert out["ok"] is False
+    meta = S.get_meta(db, date=TODAY)
+    assert meta["state"] == "failed" and "budget_exhausted" in str(meta.get("error"))
+    assert meta["pages"] == 1 and meta["written"] == 50
+    assert meta["oldestCtime"] == 1795000000 and meta["reachedWindowStart"] is False
+
+
+def test_meta_records_window_coverage_flag(monkeypatch):
+    """meta.reachedWindowStart：到窗起点=True；3 页满页仍不出窗=False+failed。"""
+    db = _fake_db()
+    start, end = S.flash_window_epochs(TODAY)
+    monkeypatch.setattr(F, "fetch_flash_page",
+                        lambda page, **kw: {"ok": True, "payload": _payload(
+                            [_item(1, start - 600)])})
+    C.collect_once(db=db, fetch_date=TODAY)
+    assert S.get_meta(db, date=TODAY)["reachedWindowStart"] is True
+
+    db2 = _fake_db()
+    monkeypatch.setattr(F, "fetch_flash_page",
+                        lambda page, **kw: {"ok": True, "payload": _payload(
+                            [_item(i, start + 600 + i, f"物理AI{i}") for i in range(50)])})
+    out = C.collect_once(db=db2, fetch_date=TODAY)
+    assert out["state"] == "failed" and out["reachedWindowStart"] is False
+    meta = S.get_meta(db2, date=TODAY)
+    assert meta["reachedWindowStart"] is False, "覆盖不足须结构化打标（§3.1）"
+
+
+def test_flash_coverage_disclosed_in_evidence_block(monkeypatch):
+    """digest 读口透传 flashCoverage（meta 覆盖档），供 corpusState 披露。"""
+    from backend.analysis.hotlist import theme_event_digest as D
+    db = _fake_db()
+    start, end = S.flash_window_epochs(TODAY)
+    S.save_meta(db, fetch_date=TODAY, state="failed", pages=1, written=50,
+                oldest_ctime=end - 7200, reached_window_start=False)
+    S.save_flash_items(db, fetch_date=TODAY,
+                       items=[_item(1, end - 600, "国产算力芯片行业标准落地")])
+    block = D.build_theme_evidence_block(db, board_name="国产算力", date=TODAY,
+                                         leader_code="603019", include_flash=True)
+    fc = block.get("flashCoverage")
+    assert fc and fc["state"] == "failed" and fc["reachedWindowStart"] is False
+    assert block["flashState"] == "ok", "覆盖不足不阻断已采条目展示（§3.1）"
+    assert "国产算力" in block["text"]
+
+
+# ── 评审 P2-4 补漏测（2026-11-21）──────────────────────────────────────
+
+def test_collect_parse_exception_still_writes_meta(monkeypatch):
+    """畸形超大 ctime → fromtimestamp 溢出穿透 parse：页循环 except 兜底落 failed meta。"""
+    db = _fake_db()
+    monkeypatch.setattr(F, "fetch_flash_page", lambda page, **kw: {
+        "ok": True, "payload": {"code": "200", "data": {"list": [
+            {"id": "1", "ctime": "99999999999999", "title": "x", "content": "y"}]}}})
+    out = C.collect_once(db=db, fetch_date=TODAY)
+    assert out["ok"] is False and out["state"] == "failed"
+    meta = S.get_meta(db, date=TODAY)
+    assert meta is not None and meta["state"] == "failed", \
+        "意外异常出口 meta 必落（评审 P2-1 兜底）"
+
+
+def test_collect_deadline_exceeded_branches(monkeypatch):
+    """deadline_exceeded 两防御分支：页入口剩余≤0 / 退避 sleep 后剩余≤0。"""
+    db = _fake_db()
+    clock = [0.0]
+    monkeypatch.setattr(C.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(C, "COLLECT_DEADLINE_SECONDS", 10.0)
+    monkeypatch.setattr(C, "RETRY_SLEEP_SECONDS", 1.0)
+    monkeypatch.setattr(C.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+
+    def slow_ok(page, **kw):
+        clock[0] += 11.0   # 页 1 成功但时钟超总时限 → 页 2 入口 deadline_exceeded
+        return {"ok": True, "payload": _payload(
+            [_item(i, 1795000000 + i, f"物理AI{i}") for i in range(50)])}
+    monkeypatch.setattr(F, "fetch_flash_page", slow_ok)
+    out = C.collect_once(db=db, fetch_date=TODAY)
+    assert out["state"] == "failed"
+    assert "deadline_exceeded" in str(out["error"]["message"])
+    assert S.get_meta(db, date=TODAY)["state"] == "failed"
+
+    db2 = _fake_db()
+    clock[0] = 0.0
+    monkeypatch.setattr(F, "fetch_flash_page",
+                        lambda page, **kw: {"ok": False, "error": "ths_flash: HTTP 503"})
+    monkeypatch.setattr(C.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 20.0))
+    out2 = C.collect_once(db=db2, fetch_date=TODAY)
+    assert "deadline_exceeded" in str(out2["error"]["message"])
+    assert S.get_meta(db2, date=TODAY)["state"] == "failed"
+
+
+def test_collect_ok_meta_short_circuits_before_budget(monkeypatch):
+    """ok 短路在预算分支之前：满预算+ok meta 不降级、不发 HTTP。"""
+    db = _fake_db()
+    S.save_meta(db, fetch_date=TODAY, state="ok", pages=1, written=50,
+                oldest_ctime=1794900000)
+    for _ in range(8):
+        S.record_api_calls(db, TODAY, 1)
+    monkeypatch.setattr(F, "fetch_flash_page",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("ok 短路不得发 HTTP")))
+    out = C.collect_once(db=db, fetch_date=TODAY)
+    assert out["ok"] is True and out["skipped"] is True
+    assert out["reason"] == "already_covered"
+    assert S.get_meta(db, date=TODAY)["state"] == "ok", "ok meta 不得被预算耗尽分支降级"
+
+
+def test_collect_attempt_no_result_fallback(monkeypatch):
+    """fetch 返回 None（盒空）→ attempt_no_result 结构化兜底，meta 落 failed。"""
+    db = _fake_db()
+    monkeypatch.setattr(C.time, "sleep", lambda s: None)
+    monkeypatch.setattr(F, "fetch_flash_page", lambda page, **kw: None)
+    out = C.collect_once(db=db, fetch_date=TODAY)
+    assert out["state"] == "failed"
+    assert "attempt_no_result" in str(out["error"]["message"])
+    assert S.get_meta(db, date=TODAY)["state"] == "failed"

@@ -205,6 +205,46 @@ def test_single_code_force_rerun(env):
     assert db[L.COLLECTION].docs[f"{DATE}:603135"]["computedAt"] != before
 
 
+def test_force_rerun_archives_overwritten_doc(env, monkeypatch, tmp_path):
+    """重跑覆盖前旧档必归档（2026-11-21 修复：11-20 晨间原版被覆盖不可审计事故）。
+
+    首跑无旧档不归档；force 重跑 leader+sector 旧档进 data/backups JSONL，
+    含旧 computedAt/narrative 全文；库内新档照常覆写。"""
+    import json as _json
+    db, calls = env
+    arc = tmp_path / "arc"
+    monkeypatch.setattr(L, "OVERWRITE_ARCHIVE_DIR", arc)
+    L.run(DATE, confirm_budget=True)
+    assert not arc.exists() or not list(arc.glob("*.jsonl")), "首跑无旧档不归档"
+    old_leader = dict(db[L.COLLECTION].docs[f"{DATE}:603135"])
+    old_sector = dict(db[L.COLLECTION].docs[f"{DATE}:board:机器人"])
+    import time as _t
+    _t.sleep(0.005)
+    L.run(DATE, confirm_budget=True, force=True, codes={"603135"})
+    files = list(arc.glob("*.jsonl"))
+    assert len(files) == 1 and files[0].name == f"{DATE}.jsonl"
+    lines = [_json.loads(ln) for ln in files[0].read_text(encoding="utf-8").splitlines()]
+    by_id = {l["doc"]["_id"]: l["doc"] for l in lines}
+    assert by_id[f"{DATE}:603135"]["computedAt"] == old_leader["computedAt"]
+    assert by_id[f"{DATE}:603135"]["narrative"] == old_leader["narrative"]
+    assert by_id[f"{DATE}:board:机器人"]["computedAt"] == old_sector["computedAt"]
+    assert all(l.get("collection") == L.COLLECTION for l in lines)
+    assert db[L.COLLECTION].docs[f"{DATE}:603135"]["computedAt"] != old_leader["computedAt"]
+
+
+def test_archive_failure_does_not_block_labeling(env, monkeypatch, tmp_path):
+    """归档失败（磁盘/权限）不阻塞打标，logger.exception 留痕（fail-visible advisory）。"""
+    db, calls = env
+    blocker = tmp_path / "not_a_dir"
+    blocker.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(L, "OVERWRITE_ARCHIVE_DIR", blocker / "sub")
+    L.run(DATE, confirm_budget=True)
+    import time as _t
+    _t.sleep(0.005)
+    res = L.run(DATE, confirm_budget=True, force=True, codes={"603135"})
+    assert res["ok"] and res["okCount"] == 2, "归档失败不得连带阻断打标链路"
+
+
 def test_base_rate_anchor_lookahead_safe(env):
     db, calls = env
     col = db[L.COLLECTION]

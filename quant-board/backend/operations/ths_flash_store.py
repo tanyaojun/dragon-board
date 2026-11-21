@@ -84,11 +84,18 @@ def get_flash_window(db: Any, *, start_epoch: int, end_epoch: int,
 
 
 def save_meta(db: Any, *, fetch_date: str, state: str, pages: int, written: int,
-              oldest_ctime: int | None, error: str | None = None) -> dict:
-    """当日采集覆盖档（`_id={fetchDate}`）：state ok=已到窗口起点/页尽，failed=页失败。"""
+              oldest_ctime: int | None, error: str | None = None,
+              reached_window_start: bool | None = None) -> dict:
+    """当日采集覆盖档（`_id={fetchDate}`）：state ok=已到窗口起点/页尽，failed=页失败。
+
+    `reachedWindowStart`（2026-11-21）：隔夜窗是否回溯到 T−1 15:00——覆盖不足
+    结构化打标（§3.1），供 digest/corpusState 透传披露；None=legacy 档不写该字段。
+    """
     doc = {"_id": fetch_date, "kind": "ths_flash_meta", "date": fetch_date,
            "state": state, "pages": pages, "written": written,
            "oldestCtime": oldest_ctime, "fetchedAt": _now()}
+    if reached_window_start is not None:
+        doc["reachedWindowStart"] = bool(reached_window_start)
     if error:
         doc["error"] = error[:200]
     db[COLLECTION_META].replace_one({"_id": fetch_date}, doc, upsert=True)
