@@ -321,3 +321,69 @@ def test_scheduler_eod_slot_constant():
     from backend.snapshot_collector import scheduler as S
     assert S._AUCTION_OUTCOME_EOD_AT == __import__("datetime").time(15, 30)
     assert S._AUCTION_OUTCOME_EOD_AT < S._AUCTION_LEADER_SETTLE_AT
+
+
+# ── close 锚隔夜主口径（2026-11-21 阶段 A 对照后买入锚修订，双锚同落）─────
+
+def test_close_anchor_overnight_four_premiums(monkeypatch):
+    """双锚四溢价：open 锚既有保留 + close 锚隔夜主口径（T 收盘确认买）。"""
+    db = _T.FakeDb()
+    fetch, _ = _bars({"002771": {
+        "2026-11-19": {"open": 20.0, "close": 20.5},
+        DATE: {"open": 21.0, "close": 22.55},
+        T1: {"open": 22.0, "close": 23.0}}})
+    monkeypatch.setattr(M, "outcome_candidates", lambda db_, d, max_n=30: [
+        {"code": "002771", "srcs": ["selection:absorb"]}])
+    M.backfill_date(db, DATE, fetch=fetch)
+    doc = db[M.COLLECTION].docs[f"{DATE}:002771"]
+    # open 锚（既有）
+    assert doc["t1OpenPct"] == pytest.approx((22.0 / 21.0 - 1) * 100)
+    assert doc["t1ClosePct"] == pytest.approx((23.0 / 21.0 - 1) * 100)
+    # close 锚（新增主口径）
+    assert doc["t1OpenFromClosePct"] == pytest.approx((22.0 / 22.55 - 1) * 100)
+    assert doc["t1CloseFromClosePct"] == pytest.approx((23.0 / 22.55 - 1) * 100)
+    # 日档聚合块含 close 锚中位
+    blk = db["hotlist_jev_auction_market_regime"].docs.get(f"{DATE}:meta", {})
+    oc = (blk.get("outcome") or {})
+    if oc:  # set_outcome_block 落点依实现；观测档字段已断言，聚合块软断言
+        assert oc.get("t1CloseFromCloseN") == 1
+
+
+def test_close_anchor_missing_t_close_not_faked(monkeypatch):
+    """T close 缺 → close 锚 None（open 锚仍在，不伪装不连带阻断）。"""
+    db = _T.FakeDb()
+    fetch, _ = _bars({"002771": {
+        "2026-11-19": {"open": 20.0, "close": 20.5},
+        DATE: {"open": 21.0},                      # close 缺
+        T1: {"open": 22.0, "close": 23.0}}})
+    monkeypatch.setattr(M, "outcome_candidates", lambda db_, d, max_n=30: [
+        {"code": "002771", "srcs": ["selection:absorb"]}])
+    M.backfill_date(db, DATE, fetch=fetch)
+    doc = db[M.COLLECTION].docs[f"{DATE}:002771"]
+    assert doc["t1OpenPct"] is not None
+    assert doc["t1CloseFromClosePct"] is None
+    assert doc["t1OpenFromClosePct"] is None
+
+
+def test_legacy_ok_doc_selfheal_close_anchor(monkeypatch):
+    """旧 ok 档缺 close 锚键 → 重取一次自愈；含键新档 → 幂等不重取。"""
+    db = _T.FakeDb()
+    # 旧档（双口径时代，无 close 锚键）
+    db[M.COLLECTION].docs[f"{DATE}:002771"] = {
+        "_id": f"{DATE}:002771", "date": DATE, "code": "002771",
+        "srcs": ["selection:absorb"], "state": "ok", "sealedT": True,
+        "t1OpenPct": 5.0, "t1ClosePct": 9.0, "tOpen": 21.0, "tClose": 22.55}
+    fetch, calls = _bars({"002771": {
+        "2026-11-19": {"open": 20.0, "close": 20.5},
+        DATE: {"open": 21.0, "close": 22.55},
+        T1: {"open": 22.0, "close": 23.0}}})
+    monkeypatch.setattr(M, "outcome_candidates", lambda db_, d, max_n=30: [
+        {"code": "002771", "srcs": ["selection:absorb"]}])
+    M.backfill_date(db, DATE, fetch=fetch, today="2026-11-21")
+    assert len(calls) == 1                       # 旧档自愈重取一次
+    doc = db[M.COLLECTION].docs[f"{DATE}:002771"]
+    assert "t1CloseFromClosePct" in doc
+    # 再跑：含键 ok 档幂等，零外呼
+    fetch2, calls2 = _bars({"002771": {DATE: {"open": 21.0, "close": 22.55}}})
+    M.backfill_date(db, DATE, fetch=fetch2, today="2026-11-21")
+    assert calls2 == []

@@ -18,11 +18,16 @@ open_check CONF 校准）作样本积累。判据零改动（披露/校准层）
 （meta 弹前门控）、失败不重试循环（None→absent 披露，下一 run 自愈）。
 TDX socket 会话型源无客户端频率限流（AGENTS 红线 10），预算约束在取数面。
 
-口径（裁决 2 双口径，买入锚=T 日 open）：
+口径（裁决 2 双口径 + 2026-11-21 阶段 A 对照后买入锚修订，双锚同落）：
 - sealedT：T 收盘 ≥ limit_up_price(code, T−1 收盘)×0.99（涨停委托
   backend/core/limit_rules 单一权威源，禁硬编码；0.99 容差同 form_tag 判据）；
-- t1OpenPct：(T+1 open / T open − 1)×100；
-- t1ClosePct：(T+1 close / T open − 1)×100。
+- open 锚（既有，保留）：t1OpenPct=(T+1 open/T open−1)×100；
+  t1ClosePct=(T+1 close/T open−1)×100；
+- **close 锚（新增主口径，用户裁决 2026-11-21：102 日对照实证可交易股
+  T 开盘买负期望 -1.88%/日内 -2.91%，T 收盘确认买隔夜 +0.99%——开盘即
+  高点，买入锚修订为 T 日收盘确认→隔夜持有）**：
+  t1OpenFromClosePct=(T+1 open/T close−1)×100；
+  t1CloseFromClosePct=(T+1 close/T close−1)×100（隔夜主收益）。
 
 落库 hotlist_jev_auction_outcome（_id={date}:{code} 观测档 + _id={date}:meta
 预算档）：T 缺 K 线/停牌 → sealedT=None + state=absent（不伪装）；T+1 棒未出
@@ -138,20 +143,28 @@ def _sealed_t(code: str, bars: dict[str, dict], date: str) -> bool | None:
 
 
 def _t1_block(code: str, bars: dict[str, dict], date: str) -> dict:
-    """T+1 双溢价（买入锚=T open）；T+1 棒未出 → 字段 None（不伪装）。"""
+    """T+1 双锚四溢价（open 锚既有 + close 锚隔夜主口径，裁决 2026-11-21）；
+    T+1 棒未出/锚缺 → 字段 None（不伪装）。"""
+    _none = {"t1OpenPct": None, "t1ClosePct": None,
+             "t1OpenFromClosePct": None, "t1CloseFromClosePct": None}
     t = (bars or {}).get(date)
     if not t:
-        return {"t1OpenPct": None, "t1ClosePct": None}
-    t_open = _fnum(t.get("open"))
+        return dict(_none)
+    t_open, t_close = _fnum(t.get("open")), _fnum(t.get("close"))
     t1_dates = sorted(d for d in (bars or {}) if d > date)
     if t_open is None or not t1_dates:
-        return {"t1OpenPct": None, "t1ClosePct": None}
+        return dict(_none)
     t1 = bars[t1_dates[0]]
     t1_open, t1_close = _fnum(t1.get("open")), _fnum(t1.get("close"))
     if t_open <= 0:
-        return {"t1OpenPct": None, "t1ClosePct": None}
+        return dict(_none)
+    _fc_ok = t_close is not None and t_close > 0
     return {"t1OpenPct": (None if t1_open is None else (t1_open / t_open - 1) * 100),
-            "t1ClosePct": (None if t1_close is None else (t1_close / t_open - 1) * 100)}
+            "t1ClosePct": (None if t1_close is None else (t1_close / t_open - 1) * 100),
+            "t1OpenFromClosePct": (None if (t1_open is None or not _fc_ok)
+                                   else (t1_open / t_close - 1) * 100),
+            "t1CloseFromClosePct": (None if (t1_close is None or not _fc_ok)
+                                    else (t1_close / t_close - 1) * 100)}
 
 
 def backfill_date(db: Any, date: str, *, fetch=None, max_n: int = DAILY_FETCH_CAP,
@@ -198,9 +211,11 @@ def backfill_date(db: Any, date: str, *, fetch=None, max_n: int = DAILY_FETCH_CA
     for cand in candidates:
         code = cand["code"]
         prev = existing.get(code)
-        if prev is not None and prev.get("state") == "ok":
-            continue   # 已有 ok 档：不重取（幂等，bars 确定性）；absent/partial
-                       # 档每 EOD 槽允许一次重取（自愈补 t1/补棒，有界非循环）
+        if (prev is not None and prev.get("state") == "ok"
+                and "t1CloseFromClosePct" in prev):
+            continue   # 已有 ok 档且含 close 锚：不重取（幂等，bars 确定性）；
+                       # 旧档缺 close 锚键→重取一次自愈（双锚同落裁决迁移）；
+                       # absent/partial 档每 EOD 槽允许一次重取（有界非循环）
         if used >= max_n:
             skipped_cap.append(code)
             continue
@@ -255,6 +270,7 @@ def backfill_date(db: Any, date: str, *, fetch=None, max_n: int = DAILY_FETCH_CA
     absorb_sealed: list[bool] = []
     t1_opens: list[float] = []
     t1_closes: list[float] = []
+    t1_closes_fc: list[float] = []
     absent_n = 0
     for code, d in existing.items():
         st = d.get("sealedT")
@@ -268,6 +284,8 @@ def backfill_date(db: Any, date: str, *, fetch=None, max_n: int = DAILY_FETCH_CA
             t1_opens.append(d["t1OpenPct"])
         if d.get("t1ClosePct") is not None:
             t1_closes.append(d["t1ClosePct"])
+        if d.get("t1CloseFromClosePct") is not None:
+            t1_closes_fc.append(d["t1CloseFromClosePct"])
     total_n = len(existing)
     from backend.analysis.hotlist.auction_strength import _quantile
     block = {"state": "ok" if total_n else "absent", "n": total_n, "absentN": absent_n,
@@ -280,7 +298,10 @@ def backfill_date(db: Any, date: str, *, fetch=None, max_n: int = DAILY_FETCH_CA
                                     / len(absorb_sealed)) if absorb_sealed else None,
              "t1OpenPctMedian": _quantile(t1_opens, 0.5),
              "t1ClosePctMedian": _quantile(t1_closes, 0.5),
-             "t1OpenN": len(t1_opens), "t1CloseN": len(t1_closes)}
+             "t1OpenN": len(t1_opens), "t1CloseN": len(t1_closes),
+             # close 锚隔夜主口径（裁决 2026-11-21 双锚同落）
+             "t1CloseFromClosePctMedian": _quantile(t1_closes_fc, 0.5),
+             "t1CloseFromCloseN": len(t1_closes_fc)}
     try:
         from backend.operations.auction_market_regime import set_outcome_block
         set_outcome_block(db, date, block)
