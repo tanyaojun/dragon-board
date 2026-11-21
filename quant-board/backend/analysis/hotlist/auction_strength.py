@@ -419,8 +419,20 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     st_n = sum(1 for r in mapped if _is_st(r["code"]))
     if st_n:
         state["stFilteredN"] = st_n
-    picked = [r for r in mapped if r.get("formTag") in ("absorb", "lock")
-              and not _is_st(r["code"])]
+    # MBL 在池终值门禁（2026-11-21 用户裁决：竞价龙头=MBL 池内跟踪股——
+    # KPL 服务端竞价池本身即风控筛选；App 源码定案（main_src/sources
+    # MorningBiddingFragment.mh:1260 addAll 不删）掉池=服务端池成员变更
+    # 黑盒，客户端无本地判据）。门禁以终值主链为准：open0925Src==
+    # "mbl_terminal"（服务端跟踪至撮合并冻结收录）才可入选；掉池但被
+    # App 同屏收录（mbl_terminal）保留资格（与「掉池仅披露」裁决解耦）；
+    # 腾讯补源股（tencent_open）=MBL 榜外二手资格+二手终值、src 缺位股
+    # 一并挡外。计数仅对形态合格集统计（挡了几个真合格股），fail-visible。
+    _qual = [r for r in mapped if r.get("formTag") in ("absorb", "lock")
+             and not _is_st(r["code"])]
+    mbl_n = sum(1 for r in _qual if r.get("open0925Src") != "mbl_terminal")
+    if mbl_n:
+        state["mblGateFilteredN"] = mbl_n
+    picked = [r for r in _qual if r.get("open0925Src") == "mbl_terminal"]
     picked.sort(key=lambda r: (
         0 if r["formTag"] == "absorb" else 1,
         -(r.get("terminal_pct") or 0) if r["formTag"] == "absorb" else -(r.get("last_amount") or 0),
@@ -433,6 +445,7 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
                       "boardTrialN": board_n[r["board"]],
                       "caliber": caliber,
                       "pct0925": r.get("terminal_pct"),
+                      "open0925Src": r.get("open0925Src"),
                       "openTs": r.get("openTs"),
                       "amtAccel": r.get("amtAccel"),
                       # 骗炮形态披露原料（2026-11-21 形态全集：锯齿/阴跌降级

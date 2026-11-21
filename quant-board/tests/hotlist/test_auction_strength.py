@@ -136,7 +136,10 @@ def _crow(code, tag="absorb", board=None, **kw):
     flee：openZl=None 全窗撤幅 79%。none：maxBidPct=9.5（未涨停）。"""
     base = {"maxBidPct": 10.01, "openZlAmount": 4.7e7, "max_amount": 5.8e7,
             "last_amount": 6.0e7, "pct0925": 1.04, "amtAccel": 3.5,
-            "jj_amount": 5e7, "percent": 5.0}
+            "jj_amount": 5e7, "percent": 5.0,
+            # 默认 MBL 在池终值（生产形态合格股两日全 mbl_terminal，夹具与
+            # 真实分布一致）；门禁专项测试用 kw 覆写 tencent_open/None
+            "open0925Src": "mbl_terminal"}
     if tag == "lock":
         base.update(pct0925=10.0, last_amount=2.3e8)
     elif tag == "flee":
@@ -689,3 +692,46 @@ def test_roster_rescue_selection_002579_rank():
     assert [o["code"] for o in out] == ["002579", "002771", "603324"]
     assert out[0]["trialStrength"]["formTag"] == "absorb"
     assert state["formTags"]["absorb"] == 2
+
+
+# ── MBL 在池终值门禁（2026-11-21 用户裁决）──────────────────────────────
+
+def test_form_tag_mbl_gate_blocks_tencent_and_missing_src():
+    """腾讯补源股 / src 缺位股：形态合格也挡外，mblGateFilteredN 计数披露。"""
+    db = FakeDb()
+    rows = _form_fixture(db, [
+        ("600100", "absorb", "机器人"),                            # mbl_terminal 在池
+        ("600101", "absorb", "机器人", {"open0925Src": "tencent_open"}),  # 补源
+        ("600102", "lock", "机器人", {"open0925Src": None}),        # src 缺位
+    ])
+    out, state = AS.trial_strength_roster(db, DATE, rows)
+    assert [o["code"] for o in out] == ["600100"]
+    assert state["mblGateFilteredN"] == 2
+    # 载荷透传终值来源（fail-visible 每行披露）
+    assert out[0]["trialStrength"]["open0925Src"] == "mbl_terminal"
+
+
+def test_form_tag_mbl_gate_keeps_dropped_mbl_row():
+    """掉池身份不进门禁：掉池但被 App 同屏收录（mbl_terminal）保留资格——
+    与「掉池仅披露」裁决解耦（锚 11-20 掉池 mbl_terminal 2 只）。"""
+    db = FakeDb()
+    rows = _form_fixture(db, [
+        ("600200", "absorb", "机器人", {"end_time": "09:19:16"}),
+        ("600201", "absorb", "机器人", {"end_time": "09:19:16",
+                                        "open0925Src": "tencent_open"}),
+    ])
+    out, state = AS.trial_strength_roster(db, DATE, rows)
+    assert [o["code"] for o in out] == ["600200"]
+    assert state["mblGateFilteredN"] == 1
+
+
+def test_form_tag_mbl_gate_no_count_when_all_in_pool():
+    """全员在池：门禁零介入，无 mblGateFilteredN 键（不加无值噪音）。"""
+    db = FakeDb()
+    rows = _form_fixture(db, [
+        ("600300", "absorb", "机器人"),
+        ("600301", "lock", "机器人"),
+    ])
+    out, state = AS.trial_strength_roster(db, DATE, rows)
+    assert len(out) == 2 and "mblGateFilteredN" not in state
+    assert all(o["trialStrength"]["open0925Src"] == "mbl_terminal" for o in out)

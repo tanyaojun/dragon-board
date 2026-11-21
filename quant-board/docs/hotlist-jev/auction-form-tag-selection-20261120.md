@@ -395,3 +395,55 @@ pct 钉死 10.01-10.02。收盘价（-8.56/-1.27/-3.39/-7.13/+10.02%）来自用
   且与既有逐日 trial-roster 读模式同规。
 - 用户点名：涨跌停阈值禁硬编码——limit_pct 委托 backend/core/limit_rules.limit_ratio
   （公共权威源，与前端 StockUtils 同口径；ST 5% 探测仍走竞价链 row_basis/st_name_fix）。
+
+### 掉池机理 App 源码定案 + MBL 在池终值门禁（2026-11-21 用户裁决）
+
+**掉池机理调研（红线 9 流程：先读破译源码，再实测证伪假说）**
+
+App 破译源码定案（`.tmp_review/main_src/sources`，jadx Java）：
+
+- `MorningBiddingFragment.mh()` L1260：`this.f0.addAll(bd0Var.b())` —— App
+  竞价页列表**累积添加、从不清除**（唯一 `clear()` 在 L1551 `sh()`，仅日期
+  切换）。**掉池股在 App 屏幕上永远保持最后一次快照行**——「掉池股早退值
+  =App 同屏口径」的机制出处（源码行号级）。
+- Model→Fragment→Adapter 全链无 remove/diff/过滤逻辑；条目 bean（`gk`
+  extends StockBean）无「掉池/移出」状态字段——**服务端不下发掉池标记，
+  掉池=服务端 MorningBiddingList 返回 rows 中该股消失**，客户端只能靠下次
+  轮询感知。
+- App 用 **3s HTTP 轮询**（`handPollTask` → `HomeDingPan/MorningBiddingList`，
+  Type/PidType/Order/Index 参数化；非 socket）。Type 多口径 tab（4/5/6/10 ×
+  PidType 0/1），带 9:15/9:25 时段空数据提示分支——竞价池按时段分口径。
+
+服务端判据黑盒（统计证伪两个直觉假说，11-20 掉池 79 只）：
+
+- 委买额阈值假说 ❌：79/79 掉池股末帧委买 <3000 万（最高 1820 万），但
+  **在池股 104 只末帧委买 min=29 万、中位 103 万**——双端矛盾。
+- 撮合跌出涨停幅假说 ❌：46 只掉池时 pct 已跌出，但 **33 只 pct 仍钉涨停幅**
+  （600770 10.02/603931 10.02/600156 10.0）；反向 **002579 预撮合跌到 1.07%
+  却在池至 09:25:05**——双向反例。
+- 09:20 批量重算假说 ❌：掉池时刻分布 09:18-19 峰 37 只、09:15-16 早掉 21、
+  09:23-24 晚掉 14、09:20 仅 3——非单时点。
+
+**结论：掉池=服务端竞价池成员变更（多因素黑盒：撮合参考价+委托簿+时段
+口径重算），阈值在服务端，「判据不可知」是源码级定案的事实。可靠观测定义
+=服务端竞价推送面在撮合前停推该股（tick 断流，end_time<09:25）。**
+
+**MBL 在池终值门禁（用户裁决：服务端竞价池本身即风控筛选，在池订阅股
+选竞价龙头）**：
+
+- 判据：`open0925Src == "mbl_terminal"`（服务端跟踪至撮合并冻结收录）才可
+  入选，ST 过滤同层实施；腾讯补源股（tencent_open）=MBL 榜外二手资格+
+  二手终值、src 缺位股一并挡外。
+- 掉池解耦：掉池但被 App 同屏收录（mbl_terminal）保留资格——与「掉池仅
+  披露」裁决不冲突（排除的是二手终值来源，不是掉池身份）。
+- `mblGateFilteredN` 计数（仅对形态合格集统计：挡了几个真合格股）+
+  trialStrength 载荷逐行 `open0925Src` 透传（fail-visible）。
+- 两日真库重算零回归：11-20 入选 002579/002771/603324、11-19 八只不变；
+  `mblGateFilteredN` 两日均未出现——形态合格集本就全部 mbl_terminal
+  （KPL 竞价池=第一道资格筛选，形态判据=第二道），门禁防未来补源股
+  碰巧合格误入。
+- 影响：两日曾涨停 57 行中补源 45 只，形态合格 4 行全部 mbl_terminal。
+- 测试：`test_form_tag_mbl_gate_blocks_tencent_and_missing_src` /
+  `test_form_tag_mbl_gate_keeps_dropped_mbl_row` /
+  `test_form_tag_mbl_gate_no_count_when_all_in_pool`（夹具 `_crow` 默认
+  mbl_terminal，与生产分布一致）。
