@@ -844,3 +844,46 @@ def test_auction_leaders_zero_leader_day_market_regime(client):
         from backend.services.jev import jiuyan_board, jiuyan_industry_root
         jiuyan_board.reset_jiuyan_board_cache()
         jiuyan_industry_root.reset_jiuyan_industry_root_cache()
+
+
+def test_auction_leaders_market_regime_daily_passthrough(client):
+    """marketRegime 日级终值档透传（2026-11-21 用户裁决批次 4）：读口消费日档
+    （_id=date 终值权威）；缺档日不渲染；读失败留痕不阻断清单（fail-visible）。"""
+    c, db = client
+    _seed_trial_day(db)
+    db["hotlist_jev_market_regime"].docs[DATE] = {
+        "_id": DATE, "date": DATE, "state": "ok", "src": "label_run",
+        "base": {"everSealedN": 61, "lockShare": 0.0328, "pureOrderShare": 0.4098,
+                 "ddP75": 1.34, "jjTurnoverMedian": 0.056, "guardHitsTotal": 2,
+                 "lockMddMax": 45.29},
+        "outcome": None}
+    try:
+        doc = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
+        assert doc["ok"]
+        daily = doc["nodeFilter"]["marketRegimeDaily"]
+        assert daily[DATE]["base"]["everSealedN"] == 61
+        assert daily[DATE]["outcome"] is None
+        assert "marketRegimeError" not in doc["nodeFilter"]
+    finally:
+        from backend.services.jev import jiuyan_board, jiuyan_industry_root
+        jiuyan_board.reset_jiuyan_board_cache()
+        jiuyan_industry_root.reset_jiuyan_industry_root_cache()
+
+
+def test_auction_leaders_market_regime_daily_read_error_trace(client, monkeypatch):
+    """日档读失败 → nodeFilter.marketRegimeError 留痕，清单照常返回（不阻断）。"""
+    c, db = client
+    _seed_trial_day(db)
+
+    def boom(*a, **k):
+        raise RuntimeError("regime mongo down")
+
+    db["hotlist_jev_market_regime"].find_one = boom
+    try:
+        doc = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
+        assert doc["ok"] and doc["leaders"]
+        assert "regime mongo down" in doc["nodeFilter"]["marketRegimeError"]
+    finally:
+        from backend.services.jev import jiuyan_board, jiuyan_industry_root
+        jiuyan_board.reset_jiuyan_board_cache()
+        jiuyan_industry_root.reset_jiuyan_industry_root_cache()

@@ -226,9 +226,21 @@ absorb 分支零确认伪正例。（2026-11-21 五样本分析注：002579 的 
    （2026-11-21 用户裁决，后续项 6 实施）**：hotlist_jev_market_regime 日档
    outcome 块由盘后回填任务（auction_outcome，双口径 absorbSurvival/t1 溢价
    分位）增量更新，历史积累后回灌路径已通。
-2. 锯齿/阴跌/对倒硬判阈值再议（样本积累后；阴跌可议打开后窗口/末帧vs后低变体）。
-3. open_check CONF_DROP/CONF_FLOOR 观测校准（首版初值只披露不选股）。
-4. relay 页 openCheck 徽章/marketRegime 温度计 UI（可选，首版数据透传）。
+2. 锯齿/阴跌/对倒硬判阈值再议（样本积累后；阴跌可议打开后窗口/末帧vs后低变体）
+   → **真伪例分布对照材料已产出（2026-11-21 批次 3）**：
+   auction-disclosure-diagnosis-20261120.md（outcome join 真例 5/伪例 27 分位数
+   对照；样本不足项自动标「待积累」不硬定阈值，红线 9）。
+3. open_check CONF_DROP/CONF_FLOOR 观测校准（首版初值只披露不选股）→
+   **校准表已预置（2026-11-21 批次 3）**：同诊断文档含 open_check 结论 ×
+   sealedT 结局校准矩阵；生产观测档待首个交易日盘初槽运行后积累。
+4. 【已实施 2026-11-21 用户裁决批次 4】relay 页 openCheck 徽章/marketRegime
+   温度计 UI：行内徽章 confirmed 绿/unconfirmed 红/absent 灰（tooltip 三帧明细
+   价/买一额 + 结论原因，缺档不渲染）；退潮温度计条读日档
+   hotlist_jev_market_regime（曾涨停/lock 占比/纯排单占比/撤幅P75/换手中位/
+   守卫/lockMdd/absorb 存活率），absent/pending 档如实披露；API 经
+   auction-leaders nodeFilter.marketRegimeDaily 透传（读失败留痕不阻断）；
+   纯展示层不改判据/选股；playwright-cli 真实浏览器验收留证（徽章三态+
+   温度计实渲染截图）。
 5. 【已实施 2026-11-21 用户裁决，串行解耦】观测窗与 jev 打标串行耦合残余风险
    （评审 P2-4）：三槽 09:30:05/09:30:35/09:31:05 从 run_jiuyan_loop 串行块挪至
    collector startup create_task 独立 asyncio 定时循环
@@ -264,6 +276,50 @@ absorb 分支零确认伪正例。（2026-11-21 五样本分析注：002579 的 
    pct）与 pctGap（pctLastTick−pct0925，撮合缺 → None 不伪装）；掉池股末帧
    撑价假象量化（11-20 实测 600770 11.5pp/600520 9.97/002077 6.6/603931 5.4）。
    两变体全为披露层，不进 form_tag 硬判。
+
+### 遗留清退与结局回填实施记录（2026-11-21 用户裁决批次 1/3/4/5）
+
+**遗留清退（批次 1）**：
+- 603030 旧判据 leader 档：hotlist_jev_auction_leader_labels `2026-11-20:603030`
+  （旧判据时代产物，form_tag=None 跌停档）mongoexport 归档 data/backups 后
+  单文档显式删除（红线 4），11-20 剩 8 档；
+- trio sup_live_only 特权分支整路径退役（红线 1/2）：apply_trio 删
+  source=tencent_auction 实测值优先分支——投影值权威（09:25:40 闸门后 MBL 全
+  市场冻结=终值权威），腾讯注入项与普通项同语义，无投影 fact → 原样保留；
+  与 11-20 open_pct TDX 应急链退役同判例（缺席优于替代源）；两份计划文档
+  待裁项登记关闭（zero-trio §232 / open-pct §227）。
+
+**结局回填双口径（批次 3，`operations/auction_outcome.py`）**：
+
+- 候选人群（上限 30/日，三轨去重）：①selection 冻结档 absorb/lock
+  （src=selection:<tag>，出榜主人群）；②roster 重算轨（src=roster:<tag>，
+  当前 form_tag 判据口径重算，旧判据时代历史日冻结档 formTag=None → 本轨补齐，
+  11-20 实补 002771/603324/000838）；③披露轨（src=disclosure:pctTailDelta，
+  打开过股，真伪例对照人群）；
+- 数据源：TDX 日线 fetch_daily_bars（offset=15 拿 T−1/T/T+1 三根 K）；
+  **频控预算（红线 10）**：每股 1 发零重试循环；外呼配额按调用日
+  （quota:{run_day} 弹前门控，日 ≤30 发，lookback 跨目标日共享）；目标日已 ok
+  档不重取；absent/partial 档每 EOD 槽允许一次重取（自愈补 t1/补棒，有界）；
+- **口径（买入锚=T 日 open）**：`sealedT` = T 收盘 ≥ limit_up_price(code,
+  T−1 收盘)×0.99（涨停委托 backend/core/limit_rules 单一权威源，禁硬编码；
+  0.99 容差同 form_tag）；`t1OpenPct` = T+1 open/T open − 1；`t1ClosePct` =
+  T+1 close/T open − 1；
+- 落库：hotlist_jev_auction_outcome（_id={date}:{code} 观测档 + _id={date}:meta
+  预算档 + quota:{run_day} 配额档，src 全披露）；T 缺 K 线/停牌 → sealedT=None
+  + absent（不伪装）；T+1 棒未出 → partial_t1_pending（次日照 lookback=3 自愈）；
+  重跑聚合从库读全量档（不清空既有 outcome 事实，fail-visible）；
+- 触发：15:30 EOD 槽挂 collector scheduler（`_AUCTION_OUTCOME_EOD_AT`，早于
+  16:10 龙头 settle）+ CLI `python -m backend.operations.auction_outcome`；
+  开关 AUCTION_OUTCOME_ENABLED（默认开）；测试全 mock TDX 零真实网络（红线 7）；
+- 写路径 B：回填完成 → marketRegime 日档 outcome 块增量更新（absorbSurvival/
+  t1 溢价分位，从库读全量档聚合）；**11-19 实测**：absorb 6 只存活率 16.7%、
+  t1 开盘/收盘溢价中位 −4.16%/−5.98%（发酵日次日承接溢价为负=校准材料）。
+
+**历史回填立项（批次 4 项 9）与 top95 提案（批次 5 项 10）**：登记于
+`auction-matched-history-backfill-preregistration-20261121.md`（HisHomeDingPan
+接口预登记 + 日 20 发预算 + 近 5 日试点一致性验证后才扩围）与
+`auction-top95-strongopen-slot-semantics-proposal-20261121.md`（调研提案提请
+裁决，不含实施；术语歧义显式列出）。
 
 ### 五样本 tick 分析登记（2026-11-21，600770/603931/002579/002077/600520）
 

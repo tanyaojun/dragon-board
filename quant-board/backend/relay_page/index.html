@@ -616,6 +616,7 @@
         缺档行 labelMissing 披露）；左侧三角展开 jev 调用日志卡（lg-card 范式）。 -->
     <div class="rv" id="rv-auction">
       <div class="card" style="margin-top:18px">
+        <div class="board-row" id="alRegimeRow"></div>
         <div class="board-row" id="alBoardRow"></div>
         <div class="lf-bar" id="alFilterBar" style="margin-top:2px"></div>
         <div class="tl-wrap"><table id="alTable"></table></div>
@@ -3543,7 +3544,48 @@ async function alFetch(){
   }
   alRefresh();
 }
-function alRefresh(){ alRenderBanner(); alRenderBoards(); alRenderBar(); alRenderRows(); }
+function alRefresh(){ alRenderRegime(); alRenderBanner(); alRenderBoards(); alRenderBar(); alRenderRows(); }
+function alRenderRegime(){
+  // 退潮温度计（2026-11-21 用户裁决批次 4，后续项 4）：读 hotlist_jev_market_regime
+  // 日级终值档（nf.marketRegimeDaily，单源后端 read 口）；取区间内最新有档日。
+  // 盘中时点快照（selection 冻结档）语义不同不混用；absent/pending 档如实披露；
+  // outcome 块（盘后回填）在场时附 absorb 存活率。纯展示层，不改判据/选股。
+  const el = $('alRegimeRow'); if (!el) return;
+  const map = (STATE.alData && STATE.alData.doc && STATE.alData.doc.nodeFilter
+    && STATE.alData.doc.nodeFilter.marketRegimeDaily) || null;
+  if (!map || !Object.keys(map).length){
+    const err = (STATE.alData && STATE.alData.doc && STATE.alData.doc.nodeFilter
+      && STATE.alData.doc.nodeFilter.marketRegimeError) || null;
+    el.innerHTML = err ? '<span class="k">退潮温度计</span><span class="chip" title="'
+      + esc(err) + '">日档读失败（留痕）</span>' : '';
+    return;
+  }
+  const date = Object.keys(map).sort().pop();
+  const d = map[date] || {};
+  const parts = ['<span class="k">退潮温度计[' + (date || '').slice(5) + '·日档终值]</span>'];
+  const st = d.state || 'absent';
+  if (st !== 'ok'){
+    parts.push('<span class="chip" title="' + esc(String(d.note || st))
+      + '">' + esc(st === 'pending_terminal' ? '终值未到·基础块缺席' : st) + '</span>');
+  } else {
+    const b = d.base || {};
+    const f = v => (v == null ? '-' : (typeof v === 'number'
+      ? (Number.isInteger(v) ? String(v) : v.toFixed(2)) : v));
+    const oc = d.outcome && d.outcome.state === 'ok' ? d.outcome : null;
+    parts.push(
+      '<span class="chip" title="曾涨停行数（maxBidPct≥lim×0.99 全行口径）">曾涨停 ' + f(b.everSealedN) + '</span>'
+      + '<span class="chip" title="lock 占曾涨停比（锁死确认形态占比）">lock ' + (b.lockShare != null ? (b.lockShare * 100).toFixed(1) + '%' : '-') + '</span>'
+      + '<span class="chip" title="纯排单占比（曾涨停且竞价额全程 0=排单表演股占比，退潮日显著升高）">纯排单 ' + (b.pureOrderShare != null ? (b.pureOrderShare * 100).toFixed(1) + '%' : '-') + '</span>'
+      + '<span class="chip" title="mapped 行端点撤幅 P75（%）">撤幅P75 ' + f(b.ddP75) + '</span>'
+      + '<span class="chip" title="mapped 行竞价换手中位（%）">换手中位 ' + f(b.jjTurnoverMedian) + '</span>'
+      + '<span class="chip" title="硬守卫命中数（封单厚度 thin）">守卫 ' + f(b.guardHitsTotal) + '</span>'
+      + '<span class="chip" title="lock 行全窗回撤最大（锯齿披露积累锚）">lockMdd ' + f(b.lockMddMax) + '</span>'
+      + (oc ? '<span class="chip" title="absorb 承接型当日回封存活率（盘后 outcome 回填，n=' + (oc.absorbN || 0) + '）">absorb存活 '
+        + (oc.absorbSurvivalRate != null ? (oc.absorbSurvivalRate * 100).toFixed(0) + '%' : '-') + '</span>'
+        : ''));
+  }
+  el.innerHTML = parts.join(' ');
+}
 function alRenderBanner(){
   leaderStatusNotice('[竞价龙头] ', STATE.alData,
     '区间内无竞价龙头投喂记录（09:26 槽位未跑 / 当日推送缺席，或区间早于投产日 2026-11-13）', '_alSbKey');
@@ -3685,6 +3727,22 @@ function alRowHtml(r, f){
     ? ' <span class="badge b-amber" title="当日 09:15 推送缺席（结构化留痕）">推送缺席</span>' : '';
   const bidBad = (r.corpusState && String(r.corpusState.bidLane || '').startsWith('missing'))
     ? ' <span class="badge b-amber" title="竞价通道日档缺席：' + esc(String(r.corpusState.bidLane)) + '">竞价缺</span>' : '';
+  // 盘初 60s 确认观测面徽章（2026-11-21 用户裁决批次 4，后续项 4）：confirmed 绿 /
+  // unconfirmed 红 / absent 灰；tooltip 三帧明细（价/买一额）+ 结论原因；
+  // 缺档（该日未观测）不渲染；确认层只披露不改写 formTag。
+  const ocBad = (() => {
+    const oc = r.openCheck;
+    if (!oc) return '';
+    const c = oc.conclusion || 'absent';
+    const cls = c === 'confirmed' ? 'b-green' : (c === 'unconfirmed' ? 'b-red' : 'b-gray');
+    const mark = c === 'confirmed' ? '✓' : (c === 'unconfirmed' ? '✗' : '−');
+    const frames = (oc.frames || []).map(f => (f.slot || '') + ' 价'
+      + (f.price != null ? f.price : '-') + '/买一'
+      + (f.buy1Amount != null ? (f.buy1Amount / 1e4).toFixed(0) + '万' : '-')).join('；');
+    const tip = '盘初60s确认［' + c + '］' + (oc.conclusionReason ? '：' + oc.conclusionReason : '')
+      + (frames ? '；' + frames : '；无有效帧');
+    return ' <span class="badge ' + cls + '" title="' + esc(tip) + '">盘初' + mark + '</span>';
+  })();
   // 2026-11-15 用户裁决：早报/快讯行内缺席徽章移除（视觉噪声）；morningState/flashState
   // 仍留 corpusState（明细卡原始 JSON 可见）与叙事节，fail-visible 不丢，仅删行内徽章。
   const dkey = js(r.tradingDate || '');
@@ -3696,7 +3754,7 @@ function alRowHtml(r, f){
       + esc((r.tradingDate || '').slice(5)) + '</td>'
     + '<td>' + esc(r.code) + '</td>'
     + '<td>' + esc(r.name || '') + '</td>'
-    + '<td>' + esc(r.board || '未归属') + trialBad + pushBad + bidBad + '</td>'
+    + '<td>' + esc(r.board || '未归属') + trialBad + pushBad + bidBad + ocBad + '</td>'
     + '<td class="num" title="竞价涨幅（09:25 匹配价，bid 通道 bidding_pct）">' + pctTxt + '</td>'
     + '<td class="num" title="实时涨幅（09:15 竞价看龙头推送芯片 pct）">' + rpctTxt + '</td>'
     + '<td class="num" title="由模型的四档概率按中值（75/55/35/12.5）加权换算"><b>' + p.text + '</b></td>'

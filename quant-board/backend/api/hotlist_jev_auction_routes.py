@@ -311,6 +311,22 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
     nf: dict[str, Any] = {"labelMissingRows": missing}
     if open_check_error:
         nf["openCheckError"] = open_check_error
+    # marketRegime 日级终值档透传（2026-11-21 用户裁决批次 2：读口/UI 消费日档；
+    # selection 冻结档内 marketRegime=盘中时点快照语义，日档=终值权威；
+    # 缺档日不渲染，读失败留痕不阻断清单，fail-visible）
+    regime_error = None
+    regime_map: dict[str, dict] = {}
+    try:
+        from backend.operations.auction_market_regime import read_daily_market_regime
+        for d0 in sorted({str(r.get("tradingDate")) for r in rows if r.get("tradingDate")}):
+            _reg = read_daily_market_regime(db, d0)
+            if _reg:
+                regime_map[d0] = _reg
+    except Exception as exc:   # noqa: BLE001 — 日档读失败不阻断 labels 清单
+        regime_error = f"{type(exc).__name__}: {exc}"
+    nf["marketRegimeDaily"] = regime_map
+    if regime_error:
+        nf["marketRegimeError"] = regime_error
     if roster_error:
         nf["rosterError"] = roster_error
     if trial_roster_error:
