@@ -736,3 +736,82 @@ def test_derive_guard_inputs_historical_none():
     r = rows["605255"]
     assert r["amtAccel"] is None                   # _doc 无 09:19/09:22 锚帧
     assert "zlMaxDrawdown" in r and "zlTailGain" in r and "pctTailDelta" in r
+
+
+# ── 纯排单指纹 / pctGap / 打开后回抽原料（2026-11-21 五样本登记候选 7/8/9）──
+
+
+def test_amt_all_zero_unit():
+    f = M._amt_all_zero
+    assert f({}) is None                                   # 无帧（历史日未启用）不硬判
+    assert f({"09:16:00": None}) is None                   # 仅缺值帧
+    assert f({"09:16:00": 0.0, "09:17:00": 0.0}) is True   # 全 0=排单表演指纹
+    assert f({"09:16:00": 0.0, "09:17:00": 5e5}) is False  # 涨停价有成交
+
+
+def test_pct_low_after_open_unit():
+    f = M._pct_low_after_open
+    seq = {"09:19:00": 10.01, "09:24:05": 9.87, "09:24:42": 1.07, "09:25:05": 2.55}
+    assert f(seq, "09:24:05") == 1.07   # 打开后最低（002579 型二次崩塌）
+    assert f(seq, "09:26:00") is None   # 打开时刻晚于全部帧
+    assert f(seq, None) is None         # 未打开
+    assert f({}, "09:20:00") is None    # 无帧
+
+
+def test_amt_all_zero_and_pct_gap_fields():
+    """五样本登记候选 8/9 行级披露：amtAllZero（竞价额全 0=纯排单指纹）+
+    pctLastTick/pctGap（掉池股末帧撑价 vs 撮合终值落差）；pct0925 缺 →
+    pctGap None（pctLastTick 仍在），不伪装。"""
+    t0 = _dt.datetime(2026, 11, 17, 9, 15, 3, tzinfo=_TZ).timestamp()
+    doc = {"_id": "2026-11-17", "ticks": [
+        _tick(t0, [{"s": "605997", "bidding_pct": 10.0, "bidding_amount": 0.0,
+                    "zt_buy_amount": 5e7}]),
+        _tick(t0 + 120, [{"s": "605997", "bidding_pct": 10.0, "bidding_amount": 0.0,
+                          "zt_buy_amount": 2e7}]),        # 09:17:03 断流（掉池）
+    ]}
+    mbl = {"605997": {"code": "605997", "plate": "化工"}}
+    rows, state = M.derive_trial_rows_from_series(
+        FakeSeriesDb(doc, mbl,
+                     matched={"605997": {"pct": -8.2, "price": 8.17,
+                                         "amount": None, "turnover": None}}),
+        "2026-11-17")
+    r = rows["605997"]
+    assert r["amtAllZero"] is True
+    assert r["pctLastTick"] == 10.0
+    assert r["pctGap"] == pytest.approx(10.0 - (-8.2))    # 末帧撑价假象 18.2pp
+    assert state["amtAllZeroN"] == 1
+    # 撮合终值缺（无 matched）→ pctGap None；pctLastTick 仍在
+    rows2, _ = M.derive_trial_rows_from_series(FakeSeriesDb(doc, mbl), "2026-11-17")
+    assert rows2["605997"]["pctGap"] is None
+    assert rows2["605997"]["pctLastTick"] == 10.0
+    # 有成交（absorb 夹具）→ amtAllZero=False，不进纯排单计数
+    rows3, state3 = M.derive_trial_rows_from_series(
+        FakeSeriesDb(_absorb_doc(), {"605999": {"code": "605999", "plate": "国产算力"}},
+                     matched={"605999": {"pct": 1.04, "price": 14.53,
+                                         "amount": 1.14e8, "turnover": 4.59}}),
+        "2026-11-17")
+    assert rows3["605999"]["amtAllZero"] is False
+    assert state3["amtAllZeroN"] == 0
+
+
+def test_diagnosis_variant_row_002579():
+    """诊断脚本变体行（002579-11-20 缩微）：打开后最低 1.07（二次崩塌）→
+    末帧 2.55 回抽 rebound=+1.48；对照 pctTailDelta=+1.48 被撮合回抽污染的
+    失真——两变体同值但语义相反（rebound 用打开后最低点，ptd 用 09:23 端点）。"""
+    from backend.operations.diagnose_auction_disclosure_variants import variant_row
+    r = {"code": "002579", "bk_name": "PCB", "openTs": "09:16:20",
+         "pctLastTick": 2.55, "pctTailDelta": 1.479, "amtAccel": None,
+         "amtTail": 3.764e7, "amtAllZero": False, "pct0925": 2.55,
+         "pctGap": 0.0, "zlMaxDrawdown": 96.3, "formTag": None}
+    pct_tl = {"09:15:03": 10.02, "09:17:26": 3.70, "09:24:42": 1.07, "09:25:05": 2.55}
+    v = variant_row(r, pct_tl)
+    assert v["pctLowAfterOpen"] == 1.07
+    assert v["rebound"] == pytest.approx(2.55 - 1.07)
+    # 002077 对照：无回抽（最低=末帧）→ rebound=0
+    r2 = {"code": "002077", "bk_name": "先进封装", "openTs": "09:18:30",
+          "pctLastTick": 4.13, "pctTailDelta": None, "amtAccel": None,
+          "amtTail": 0.0, "amtAllZero": False, "pct0925": -2.48,
+          "pctGap": 6.61, "zlMaxDrawdown": 95.4, "formTag": None}
+    pct_tl2 = {"09:19:00": 5.78, "09:19:57": 4.13}
+    v2 = variant_row(r2, pct_tl2)
+    assert v2["pctLowAfterOpen"] == 4.13 and v2["rebound"] == 0.0

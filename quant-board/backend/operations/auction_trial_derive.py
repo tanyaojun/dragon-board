@@ -160,6 +160,32 @@ def _pct_tail_delta(pct_seq: dict) -> float | None:
     return pct_seq[keys[-1]] - start
 
 
+def _amt_all_zero(amt_seq: dict) -> bool | None:
+    """纯排单指纹原料（2026-11-21 五样本登记候选 8，docs 五样本节规律二）：
+    竞价窗内 bidding_amount 时间线全 0 = 曾涨停股排单表演（涨停价上无人成交
+    也无人卖，委买巨量纯表演；tick pct 钉死是残余排单撑出的假参考价）。时间
+    线无有效帧（历史日 bidding_amount 未启用）→ None 不硬判；任一帧 >0 →
+    False；否则 True。锚点：600770/603931/600520-11-20 全 0=True；002579/
+    002077 有成交=False。判据/聚合消费在 strength 层（marketRegime 纯排单
+    占比），本层只出原料。"""
+    vals = [v for v in amt_seq.values() if v is not None]
+    if not vals:
+        return None
+    return all(v <= 0 for v in vals)
+
+
+def _pct_low_after_open(pct_seq: dict, open_ts: str | None) -> float | None:
+    """打开事件后 pct 最低点（002579 实锤 pctTailDelta 端点失真的变体原料，
+    2026-11-21 五样本登记候选 7）：打开时刻（openTs，_open_event 产出）之后的
+    pct 最低帧值；末帧回抽幅度=末帧 tick pct − 本值（rebound）。openTs 缺
+    （未封板/未打开）→ None；无 pct 帧 → None。诊断脚本观察变体消费，不进
+    form_tag 硬判。"""
+    if not open_ts:
+        return None
+    vals = [v for hm, v in sorted(pct_seq.items()) if hm >= open_ts]
+    return min(vals) if vals else None
+
+
 def _open_event(pct_seq: dict, zl_seq: dict, lim: float) -> tuple[str | None, float | None]:
     """打开事件（2026-11-20 晚用户裁决 absorb 判据 1 的竞价期原料）：竞价期内
     pct **曾达涨停幅×0.99 之后**首次跌破的时刻与该时刻委买额（打开后撤幅窗口
@@ -341,6 +367,7 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
     zl_timeline_n = 0
     zl_tail_gain_n = 0
     pct_tail_n = 0
+    amt_all_zero_n = 0
     for code, f in facts.items():
         first, last, mx = f.get("first"), f.get("last"), f.get("max")
         last_amount = _f((last or {}).get("zt_buy_amount"))
@@ -379,6 +406,13 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
         zl_mdd = _zl_max_drawdown(_zl_seq)
         zl_gain = _zl_tail_gain(_zl_seq)
         pct_td = _pct_tail_delta(_pct_seq)
+        amt_az = _amt_all_zero(amt_tl.get(code) or {})
+        # 末帧 tick pct（pctGap 披露原料，2026-11-21 五样本登记候选 9）：
+        # 掉池股末帧参考价与撮合终值落差=「末帧撑价假象」量化，与 end_time
+        # 掉池披露互补；在池股（末帧≥09:25）gap≈0 无信息量。
+        pct_last = _pct_seq[max(_pct_seq)] if _pct_seq else None
+        if amt_az is True:
+            amt_all_zero_n += 1
         if _zl_seq:
             zl_timeline_n += 1
         if zl_gain is not None:
@@ -469,6 +503,8 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             "jjFrozen": is_frozen,
             "p0915": _f((first or {}).get("price")), "pct0915": pct915, "jj915Src": src915,
             "p0925": open_pr, "pct0925": open_pct, "open0925Src": open_src,
+            "pctGap": ((pct_last - open_pct)
+                       if (pct_last is not None and open_pct is not None) else None),
             "first_amount": _f(first.get("zt_buy_amount")) if first else None,
             "first_add": first_add,
             "max_amount": _f(mx.get("zt_buy_amount")) if mx else None,
@@ -476,6 +512,8 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             "maxBidPct": maxp,
             "amtAccel": acc,
             "amtTail": amt_tail,
+            "amtAllZero": amt_az,
+            "pctLastTick": pct_last,
             "openTs": _ots,
             "openZlAmount": _ozl,
             "zlMaxDrawdown": zl_mdd,
@@ -508,6 +546,7 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
            "zlTimelineN": zl_timeline_n,
            "zlTailGainN": zl_tail_gain_n,
            "pctTailN": pct_tail_n,
+           "amtAllZeroN": amt_all_zero_n,
            "trioCensus": trio_census, "trioState": trio_state}
     if plate_source_error:
         out["plateSourceError"] = plate_source_error

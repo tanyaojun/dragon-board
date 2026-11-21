@@ -623,3 +623,20 @@ def test_limit_pct_delegates_common_limit_rules():
     assert AS.limit_pct("830799") == 30.0    # 北交所
     assert AS.limit_pct("689009") == 20.0    # 科创板 CDR
     assert AS.limit_pct("900901") == 10.0    # 沪 B
+
+
+def test_roster_market_regime_pure_order_share():
+    """纯排单占比（2026-11-21 五样本登记候选 8）：曾涨停且竞价额时间线全 0
+    （amtAllZero=True）行占曾涨停比；None（历史日 bidding_amount 未启用）行
+    不计入不否认（不硬判语义）。"""
+    db = FakeDb()
+    rows = _form_fixture(db, [
+        ("600101", "lock", "机器人", {"amtAllZero": True}),
+        ("600100", "lock", "机器人", {"amtAllZero": False}),
+        ("600102", "absorb", "机器人", {}),   # amtAllZero 缺=None 语义
+    ])
+    out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
+    mr = state["marketRegime"]
+    assert mr["everSealedN"] == 3
+    assert mr["pureOrderN"] == 1
+    assert mr["pureOrderShare"] == pytest.approx(1 / 3)

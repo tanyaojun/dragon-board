@@ -418,9 +418,14 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     _turs = [v for v in (fnum(r.get("jj_turnover")) for r in mapped) if v is not None]
     _lock_mdds = [v for v in (fnum(r.get("zlMaxDrawdown")) for r in rows
                               if r.get("formTag") == "lock") if v is not None]
+    # 纯排单占比（2026-11-21 五样本登记候选 8）：曾涨停且竞价额时间线全 0 =
+    # 排单表演股占比（退潮温度计聚合原料；amtAllZero=None 行不计入也不否认）
+    _pure_n = sum(1 for r in _ever if r.get("amtAllZero") is True)
     state["marketRegime"] = {
         "everSealedN": len(_ever),
         "lockShare": (_lock_n / len(_ever)) if _ever else None,
+        "pureOrderN": _pure_n,
+        "pureOrderShare": (_pure_n / len(_ever)) if _ever else None,
         "ddMedian": _quantile(_dds, 0.5),
         "ddP75": _quantile(_dds, 0.75),
         "guardHitsTotal": sum(guard_hits.values()),
