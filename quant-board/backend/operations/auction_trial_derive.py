@@ -160,6 +160,38 @@ def _pct_tail_delta(pct_seq: dict) -> float | None:
     return pct_seq[keys[-1]] - start
 
 
+def _peak_frame_features(zb_seq: list, amt_seq: dict) -> dict:
+    """峰值额过程特征族（2026-11-21 用户裁决：真旗/骗炮必须从竞价试盘
+    过程分开，§18 帧形态对照镇定）。全部 fail-visible None，本层只出原料，
+    门/排序/阈值待 20 日样本分组回测后裁决。
+
+    输入：zb_seq=帧级委买序列（hist，含 None 帧，与首末帧同源）；
+    amt_seq={hm: bidding_amount} 时间序（累计成交额）。
+    f1 首帧委买占比（后建板检测：002420-11-19 骗炮首帧仅峰 1%）
+    f2 单帧最大撤幅（瞬撤检测：002420-11-20 单帧 -95.6% vs 002771 平滑撤）
+    f3 尾段成交增量占比（末段抢筹；末两不同时刻帧；<2 帧 None）
+    f4 末委/成交比（挂吃平衡：1.0=挂多少吃多少承接虚 vs 高=封死/积压）
+    f5 撤后回升幅度（低点→末帧回升）"""
+    zb = [v for v in zb_seq if v is not None]
+    out = {"f1": None, "f2": None, "f3": None, "f4": None, "f5": None}
+    if not zb:
+        return out
+    peak = max(zb)
+    if peak > 0:
+        out["f1"] = zb[0] / peak * 100
+        out["f5"] = (zb[-1] - min(zb)) / min(zb) * 100 if min(zb) > 0 else None
+    drops = [(zb[i - 1] - zb[i]) / zb[i - 1] * 100 for i in range(1, len(zb))
+             if zb[i - 1] is not None and zb[i - 1] > 1e6 and zb[i] is not None]
+    if drops:
+        out["f2"] = max(drops)
+    vals = [(hm, v) for hm, v in amt_seq.items() if v is not None]
+    if len(vals) >= 2 and vals[-1][1] > 0:
+        out["f3"] = (vals[-1][1] - vals[-2][1]) / vals[-1][1] * 100
+    if len(zb_seq) and zb_seq[-1] is not None and vals and vals[-1][1] > 0:
+        out["f4"] = zb_seq[-1] / vals[-1][1]
+    return out
+
+
 def _amt_all_zero(amt_seq: dict) -> bool | None:
     """纯排单指纹原料（2026-11-21 五样本登记候选 8，docs 五样本节规律二）：
     竞价窗内 bidding_amount 时间线全 0 = 曾涨停股排单表演（涨停价上无人成交
@@ -521,6 +553,8 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             "amtAllZero": amt_az,
             "pctLastTick": pct_last,
             "pctRebound": pct_rebound,
+            # 峰值额过程特征族（2026-11-21 §18，真旗/骗炮区分原料，fail-visible）
+            "peakFrame": _peak_frame_features(h, amt_tl.get(code) or {}),
             "openTs": _ots,
             "openZlAmount": _ozl,
             "zlMaxDrawdown": zl_mdd,

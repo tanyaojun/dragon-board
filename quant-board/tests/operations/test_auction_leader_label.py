@@ -818,7 +818,11 @@ def _trial_strength_setup(monkeypatch, db, rows, boards):
 
 
 def _srow(jj_percent=7.0, jj_amount=6e7, first=1e7, last=2e7):
+    # max_amount（峰值额）随 jj_percent 正比窄带差异化：jj 越高 max 越大
+    # →ratio=jj/max 越低→peakRatio 升序（裁决③）rank 越前；上限 2.165e7
+    # 保撤幅 (max-last)/last≤10%（absorb 原料不破）。9.5→rank1、6.5→末位
     return {"jj_percent": jj_percent, "jj_amount": jj_amount,
+            "max_amount": (2e7 + (jj_percent - 6.5) * 0.055e7) if jj_percent else None,
             "first_amount": first, "last_amount": last,
             "start_time": "09:15:00", "end_time": "09:25:05"}
 
@@ -864,7 +868,9 @@ def _series_doc(date, rows):
                                     first_zl_v if first_zl_v is not None else last_zl_v * 1.2,
                                     amt * 0.25),
                                    ("09:22:00", 10.01, max(0.0, last_zl_v - amt * 0.25), amt * 0.42),
-                                   ("09:24:05", 9.87, last_zl_v * 1.05, amt * 0.47)):
+                                   ("09:24:05", 9.87,
+                                    max(last_zl_v * 1.05, r.get("max_amount") or 0.0),
+                                    amt * 0.47)):
                 frames.setdefault(hm, []).append(
                     {"s": c, "zt_buy_amount": zv, "bidding_pct": pv,
                      "pct": pv, "bidding_amount": av})
@@ -899,15 +905,16 @@ def test_trial_strength_third_source_new_leader(env, monkeypatch):
         res = L.run(DATE, confirm_budget=True)
         assert res["ok"]
         col = db[L.COLLECTION]
-        # 推送股 603135（push_concept 机器人）+ 4 trial 新股（每板前三退役，全入选）
-        assert res["selection"]["trialN"] == 4
+        # 推送股 603135（push_concept 机器人）+ 3 trial 新股（每板前三：
+        # 600103 ratio 323 板内末位被 cap）
+        assert res["selection"]["trialN"] == 3
         assert res["selection"]["overlapTrialN"] == 0
-        assert res["selection"]["unionN"] == 5
+        assert res["selection"]["unionN"] == 4
         ts_state = res["trialStrengthState"]
-        assert ts_state["state"] == "ok" and ts_state["selectedN"] == 4
+        assert ts_state["state"] == "ok" and ts_state["selectedN"] == 3
         assert ts_state["mappedN"] == 4 and ts_state["unmappedN"] == 0
-        assert ts_state["formTags"]["absorb"] == 4
-        d = col.docs[f"{DATE}:600102"]   # pct0925=9.0 类内最高 → rank 1
+        assert ts_state["formTags"]["absorb"] == 4   # 打标照算（600103 也计）
+        d = col.docs[f"{DATE}:600102"]   # peakRatio 升序（233 最低）→ rank 1
         assert d["selectionSources"] == ["auction_trial_strength"]
         assert d["boardSource"] == "jiuyan_root_trial"
         assert d["board"] == "机器人" and d["realtimePct"] is None
@@ -926,7 +933,7 @@ def test_trial_strength_third_source_new_leader(env, monkeypatch):
         assert "竞价承接型入选" not in d603["narrative"]
         sec = col.docs[f"{DATE}:board:机器人"]
         assert [s["code"] for s in sec["segmentRows"]] == ["603135"]
-        assert len(calls) == 6                          # 1 板块 + 5 个股
+        assert len(calls) == 5                          # 1 板块 + 4 个股
     finally:
         try:
             next(gen)
@@ -937,7 +944,7 @@ def test_trial_strength_third_source_new_leader(env, monkeypatch):
 def test_trial_strength_overlap_keeps_dual_board(env, monkeypatch):
     """重叠股追加源标签 + trialStrength，保留双源 board/龙序；双源叙事不出新行。"""
     db, calls = env
-    rows = {"603135": _srow(jj_percent=7.0), "600101": _srow(jj_percent=8.0),
+    rows = {"603135": _srow(jj_percent=9.5), "600101": _srow(jj_percent=8.0),
             "600102": _srow(jj_percent=9.0), "600103": _srow(jj_percent=6.5)}
     boards = {"机器人": ["603135", "600101", "600102", "600103"]}
     gen = _trial_strength_setup(monkeypatch, db, rows, boards)
@@ -949,11 +956,11 @@ def test_trial_strength_overlap_keeps_dual_board(env, monkeypatch):
         assert d603["selectionSources"] == ["auction_push", "auction_trial_strength"]
         assert d603["boardSource"] == "push_concept"    # 保留双源板块口径
         assert d603["realtimePct"] == 3.0
-        assert d603["trialStrength"]["rank"] == 3   # pct0925=7.0 类内第 3（9.0/8.0 之前）
+        assert d603["trialStrength"]["rank"] == 1   # peakRatio 升序最低（9.5 max 最大）
         assert d603["trialStrength"]["formTag"] == "absorb"
         assert "板块竞价强度" not in d603["narrative"]
         assert res["selection"]["overlapTrialN"] == 1
-        assert res["selection"]["unionN"] == 4          # 603135 + 3 trial 新股（每板前三退役）
+        assert res["selection"]["unionN"] == 3          # 603135(重叠)+600102+600101；600103 cap
         assert col.docs[f"{DATE}:600101"]["boardSource"] == "jiuyan_root_trial"
     finally:
         try:
@@ -1015,9 +1022,9 @@ def test_trial_strength_dry_run_reads_series(env, monkeypatch):
         res = L.run(DATE, dry_run=True)
         assert res["ok"] and res["dryRun"]
         assert calls == []                              # dry-run 零外呼零写 and db[L.COLLECTION].docs == {}
-        assert res["selection"]["trialN"] == 4          # 每板前三退役，4 只全入选
+        assert res["selection"]["trialN"] == 3          # 每板前三：600103 末位 cap
         assert res["trialStrengthState"]["state"] == "ok"
-        assert res["leaders"] == 5                      # 1 推送 + 4 trial
+        assert res["leaders"] == 4                      # 1 推送 + 3 trial
     finally:
         jiuyan_board.reset_jiuyan_board_cache()
         jiuyan_industry_root.reset_jiuyan_industry_root_cache()
