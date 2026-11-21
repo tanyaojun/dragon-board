@@ -91,7 +91,10 @@ def test_write_daily_standalone_terminal_regime():
     drows, _ = derive_trial_rows_from_series(db, DATE)
     _, tstate = trial_strength_roster(db, DATE, drows, caliber="terminal")
     assert doc["base"] == tstate["marketRegime"]
-    assert doc["formTags"] == tstate["formTags"]
+    # formTags None 键序列化为 "none"（BSON 键合同，读侧注记同义）
+    expected_tags = {("none" if k is None else k): v
+                     for k, v in tstate["formTags"].items()}
+    assert doc["formTags"] == expected_tags
 
 
 def test_write_daily_standalone_absent_series():

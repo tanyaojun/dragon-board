@@ -709,6 +709,25 @@ def run_auction_leader_settle_once(today: str | None = None) -> dict[str, Any]:
             "date": today, "settledDays": results}
 
 
+def run_auction_outcome_once(today: str | None = None) -> dict[str, Any]:
+    """竞价形态结局回填（15:30 EOD 槽，2026-11-21 用户裁决批次 3，零 token）。
+
+    双口径（sealedT/t1 溢价，买入锚=T open）；TDX 日线轮询型源预算登记
+    （每股 1 发、日 ≤30 发、失败不重试循环，红线 10）；lookback 3 交易日自愈
+    （T 的 t1 次日棒出后补齐）；开关 AUCTION_OUTCOME_ENABLED（默认开）；
+    单日失败只记该日（advisory，不阻断链）。"""
+    today = today or datetime.now(_TZ).strftime("%Y-%m-%d")
+    try:
+        from backend.operations.auction_outcome import backfill, outcome_enabled
+        if not outcome_enabled():
+            return {"ok": True, "date": today, "state": "disabled"}
+        db = repository_factory.get_runtime_mongodb_database()
+        return backfill(db, None)
+    except Exception as exc:   # noqa: BLE001 — advisory 步，失败结构化返回
+        return {"ok": False, "date": today,
+                "error": f"{type(exc).__name__}: {exc}"}
+
+
 def run_auction_matched_gate_once(today: str | None = None) -> dict[str, Any]:
     """竞价撮合终值闸门槽（09:25:35，2026-11-20 任务 A/C，advisory 零 token）。
 

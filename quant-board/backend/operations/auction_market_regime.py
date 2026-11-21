@@ -40,6 +40,14 @@ def _upsert(db: Any, doc: dict) -> None:
     db[COLLECTION].replace_one({"_id": doc["_id"]}, doc, upsert=True)
 
 
+def _sanitize_form_tags(tags: Any) -> Any:
+    """formTags 的 None 键（未判行）序列化为 "none"（BSON 不收 None 键）；
+    读侧注记同义（docs 明示）。"""
+    if isinstance(tags, dict):
+        return {("none" if k is None else str(k)): v for k, v in tags.items()}
+    return tags
+
+
 def write_daily_market_regime(db: Any, date: str, *, block: dict | None = None,
                               form_tags: dict | None = None,
                               guard_hits: dict | None = None,
@@ -114,7 +122,8 @@ def write_daily_market_regime(db: Any, date: str, *, block: dict | None = None,
         doc["note"] = "聚合块缺席（空宇宙/空样本），不伪装"
         _upsert(db, doc)
         return {"ok": True, "date": date, "state": doc["state"], "src": src}
-    doc.update({"state": "ok", "base": block, "formTags": form_tags,
+    doc.update({"state": "ok", "base": block,
+                "formTags": _sanitize_form_tags(form_tags),
                 "guardHits": guard_hits, "caliber": caliber,
                 "mappedN": mapped_n, "universeN": universe_n,
                 "rosterState": roster_state})
