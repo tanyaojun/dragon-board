@@ -867,7 +867,10 @@ def _series_doc(date, rows):
             for hm, pv, zv, av in (("09:19:00", 10.01,
                                     first_zl_v if first_zl_v is not None else last_zl_v * 1.2,
                                     amt * 0.25),
-                                   ("09:22:00", 10.01, max(0.0, last_zl_v - amt * 0.25), amt * 0.42),
+                                   # 保底 75%（2026-11-21 硬剔层 cliff：夹具单帧
+                                   # 归零撤会被 f2≥100 瞬崖误剔，非真实协议形态）
+                                   ("09:22:00", 10.01,
+                                    max(last_zl_v * 0.75, last_zl_v - amt * 0.25), amt * 0.42),
                                    ("09:24:05", 9.87,
                                     max(last_zl_v * 1.05, r.get("max_amount") or 0.0),
                                     amt * 0.47)):
@@ -1056,7 +1059,7 @@ def test_trial_strength_soft_cap_six(env, monkeypatch):
     next(gen)
     try:
         res = L.run(DATE, confirm_budget=True)
-        assert res["selection"]["trialN"] == 6
+        assert res["selection"]["trialN"] == 6, f"ST={res.get('trialStrengthState')}"
         st = res["trialStrengthState"]
         assert st["cap"] == 6 and st["truncatedN"] == 3 and st["selectedN"] == 6
         assert res["leaders"] == 7                      # 1 推送 + 6 trial

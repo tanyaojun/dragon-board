@@ -847,3 +847,42 @@ def test_board_gate_multi_membership_all_weak_blocks():
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert out == []                      # 算力 -3.1 / 国产算力 (2-9)/2=-3.5 全弱
     assert state["boardGateFilteredN"] == 3   # 挡外统计=mbl 后全集
+
+
+# ── 帧指纹硬剔层（2026-11-21 §19 冰点 40 例用户裁决）──────────────────────
+
+def test_roster_frame_gate_hard_filters_20261121():
+    """§19 六条硬剔：排单/平衡/瞬崖/后建板/出货/假吃穿；peakFrame 缺不误剔。"""
+    db = FakeDb()
+    _seed_tree(db, "机器人", ["600100", "600101", "600102", "600103",
+                              "600104", "600105", "600106", "600107"])
+    rows = {
+        # 排单组：jj=0（帧形态存在）
+        "600100": _crow("600100", "lock", jj_amount=0,
+                        peakFrame={"f1": 100.0, "f2": 30.0, "f3": None, "f4": None, "f5": 10.0}),
+        # 挂吃平衡：f4=1.00（002420-11-20 锚）
+        "600101": _crow("600101", "lock", jj_amount=5e7, peakFrame={"f1": 100.0, "f2": 96.0, "f3": 11.0, "f4": 1.0, "f5": 32.0}),
+        # 瞬崖：f2=96
+        "600102": _crow("600102", "lock", jj_amount=5e7, peakFrame={"f1": 100.0, "f2": 96.0, "f3": None, "f4": 8.0, "f5": 30.0}),
+        # 后建板：f1=1%（002420-11-19 锚）
+        "600103": _crow("600103", "lock", jj_amount=5e7, peakFrame={"f1": 1.0, "f2": 12.0, "f3": 33.0, "f4": 22.9, "f5": None}),
+        # 深低开出货：末 pct -8.2 + f4<0.7
+        "600104": _crow("600104", "flee", peakFrame={"f1": 100.0, "f2": 4.0, "f3": 56.0, "f4": 0.41, "f5": 614.0}),
+        # 假吃穿：f4<0.7 但 jj<0.3 亿（002165 0.20 亿锚）
+        "600105": _crow("600105", "absorb", jj_amount=2e7,
+                        peakFrame={"f1": 100.0, "f2": 67.0, "f3": 48.0, "f4": 0.31, "f5": 58.0}),
+        # 合格真旗：吃穿+成交额足（002771 锚 缩微）
+        "600106": _crow("600106", "absorb", jj_amount=1.14e8, max_amount=5.81e8,
+                        peakFrame={"f1": 100.0, "f2": 80.0, "f3": 54.0, "f4": 0.61, "f5": 89.0}),
+        # peakFrame 缺（旧数据）→ 不误剔
+        "600107": _crow("600107", "absorb", jj_amount=5e7),
+    }
+    out, state = AS.trial_strength_roster(db, DATE, rows)
+    assert state["frameGateHits"] == {"jj_zero": 1, "balanced": 1, "cliff": 1,
+                                      "rebuilt": 1, "ship": 1, "thin_chi": 1}
+    assert state["frameGateFilteredN"] == 6
+    out_codes = [o["code"] for o in out]
+    assert "600100" not in out_codes and "600101" not in out_codes
+    assert "600102" not in out_codes and "600103" not in out_codes
+    assert "600104" not in out_codes and "600105" not in out_codes
+    assert "600106" in out_codes and "600107" in out_codes   # 真旗+缺帧不误剔

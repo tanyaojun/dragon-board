@@ -519,13 +519,45 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
         state["hotTierFilteredN"] = _hn
     _ratio_passed = []
     _rn = 0
+    _gate: Counter = Counter()
     for r in hot_passed:
+        ja = fnum(r.get("jj_amount"))
+        pf = r.get("peakFrame") or {}
+        _f1 = fnum(pf.get("f1"))
+        _f2 = fnum(pf.get("f2"))
+        _f4 = fnum(pf.get("f4"))
+        _ep = fnum(r.get("terminal_pct"))
+        # 帧指纹硬剔层（2026-11-21 §19 冰点 40 例双锚用户裁决）：
+        # ① jj≤0 排单组（两日 13 例 11 负）；② f4∈[0.9,1.1] 挂吃平衡（4/4 骗）；
+        # ③ f2≥95 瞬崖（002420 一帧撤光）；④ f1<10 后建板（开场无单后补挂）；
+        # ⑤ 末 pct<-2 且 f4<0.7 深低开出货；⑥ f4<0.7 且 jj<0.3 亿假吃穿。
+        # peakFrame 缺（旧数据/夹具）→ 全跳不剔（fail-visible，不误杀）。
+        hit = None
+        if ja is not None and ja <= 0:
+            hit = "jj_zero"
+        elif pf and _f4 is not None and 0.9 <= _f4 <= 1.1:
+            hit = "balanced"
+        elif pf and _f2 is not None and _f2 >= 95:
+            hit = "cliff"
+        elif pf and _f1 is not None and _f1 < 10:
+            hit = "rebuilt"
+        elif pf and _f4 is not None and _f4 < 0.7 and _ep is not None and _ep < -2:
+            hit = "ship"
+        elif (pf and _f4 is not None and _f4 < 0.7
+              and ja is not None and ja < 3e7):
+            hit = "thin_chi"
+        if hit:
+            _gate[hit] += 1
+            continue
         ratio = peak_ratio(r)
         if ratio is not None:
             r["_peakRatio"] = ratio
             _ratio_passed.append(r)
         else:
             _rn += 1
+    if _gate:
+        state["frameGateFilteredN"] = sum(_gate.values())
+        state["frameGateHits"] = dict(_gate)
     if _rn:
         state["peakRatioUndecidableN"] = _rn   # 峰值额缺/≤0 排序不可判（fail-visible）
     # ⑥ 每板前三：板归属=主板（assign_root_boards 单归属，与旧合同一致）；
