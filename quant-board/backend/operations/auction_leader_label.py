@@ -1195,8 +1195,9 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         # 命名 rerun_doc：与外层 C 冻结人群档 frozen_doc（2026-11-19 裁决 D3）区分
         rerun_doc = col.find_one({"_id": f"{date}:{r['code']}"}) if (codes and force) else None
         trow = trial_rows.get(r["code"])
-        trial = ({"row": trow, "source": "kpl_auction_trial",
-                  "fetchedAt": trial_state.get("saved_at"),
+        # review F6：saved_at 是已退役 trial_fetch/raw 归档键，derive 派生链
+        # 无此值——恒 None 的审计字段不再落库（fetchedAt 缺席=序列档派生）
+        trial = ({"row": trow, "source": "kpl_bidding_series_derived",
                   "prevPercentCross": None} if trow else None)
         built = build_one(db, date, prev_date, r,
                           t1_row=t1_rows.get(r["code"]), pool_prev=pool_prev,
@@ -1232,7 +1233,7 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                 built["corpusState"]["trialState"] = (
                     {**trial_state, "state": "no_row"}
                     if trial_state.get("state") == "ok" else trial_state)
-            # 第三源选龙账（mapped/unmapped/selected/hotBoards）随档落库：
+            # 第三源选龙账（mapped/unmapped/selected/frameGateHits）随档落库：
             # 原仅随 run() 返回值透传、历史不可追溯（2026-11-16 复盘代办⑤）
             built["corpusState"]["trialStrengthState"] = tstate
         built["auctionPushState"] = {"source": push_meta.get("source"),

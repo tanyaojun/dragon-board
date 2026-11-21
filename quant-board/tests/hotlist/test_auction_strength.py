@@ -4,8 +4,9 @@
 覆盖（预登记 auction-leader-trial-strength-source-preregistration-20261115）：
 - 纯函数：board_amt 求和（缺值按 0）、board_tier 五档边界、jj_ratio 分母、fnum；
 - row_basis 单源（下沉）（limit/ST 探测/preseal）与 posture/tier_jj 边界；
-- trial_strength_roster：root 映射全链（direct>bridge>hist）→ 严格筛
-  （中热 2-5亿 × mid50_95 × 撤减）→ 每板 jj_ratio 降序前三；
+- trial_strength_roster：root 映射全链（direct>bridge>hist）→ 门链
+  （ST×MBL 在池×板块均值×中热额档 1-5亿×帧指纹硬剔六条 §19-§20）→
+  peakRatio 升序每板前三（§17 裁决③）；
 - 软上限截断记账；fail-visible（trial 缺→整源缺席不阻断、未映射排除、无合格→0）。
 """
 from __future__ import annotations
@@ -185,8 +186,8 @@ def test_roster_absorb_and_lock_selected():
 
 
 def test_roster_sorted_by_peak_ratio():
-    """新排序键（2026-11-21 裁决②）：peakRatio=竞价成交额/峰值额×100 全局
-    降序（板内 top3）；jjtier/jjRatio 降级披露字段。"""
+    """新排序键（2026-11-21 裁决②③）：peakRatio=竞价成交额/峰值额×100
+    升序（板内 top3）；jjtier/jjRatio 降级披露字段。"""
     db = FakeDb()
     rows = _form_fixture(db, [
         ("600101", "absorb", "机器人", {"max_amount": 5.8e7}),  # ratio 172.4
@@ -395,8 +396,8 @@ def test_roster_terminal_caliber_universe():
 
 
 def test_roster_process_no_terminal_undecidable():
-    """硬闸门 process 口径（终值未到）→ form_tag 全 None → 0 候选 +
-    reason=form_undecidable_no_terminal（判据需要终值，fail-visible 不伪装）。"""
+    """硬闸门 process 口径（终值未到）→ 判据不可判 → 0 候选 +
+    reason=jj_undecidable_no_terminal（判据需要终值，fail-visible 不伪装）。"""
     db = FakeDb()
     rows = _form_fixture(db, [("600100", "absorb", "机器人", {"pct0925": None}),
                               ("600101", "lock", "机器人", {"pct0925": None})])

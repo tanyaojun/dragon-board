@@ -184,10 +184,12 @@ def _peak_frame_features(zb_seq: list, amt_seq: dict) -> dict:
              if zb[i - 1] is not None and zb[i - 1] > 1e6 and zb[i] is not None]
     if drops:
         out["f2"] = max(drops)
-    vals = [(hm, v) for hm, v in amt_seq.items() if v is not None]
+    # review F11：显式时序排序（同族 _amt_accel_ratio/_zl_max_drawdown 一致，
+    # 防未来重构引入乱序）
+    vals = sorted((hm, v) for hm, v in amt_seq.items() if v is not None)
     if len(vals) >= 2 and vals[-1][1] > 0:
         out["f3"] = (vals[-1][1] - vals[-2][1]) / vals[-1][1] * 100
-    if len(zb_seq) and zb_seq[-1] is not None and vals and vals[-1][1] > 0:
+    if zb_seq and zb_seq[-1] is not None and vals and vals[-1][1] > 0:
         out["f4"] = zb_seq[-1] / vals[-1][1]
     return out
 

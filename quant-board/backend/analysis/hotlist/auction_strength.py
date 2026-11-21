@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
 """竞价试盘强度第三源（预登记 auction-leader-trial-strength-source-preregistration-20261115）。
 
-选龙合同（2026-11-20 晚用户裁决：旧判据退役——中热板档×jj_ratio 档位×posture
-  姿态×板块均值门全废；新判据=竞价形态三分类 form_tag 单源，本模块承载）：
-  absorb（承接型，买入主标）与 lock（锁死型，龙头确认信号，可能买不进）入榜，
-  absorb 优先排序；flee/None 排除。判据依赖撮合终值 pct0925——硬闸门 process
-  口径（终值未到）下全 None → 0 候选 + reason=jj_undecidable_no_terminal
-  （fail-visible，不伪装替代判据）。run() 与读口共用单一实现。
+选龙合同（2026-11-21 用户裁决链终态，§12→§20 预登记）：form_tag 仅披露
+  不参与选股；资格链=ST 过滤 → MBL 在池门 → 板块均值门（多归属 any>0）→
+  中热额档 [1e8,5e8)（多归属 any）→ 帧指纹硬剔层六条（peakFrame：jj≤0/
+  f4 平衡带/f2 瞬崖/f1 后建板/深低开出货/假吃穿，§19-§20）→ peakRatio
+  升序每板前三 → 全局升序。peakRatio=(竞价成交额/峰值额)×100，峰值额=
+  全窗委买最高观测 max_amount（口径 A，§16）。判据依赖撮合终值 pct0925
+  ——硬闸门 process 口径（终值未到）下全 None → 0 候选 +
+  reason=jj_undecidable_no_terminal（fail-visible）。run() 与读口共用单一实现。
 
 单一事实源（AGENTS §1.2-1；2026-11-18 raw 退役 sweep：原 bre 评估脚本共享纯函数
 limit_pct/row_basis/st_name_fix/tier_jj/posture 下沉本模块单源，脚本随退役删除，
@@ -170,7 +172,8 @@ def peak_ratio(r: dict) -> float | None:
 
 
 def jj_tier_ratio(r: dict) -> tuple[str | None, float | None]:
-    """相对甜区单源（旧合同 tier_jj+jj_ratio 合体，2026-11-21 复活）：
+    """相对甜区对照披露（旧合同 tier_jj+jj_ratio 合体；mid50_95 门 2026-11-21
+    裁决②退役，本函数降级为披露字段 jjtier/jjRatio 消费单源，不参与选股）：
     jp=terminal_pct（撮合终值开盘涨幅，回测 terminal 口径）；
     denom=preseal?pre_percent:limit（昨涨停用昨涨幅否则限价）。
     返回 (tier, ratio)；缺值 → (None, None)（fail-visible，不伪装）。"""
@@ -368,31 +371,31 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
                           tier: str | None = None,             # 退役参数（兼容保留，忽略）
                           caliber: str = TRIAL_CALIBER_PROCESS,
                           return_all_tags: bool = False) -> tuple[list[dict], dict]:
-    """第三源选龙（2026-11-20 晚用户裁决：旧判据退役——中热板档×jj_ratio 档位
-    ×posture 姿态×板块均值门全废；新判据=竞价形态三分类 form_tag 单源）：
-    absorb（承接型，买入主标）与 lock（锁死型，龙头确认信号，可能买不进）入榜，
-    absorb 优先排序；flee（撤退型）与 None（未涨停/终值缺/时间线缺）排除。
-    判据依赖撮合终值 pct0925——硬闸门 process 口径（终值未到）下全 None →
-    0 候选 + reason=jj_undecidable_no_terminal（fail-visible，不伪装替代判据）。
+    """第三源选龙（2026-11-21 裁决链终态 §12→§20）：资格链见模块头注；
+    form_tag 全域打标仅披露（formTags/guardHits/marketRegime 不受选股退役
+    影响）。判据依赖撮合终值 pct0925——硬闸门 process 口径（终值未到）下
+    全 None → 0 候选 + reason=jj_undecidable_no_terminal（fail-visible）。
 
     trial_rows = dict[code→试盘行具名字段]（run() 窗内采集 / kpl_bidding_series 派生日档）。
     返回 (rows, state)：rows = [{code, name, board, trialStrength:{formTag, rank,
     boardTrialN, caliber, pct0925, openTs, amtAccel, zlMaxDrawdown, pctTailDelta,
     lastAmount, lock 行另 jjTurnover/thinRatio（假一字换手/厚度披露不硬判），
-    absorb 行另 washRatio/zlTailGain（对倒披露不硬判，2026-11-21）}}]
-    （absorb 先 lock 后，类内 absorb 按 pct0925 降序 / lock 按末帧委买额降序）；
+    absorb 行另 washRatio/zlTailGain（对倒披露不硬判，2026-11-21），
+    peakRatio/jjtier/jjRatio/boardAmt/btier（排序键与对照披露，§16/§17）}}]
+    （peakRatio 升序全局 rank，tie→code 序，§17 裁决③）；
     state = {state, date, mappedN, unmappedN, formTags, selectedN, guardHits,
     lockTurnoverStats, marketRegime（退潮温度计，2026-11-21）, reason?}。
     max_total = 每日软上限（超限截断记账，fail-visible）。max_per_board/tier
     参数退役保留兼容（忽略）。
     """
     state: dict = {"state": "ok", "date": date, "mappedN": 0, "unmappedN": 0,
-                   "hotBoards": [], "selectedN": 0}
+                   "selectedN": 0}
     if caliber not in TRIAL_CALIBERS:
         raise ValueError(f"trial_strength_roster: 未知 caliber {caliber!r}")
     state["caliber"] = caliber
-    state["selection"] = ("legacy_amount: 中热额档+mid50_95+每板前三（form_tag 选股"
-                          "退役 2026-11-21，预登记 §12 回测证据；formTag 保留披露）")
+    state["selection"] = ("frame_peak: ST→MBL在池→板块均值门→中热额档[1e8,5e8)"
+                          "→帧指纹硬剔六条(§19-§20)→peakRatio升序每板前三"
+                          "（formTag/涨幅率退役仅披露，2026-11-21 裁决链）")
     if max_total is not None:
         max_total = max(0, max_total)   # 负值钳 0（评审：截断记账不得虚增/负切片）
     if not trial_rows:
@@ -456,14 +459,8 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     mapped = [r for r in rows if r.get("board")]
     state["mappedN"] = len(mapped)
     state["unmappedN"] = len(rows) - len(mapped)
-    # 形态判据入选（旧判据退役：中热门/均值门/jj_ratio/posture 全废）：
-    # absorb 优先于 lock；类内 absorb 按 pct0925 降序（浅回落者承接强）、
-    # lock 按末帧委买额降序（封单大者强）；flee/None 排除（fail-visible 计数在 formTags）
-    # 资格链（2026-11-21 用户裁决：form_tag 选股退役，换旧方案门链；
-    # formTag 保留为披露字段不参与选股）：
-    # ① ST 过滤 → ② MBL 在池门 → ③ 板块均值门（多归属 any>0）→
-    # ④ 中热额档（板块 Σjj_amount∈[2e8,5e8) 多归属 any）→ ⑤ mid50_95 →
-    # ⑥ 每板 jj_ratio 前三。计数逐级 fail-visible。
+    # 资格链（2026-11-21 裁决链终态 §12→§20）：form_tag 仅披露不参与选股。
+    # 计数逐级 fail-visible（st/mbl/board/hot/frameGate/peakRatioUndecidable）。
     def _is_st(code: str) -> bool:
         return "ST" in str(names.get(code, "")).upper()
 
@@ -481,10 +478,10 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     # board_attribution；聚合宇宙=全试盘行多归属展开；缺≠≤0 不伪装）。
     # ④ 中热额档：板块 Σjj_amount∈[1e8,5e8)（多归属 any，旧合同 board_amt
     # 复活；消融证 alpha 主源；下沿 2026-11-21 用户裁决放宽，§15）。
-    # ⑤⑥ 排序键=peakRatio（2026-11-21 用户裁决：mid50_95 甜区门退役，
-    # 改（竞价成交额/峰值额）×100 降序每板 top3；峰值额=全窗委买
-    # 最高观测 max_amount，002771 11-20 5.81亿 对拍吻合；无回测阈值，
-    # 原料自今日积累，§16）
+    # ⑤⑥ 排序键=peakRatio（2026-11-21 裁决②③：mid50_95 甜区门退役，
+    # 改（竞价成交额/峰值额）×100 升序每板 top3（§17 终态）；峰值额=
+    # 全窗委买最高观测 max_amount，002771 11-20 5.81亿 对拍吻合；
+    # 无回测阈值，原料积累+分组回测见 §18-§20）
     from backend.services.jev.jiuyan_board import (
         board_attribution, membership_boards)
     _attr = board_attribution(db, {r["code"]: r for r in full_rows}, date=date)
@@ -581,13 +578,14 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     board_n = Counter(r["board"] for r in mapped)
     out: list[dict] = []
     for rank, r in enumerate(picked[:max_total] if max_total is not None else picked, 1):
+        _jt, _jr = jj_tier_ratio(r)
         ts_payload = {"formTag": r["formTag"], "rank": rank,
                       "boardTrialN": board_n[r["board"]],
                       "caliber": caliber,
                       "peakRatio": round(r["_peakRatio"], 2),
                       # 甜区门退役后保留为披露字段（涨幅率口径对照）
-                      "jjtier": jj_tier_ratio(r)[0],
-                      "jjRatio": jj_tier_ratio(r)[1],
+                      "jjtier": _jt,
+                      "jjRatio": _jr,
                       "boardAmt": _amt.get(r["board"]),
                       "btier": MID_HOT_NAME,
                       "pct0925": r.get("terminal_pct"),
@@ -635,9 +633,12 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     # 同形态退潮日结局不同——判定仍交 jev（用户裁决），本块只出统计不硬判。
     state["marketRegime"] = compute_market_regime(rows, mapped, guard_hits)
     if not out:
+        # review F7：缺席计数改 mapped 行内（全局 terminalAbsentN 与 mapped
+        # 数巧合相等时会误标 undecidable）
+        _mapped_absent = sum(1 for r in mapped if r.get("terminal_pct") is None)
         state["reason"] = ("jj_undecidable_no_terminal"
                            if caliber == TRIAL_CALIBER_PROCESS
-                           and state.get("terminalAbsentN") == len(mapped) and mapped
+                           and mapped and _mapped_absent == len(mapped)
                            else "no_qualified")
     # 全行形态标签（return_all_tags=True 供结局回填候选轨消费：picked 仅含
     # mapped 出榜行，absorb/lock 校准人群需含无板籍行；单源 _classify 不复制管道）

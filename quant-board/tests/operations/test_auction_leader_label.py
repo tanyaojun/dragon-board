@@ -926,7 +926,8 @@ def test_trial_strength_third_source_new_leader(env, monkeypatch):
         assert d["trialStrength"]["formTag"] == "absorb"
         assert d["trialStrength"]["pct0925"] == 9.0
         assert d["sectorJudgmentState"] == "sector_missing"
-        # 旧板块强度行随载荷退役（boardAmt/btier 删）；承接型叙事行（纯数据事实）
+        # 旧板块强度叙事行退役（boardAmt/btier 仅 trialStrength 载荷字段保留）；
+        # 承接型叙事行（纯数据事实）
         assert "板块竞价强度" not in d["narrative"]
         assert "竞价承接型入选：撮合 +9%" in d["narrative"]
         assert "板内排名 1" in d["narrative"]
