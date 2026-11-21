@@ -93,6 +93,7 @@ def _candidates(db: Any, date: str) -> tuple[list[dict], str]:
 
     主源=冻结 selection 档（label run 单写者，人群已冻结）；缺档回退=roster
     纯库读重算（load_trial_rows + trial_strength_roster 同读口单实现，零外呼）。
+    观测面=全部出榜行（form_tag 选股退役 2026-11-21，formTag 仅随行披露）。
     返回 ([{code, formTag, last_amount}], source)；无候选 → ([], reason)。
     """
     from backend.operations.auction_leader_label import (
@@ -113,15 +114,10 @@ def _candidates(db: Any, date: str) -> tuple[list[dict], str]:
         rows, _rs = trial_strength_roster(
             db, date, trial_rows, max_total=TRIAL_STRENGTH_MAX_PER_DAY, caliber=cal)
     out: list[dict] = []
-    _skipped_tag = 0
     for r in rows:
         ts = r.get("trialStrength") or {}
-        if ts.get("formTag") not in ("absorb", "lock"):
-            # 2026-11-21 review F3：新门链下 formTag=None/flee 行合法出榜
-            # （form 仅披露），此处沿用旧语义只观测 absorb/lock——静默排除
-            # 违反 §3.1，补计数披露；是否改为全出榜行观测待用户裁决。
-            _skipped_tag += 1
-            continue
+        # form_tag 选股退役（2026-11-21 用户裁决）：观测面=全部出榜行，
+        # formTag 仅随行披露不筛（旧 absorb/lock 过滤退役）
         c6 = str(r.get("code") or "")[-6:]
         if not c6:
             continue
@@ -130,10 +126,6 @@ def _candidates(db: Any, date: str) -> tuple[list[dict], str]:
                     if ts.get("lastAmount") is not None else _f(r.get("last_amount"))})
         if len(out) >= MAX_CANDIDATES:
             break
-    if _skipped_tag:
-        # 读口不落库（返回值是 (rows, src) 二元组）——计数并进 src 语义外
-        # 单独披露会给消费方扩契约；此处选择：src 追加标记（fail-visible 最小面）
-        src = f"{src}+skippedNonFormN:{_skipped_tag}" if isinstance(src, str) else src
     return out, src
 
 

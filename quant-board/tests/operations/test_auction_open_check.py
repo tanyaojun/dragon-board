@@ -248,10 +248,11 @@ def test_disabled_zero_call(env, monkeypatch):
 
 
 def test_candidates_cap_and_frozen_source(env):
-    """候选帽 ≤10 + 冻结档主源（absorb/lock 过滤，flee 不入观测面）。"""
+    """候选帽 ≤10 + 冻结档主源（form_tag 退役 2026-11-21：全出榜行入观测面，
+    formTag 仅披露）。"""
     db, calls = env
-    codes = [(f"6001{i:02d}", "absorb", 6e7) for i in range(12)]
-    codes.append(("600200", "flee", 1e7))
+    # 600200 flee 出榜行置首：form 退役后入观测面（帽 10 内），证明不再被筛
+    codes = [("600200", "flee", 1e7)] + [(f"6001{i:02d}", "absorb", 6e7) for i in range(11)]
     _seed_freeze(db, codes)
     seen = {}
 
@@ -265,7 +266,7 @@ def test_candidates_cap_and_frozen_source(env):
     mod._tencent_snapshot = snap
     r = M.run_open_check_once(db, DATE, "09:30:05", now=_now(9, 30, 5))
     assert r["candidates_n"] == M.MAX_CANDIDATES == 10
-    assert "600200" not in seen["codes"]            # flee 不入观测面
+    assert "600200" in seen["codes"]                # form 退役：flee 出榜行入观测
     assert db[M.COLLECTION].docs[f"{DATE}:meta"]["candidateSource"] == "frozen_selection"
 
 

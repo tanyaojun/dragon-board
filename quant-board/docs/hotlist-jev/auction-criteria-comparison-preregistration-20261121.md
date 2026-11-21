@@ -578,3 +578,10 @@ frameGateFilteredN。
   0.61/002579 0.22/002242 0.41）——验证结论可平移到生产源。
 - label 夹具 09:22 帧 zt 保底 75%（jj_amount=8e7 时旧公式归零撤会误触
   cliff 剔——非真实协议形态）；扩面 2605 passed。
+
+### 20.5 补充裁决（2026-11-21 review 后）：盘初观测面去 form 过滤
+
+review F3 发现 open_check 盘初确认候选仍按 formTag∈(absorb,lock) 过滤（旧
+语义残留）。用户确认：form_tag 判据退役=观测面过滤也退役。实施：open_check
+候选=全部出榜行（formTag 仅随行披露不筛）；flee/None 出榜行入观测面。
+观测 ≠ 判据——盘初 floor 确认层照旧（floor 判据与 form 无关）。
