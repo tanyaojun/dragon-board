@@ -419,7 +419,9 @@ def test_get_trial_roster_labelmissing(client):
         assert rows["600102"]["labelMissing"] is True
         assert rows["600102"]["selectionSources"] == ["auction_trial_strength"]
         assert rows["600102"]["board"] == "机器人"
-        assert rows["600102"]["trialStrength"]["rank"] == 1
+        # peakRatio tie（4 股同 zt 帧序列）→ code 序 600100<600101<600102
+        assert rows["600102"]["trialStrength"]["rank"] == 3
+        assert rows["600102"]["trialStrength"]["peakRatio"] == 476.19  # 6e7/1.26e7
         assert rows["600102"]["trialStrength"]["formTag"] == "absorb"
         assert rows["600102"]["name"] == "丙"
         # 每板前三复活（2026-11-21 旧方案门链）：600103（65% 板内第 4）被 cap 挡
@@ -505,7 +507,7 @@ def test_trial_merge_into_push_missing_row(client):
         r = rows_out["600327"]
         assert r["labelMissing"] is True
         assert r["selectionSources"] == ["auction_push", "auction_trial_strength"]
-        assert r["trialStrength"]["rank"] == 3   # pct0925 9.0/8.0/7.0 类内末位
+        assert r["trialStrength"]["rank"] == 1   # peakRatio tie → code 序 600327 最前
         assert r["trialStrength"]["formTag"] == "absorb"
         assert doc["nodeFilter"]["labelMissingRows"] == 3   # 600327 合并 + 2 纯 trial（600400/600401）
     finally:
@@ -757,7 +759,7 @@ def test_auction_leaders_trial_supplement_series_primary(client):
     try:
         doc = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
         rows = {x["code"]: x for x in doc["leaders"]}
-        assert rows["600102"]["trialStrength"]["rank"] == 1
+        assert rows["600102"]["trialStrength"]["rank"] == 3  # peakRatio tie → code 序
         assert rows["600102"]["selectionSources"] == ["auction_trial_strength"]
     finally:
         jiuyan_board.reset_jiuyan_board_cache()

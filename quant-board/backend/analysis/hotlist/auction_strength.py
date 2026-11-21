@@ -155,6 +155,20 @@ def _zl_drawdown_pct(r: dict) -> float | None:
     return max(0.0, (base - last) / base * 100.0)
 
 
+def peak_ratio(r: dict) -> float | None:
+    """排序键单源（2026-11-21 用户裁决，口径 A 定案）：
+    (竞价成交额 jj_amount / 峰值额 max_amount) × 100。
+    峰值额=竞价窗内委买金额最高观测值（全窗含涨停挂单段，帧级
+    zt_buy_amount max，derive 层 max_amount 单源；002771 11-20
+    5.81亿 App 对拍吻合）。语义：低=封过板后撤/虚挂，高=无封板
+    强承接。缺值/峰值≤0 → None（fail-visible，不伪装）。"""
+    ja = fnum(r.get("jj_amount"))
+    pk = fnum(r.get("max_amount"))
+    if ja is None or pk is None or pk <= 0:
+        return None
+    return ja / pk * 100
+
+
 def jj_tier_ratio(r: dict) -> tuple[str | None, float | None]:
     """相对甜区单源（旧合同 tier_jj+jj_ratio 合体，2026-11-21 复活）：
     jp=terminal_pct（撮合终值开盘涨幅，回测 terminal 口径）；
@@ -465,8 +479,12 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     _mbl_passed = [r for r in _base if r.get("open0925Src") == "mbl_terminal"]
     # ③ 板块开盘涨幅均值门（多归属任一>0 即过，单源=jiuyan_board。
     # board_attribution；聚合宇宙=全试盘行多归属展开；缺≠≤0 不伪装）。
-    # ④ 中热额档：板块 Σjj_amount∈[2e8,5e8)（多归属 any，旧合同 board_amt
-    # 复活；消融证 alpha 主源）。⑤ mid50_95 相对甜区（jj_tier_ratio 单源）。
+    # ④ 中热额档：板块 Σjj_amount∈[1e8,5e8)（多归属 any，旧合同 board_amt
+    # 复活；消融证 alpha 主源；下沿 2026-11-21 用户裁决放宽，§15）。
+    # ⑤⑥ 排序键=peakRatio（2026-11-21 用户裁决：mid50_95 甜区门退役，
+    # 改（竞价成交额/峰值额）×100 降序每板 top3；峰值额=全窗委买
+    # 最高观测 max_amount，002771 11-20 5.81亿 对拍吻合；无回测阈值，
+    # 原料自今日积累，§16）
     from backend.services.jev.jiuyan_board import (
         board_attribution, membership_boards)
     _attr = board_attribution(db, {r["code"]: r for r in full_rows}, date=date)
@@ -499,22 +517,22 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     _hn = len(mean_passed) - len(hot_passed)
     if _hn:
         state["hotTierFilteredN"] = _hn
-    _jj_passed = []
-    _jn = 0
+    _ratio_passed = []
+    _rn = 0
     for r in hot_passed:
-        tier, ratio = jj_tier_ratio(r)
-        if tier == "mid50_95" and ratio is not None:
-            r["_jjRatio"] = ratio
-            _jj_passed.append(r)
+        ratio = peak_ratio(r)
+        if ratio is not None:
+            r["_peakRatio"] = ratio
+            _ratio_passed.append(r)
         else:
-            _jn += 1
-    if _jn:
-        state["jjTierFilteredN"] = _jn
+            _rn += 1
+    if _rn:
+        state["peakRatioUndecidableN"] = _rn   # 峰值额缺/≤0 排序不可判（fail-visible）
     # ⑥ 每板前三：板归属=主板（assign_root_boards 单归属，与旧合同一致）；
-    # 板内 jj_ratio 降序取前三，再全局 ratio 降序出 rank。
+    # 板内 peakRatio 降序取前三，再全局降序出 rank。
     groups: dict[str, list[tuple[float, dict]]] = {}
-    for r in _jj_passed:
-        groups.setdefault(r["board"], []).append((r["_jjRatio"], r))
+    for r in _ratio_passed:
+        groups.setdefault(r["board"], []).append((r["_peakRatio"], r))
     _capped = 0
     picked: list[dict] = []
     for b in sorted(groups):
@@ -524,15 +542,17 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
         picked += [r for _, r in gg[:ROSTER_MAX_PER_BOARD]]
     if _capped:
         state["perBoardCappedN"] = _capped
-    picked.sort(key=lambda r: (-(r["_jjRatio"]), r["code"]))
+    picked.sort(key=lambda r: (-(r["_peakRatio"]), r["code"]))
     board_n = Counter(r["board"] for r in mapped)
     out: list[dict] = []
     for rank, r in enumerate(picked[:max_total] if max_total is not None else picked, 1):
         ts_payload = {"formTag": r["formTag"], "rank": rank,
                       "boardTrialN": board_n[r["board"]],
                       "caliber": caliber,
-                      "jjRatio": round(r["_jjRatio"], 2),
-                      "jjtier": "mid50_95",
+                      "peakRatio": round(r["_peakRatio"], 2),
+                      # 甜区门退役后保留为披露字段（涨幅率口径对照）
+                      "jjtier": jj_tier_ratio(r)[0],
+                      "jjRatio": jj_tier_ratio(r)[1],
                       "boardAmt": _amt.get(r["board"]),
                       "btier": MID_HOT_NAME,
                       "pct0925": r.get("terminal_pct"),
