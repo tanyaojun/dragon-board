@@ -72,9 +72,11 @@ LOCK_THIN_RATIO = 0.02
 # 中热额档+mid50_95；102 日回测+消融证据=预登记 §12，alpha 主源=中热档
 # [2e8,5e8)（去之转负）+次源=相对甜区 mid50_95（去之掉 0.39pp））──
 # 板块 Σjj_amount 中热档（左闭右开，元；消融 abl_no_boardtier -0.12 vs 全门 +0.49）
-MID_HOT_LO = 2e8
+# 2026-11-21 用户裁决：下沿 2e8→1e8（002771 真视通 11-20 算力板额 1.x亿
+# 出档误挡；回测证据覆盖 [2e8,5e8)，放宽段见 §15 登记）
+MID_HOT_LO = 1e8
 MID_HOT_HI = 5e8
-MID_HOT_NAME = "中热 2-5亿"
+MID_HOT_NAME = "中热 1-5亿"
 # 相对甜区=涨停幅的 50-95%（jp/denom×100；非绝对 3-7%，消融 abl_no_mid50 +0.10）
 JJ_TIER_MID50 = 50.0
 JJ_TIER_MID95 = 95.0

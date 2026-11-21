@@ -103,12 +103,13 @@ def _norm(bk) -> str:
 
 
 def pick_legacy(rows: dict, tier: str, jp_key: str, max_per_board: int = 3,
-                gates: tuple | None = None) -> list[str]:
+                gates: tuple | None = None, mid_lo: float = 2e8) -> list[str]:
     """旧判据完整复活：中热板∧均值门∧个股门(按档)∧每板 jj_ratio 前三。
 
     gates=None → 按 tier 派生（strict=全四门 / medium=无撤减 / loose=仅板
     两门，旧合同）；显式 gates=消融开关（2026-11-21 alpha 源定位）：
-    boardtier=中热额档 / meangate=板块均值>0 / mid50=相对甜区 / posture=撤减。"""
+    boardtier=中热额档 / meangate=板块均值>0 / mid50=相对甜区 / posture=撤减。
+    mid_lo=额档下沿（2026-11-21 用户裁决放宽 2e8→1e8 对照用）。"""
     if gates is None:
         gates = {"strict": ("boardtier", "meangate", "mid50", "posture"),
                  "medium": ("boardtier", "meangate", "mid50"),
@@ -126,7 +127,7 @@ def pick_legacy(rows: dict, tier: str, jp_key: str, max_per_board: int = 3,
         prepared.append((c, r, b, basis, jp))
     groups: dict[str, list[tuple[float, str]]] = {}
     for c, r, b, basis, jp in prepared:
-        if "boardtier" in gates and board_tier(amts.get(b)) != TIER_MID_HOT:
+        if "boardtier" in gates and not (mid_lo <= amts.get(b, 0.0) < 5e8):
             continue
         mv = means.get(b)
         m = sum(mv) / len(mv) if mv else None
@@ -147,7 +148,7 @@ def pick_legacy(rows: dict, tier: str, jp_key: str, max_per_board: int = 3,
     return out
 
 
-def simulate(arch: dict, bars_fn, dates=None) -> list[dict]:
+def simulate(arch: dict, bars_fn, dates=None, mid_lo: float = 2e8) -> list[dict]:
     out = []
     for date in sorted(dates or arch):
         rows = arch.get(date) or {}
@@ -155,9 +156,9 @@ def simulate(arch: dict, bars_fn, dates=None) -> list[dict]:
             continue
         sel = {}
         for tier in ("strict", "medium", "loose"):
-            sel[f"legacy_{tier}"] = pick_legacy(rows, tier, "jj_percent")
+            sel[f"legacy_{tier}"] = pick_legacy(rows, tier, "jj_percent", mid_lo=mid_lo)
         for name, gates in ABLATIONS.items():
-            sel[name] = pick_legacy(rows, "loose", "jj_percent", gates=gates)
+            sel[name] = pick_legacy(rows, "loose", "jj_percent", gates=gates, mid_lo=mid_lo)
         sel["pool_equal"] = sorted(c for c, r in rows.items() if in_pool(r))
         needed = sorted(set(sum(sel.values(), [])))
         bars = {c: bars_fn(c) for c in needed}
@@ -236,6 +237,7 @@ def main(argv=None) -> int:
     ap.add_argument("--days", type=int, default=None)
     ap.add_argument("--from-json", type=str, default=None)
     ap.add_argument("--out", type=str, default=None)
+    ap.add_argument("--mid-lo", type=float, default=2e8, help="额档下沿（2026-11-21 放宽对照）")
     args = ap.parse_args(argv)
     if args.from_json:
         days = json.loads(Path(args.from_json).read_text(encoding="utf-8"))["days"]
@@ -247,7 +249,8 @@ def main(argv=None) -> int:
             dates = dates[-args.days:]
         from backend.operations.tdx_daily_bars import fetch_daily_bars
         print(f"归档 {len(arch)} 日，实验 {len(dates)} 日；TDX 只读…")
-        days = simulate(arch, lambda c: fetch_daily_bars(c, offset=120), dates)
+        days = simulate(arch, lambda c: fetch_daily_bars(c, offset=120), dates,
+                        mid_lo=args.mid_lo)
     rep = aggregate(days)
     rep["window"] = {"from": dates[0], "to": dates[-1]}
     rep["missing_total"] = sum(d["missingN"] for d in days)
