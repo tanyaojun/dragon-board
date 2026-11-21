@@ -175,10 +175,10 @@ def test_roster_absorb_and_lock_selected():
         ("600104", "absorb", "国产算力", {"pct0925": 2.5}),
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows)
-    # 涨幅/form 均不挡：机器人 4 股（600103 垫底被板内 cap）+ 国产算力 1 股
+    # 升序（裁决③）：600103(10) 板内第1、600100(344.8) 板内第4 被 cap
     assert state["selectedN"] == 4 and state["perBoardCappedN"] == 1
-    assert out[0]["code"] == "600100" and out[0]["trialStrength"]["peakRatio"] == 344.83
-    assert out[0]["trialStrength"]["formTag"] == "lock"   # form 仅披露照样出榜
+    assert out[0]["code"] == "600103" and out[0]["trialStrength"]["peakRatio"] == 10.0
+    assert out[0]["trialStrength"]["formTag"] is None   # form 仅披露照样出榜
     # formTag 保留披露计数（选股退役但打标照算）
     assert state["formTags"]["flee"] == 1 and state["formTags"]["absorb"] == 2
     assert state["formTags"]["lock"] == 1 and state["formTags"][None] == 1
@@ -190,14 +190,14 @@ def test_roster_sorted_by_peak_ratio():
     db = FakeDb()
     rows = _form_fixture(db, [
         ("600101", "absorb", "机器人", {"max_amount": 5.8e7}),  # ratio 172.4
-        ("600100", "absorb", "机器人", {"max_amount": 2.9e7}),  # ratio 344.8 排前
-        ("600103", "absorb", "机器人", {"max_amount": 1.45e7}), # ratio 689.7 最前
-        ("600102", "lock", "机器人", {"max_amount": 1e9}),      # ratio 10
+        ("600100", "absorb", "机器人", {"max_amount": 2.9e7}),  # ratio 344.8
+        ("600103", "absorb", "机器人", {"max_amount": 1.45e7}), # ratio 689.7 垫底
+        ("600102", "lock", "机器人", {"max_amount": 1e9}),      # ratio 10 最前
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows)
-    assert [r["code"] for r in out] == ["600103", "600100", "600101"]  # 600102 第4 cap
-    assert state["perBoardCappedN"] == 1
-    assert out[0]["trialStrength"]["peakRatio"] == 689.66
+    assert [r["code"] for r in out] == ["600102", "600101", "600100"]  # 升序 top3
+    assert state["perBoardCappedN"] == 1   # 600103(689.7) 板内第4 cap
+    assert out[0]["trialStrength"]["peakRatio"] == 10.0
     # jjtier 降级披露照算（对照口径）
     assert all("jjtier" in r["trialStrength"] for r in out)
 
@@ -208,12 +208,12 @@ def test_roster_max_total_truncation_absorb_priority():
     rows = _form_fixture(db, [
         ("600101", "absorb", "机器人", {"max_amount": 5.8e7}),
         ("600100", "absorb", "机器人", {"max_amount": 2.9e7}),
-        ("600102", "absorb", "机器人", {"max_amount": 1.45e7}),
-        ("600103", "absorb", "机器人", {"max_amount": 1e9}),   # 垫底
+        ("600102", "absorb", "机器人", {"max_amount": 1e9}),   # ratio 10 最前
+        ("600103", "absorb", "机器人", {"max_amount": 1.45e7}),  # 689.7 垫底
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows, max_total=2)
     assert state["cap"] == 2 and state["truncatedN"] == 1
-    assert [r["code"] for r in out] == ["600102", "600100"]   # peakRatio 降序 top2
+    assert [r["code"] for r in out] == ["600102", "600101"]   # peakRatio 升序 top2
 
 
 def test_roster_empty_trial_absent():
@@ -258,7 +258,7 @@ def test_roster_bridge_mapping():
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert state["mappedN"] == 2 and state["unmappedN"] == 0
     assert [(r["code"], r["board"], r["trialStrength"]["rank"]) for r in out] == [
-        ("601001", "机器人", 1), ("601000", "机器人", 2)]   # peakRatio 降序
+        ("601000", "机器人", 1), ("601001", "机器人", 2)]   # peakRatio 升序
 
 
 def test_roster_hist_fallback_mapping():
@@ -368,7 +368,8 @@ def test_roster_nan_row_excluded_not_misincluded():
             "600101": _crow("600101", "absorb", max_amount=2.9e7),  # ratio 排前
             "600102": _crow("600102", "absorb", pct0925=float("nan"))}
     out, state = AS.trial_strength_roster(db, DATE, rows)
-    assert [r["code"] for r in out] == ["600101", "600100", "600102"]
+    # 升序 3 股板全入（无 cap）：600101(344.8) 垫底末位
+    assert [r["code"] for r in out] == ["600100", "600102", "600101"]
     nan_row = [r for r in out if r["code"] == "600102"][0]["trialStrength"]
     assert nan_row["jjtier"] is None and nan_row["jjRatio"] is None
     assert nan_row["peakRatio"] == 172.41
@@ -388,8 +389,8 @@ def test_roster_terminal_caliber_universe():
     assert state["caliber"] == "terminal"
     assert state["terminalUniverseN"] == 2 and state["terminalExcludedN"] == 1
     # 甜区门退役：600102 lock（ratio 517）反而排前，涨幅不参与选股
-    assert [r["code"] for r in out] == ["600102", "600100"]
-    assert out[0]["trialStrength"]["peakRatio"] == 517.24
+    assert [r["code"] for r in out] == ["600100", "600102"]
+    assert out[0]["trialStrength"]["peakRatio"] == 172.41   # 升序
     assert all(r["trialStrength"]["caliber"] == "terminal" for r in out)
 
 
@@ -707,9 +708,9 @@ def test_roster_rescue_selection_002579_rank():
         "603324": _crow("603324", "lock", jj_amount=3e8),
     }
     out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
-    assert [o["code"] for o in out] == ["002771", "603324", "002579"]
-    assert out[0]["trialStrength"]["peakRatio"] == 2068.97  # 002771 rank1 (3e8/1.45e7)
-    assert out[1]["trialStrength"]["peakRatio"] == 517.24   # 603324 tie code 序
+    assert [o["code"] for o in out] == ["002579", "603324", "002771"]  # 升序
+    assert out[0]["trialStrength"]["peakRatio"] == 182.15   # 002579 rank1
+    assert out[1]["trialStrength"]["peakRatio"] == 517.24
     assert state["formTags"]["absorb"] == 2        # form 打标照算（披露层）
 
 
@@ -789,8 +790,8 @@ def test_board_open_mean_gate_missing_not_faked_negative():
         ("600201", "none", "机器人", {"pct0925": None}),   # 缺值不计入
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows)
-    # 缺终值行不进均值（6.0 非 (6+0)/2），但 peakRatio 照排（缺 pct 不挡）
-    assert [o["code"] for o in out] == ["600200", "600201"]
+    # 缺终值行不进均值（6.0 非 (6+0)/2），peakRatio 照排：升序 600201(172)<600200(517)
+    assert [o["code"] for o in out] == ["600201", "600200"]
     assert state["boardOpenMean"]["机器人"] == 6.0   # 非 (6+0)/2
     assert "boardGateFilteredN" not in state
 

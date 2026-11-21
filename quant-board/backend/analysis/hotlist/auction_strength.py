@@ -529,20 +529,23 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     if _rn:
         state["peakRatioUndecidableN"] = _rn   # 峰值额缺/≤0 排序不可判（fail-visible）
     # ⑥ 每板前三：板归属=主板（assign_root_boards 单归属，与旧合同一致）；
-    # 板内 peakRatio 降序取前三，再全局降序出 rank。
+    # 板内 peakRatio 升序取前三，再全局升序出 rank（2026-11-21 用户裁决③：
+    # 低 ratio=大单挂板型——002197 甜区 rank1 T+1 -10% 骗炮/002420 天地板
+    # 5.6% vs 高 ratio=委买薄杂管 1613%；骗炮靠 form 塔方守卫披露区分，
+    # 试跑 20 日后首次分组回测定升降序终案）。
     groups: dict[str, list[tuple[float, dict]]] = {}
     for r in _ratio_passed:
         groups.setdefault(r["board"], []).append((r["_peakRatio"], r))
     _capped = 0
     picked: list[dict] = []
     for b in sorted(groups):
-        gg = sorted(groups[b], key=lambda x: (-x[0], x[1]["code"]))
+        gg = sorted(groups[b], key=lambda x: (x[0], x[1]["code"]))
         if len(gg) > ROSTER_MAX_PER_BOARD:
             _capped += len(gg) - ROSTER_MAX_PER_BOARD
         picked += [r for _, r in gg[:ROSTER_MAX_PER_BOARD]]
     if _capped:
         state["perBoardCappedN"] = _capped
-    picked.sort(key=lambda r: (-(r["_peakRatio"]), r["code"]))
+    picked.sort(key=lambda r: (r["_peakRatio"], r["code"]))
     board_n = Counter(r["board"] for r in mapped)
     out: list[dict] = []
     for rank, r in enumerate(picked[:max_total] if max_total is not None else picked, 1):
