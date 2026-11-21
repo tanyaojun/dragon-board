@@ -589,50 +589,6 @@ def test_roster_guard_hits_and_lock_disclosure():
     assert state["formTags"]["lock"] == 1 and state["formTags"]["flee"] == 1  # 600102 thin→flee
 
 
-def test_roster_market_regime_20261121():
-    """退潮温度计聚合数值断言（纯 mapped 行统计零外呼）。"""
-    db = FakeDb()
-    rows = _form_fixture(db, [
-        ("600101", "absorb", "机器人", {"jj_turnover": 4.59}),
-        ("600100", "lock", "机器人", {"last_amount": 2.29e8, "max_amount": 2.87e8,
-                                     "openZlAmount": None,
-                                     "circulated_value": 1.42e9, "jj_turnover": 1.55,
-                                     "zlMaxDrawdown": 43.2}),
-        ("600102", "lock", "机器人", {"last_amount": 3.35e7, "max_amount": 3.5e7,
-                                     "openZlAmount": None,
-                                     "circulated_value": 2.12e9, "jj_turnover": 1.58}),
-        ("600103", "none", "机器人", {"jj_turnover": 0.5}),
-    ])
-    out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
-    mr = state["marketRegime"]
-    assert mr["everSealedN"] == 3                  # 101/100/102 曾涨停（103 未及）
-    assert mr["lockShare"] == pytest.approx(1 / 3)  # 终值 lock 1 / 曾涨停 3
-    dd100 = (2.87e8 - 2.29e8) / 2.87e8 * 100
-    dd102 = (3.5e7 - 3.35e7) / 3.5e7 * 100
-    # 有效 dd 2 行（600103 none 终值缺不计；600101 max<last 撤幅负不计）：
-    # [dd102, dd100]
-    assert mr["ddMedian"] == pytest.approx(dd102)
-    assert mr["ddP75"] == pytest.approx(dd102 + (dd100 - dd102) * 0.5)
-    assert mr["guardHitsTotal"] == 1               # thin 命中 1（600102）
-    assert mr["jjTurnoverMedian"] == pytest.approx(1.58)  # 4 值线性插值 i=2 → s[2]
-    assert mr["lockMddMax"] == 43.2                # 锯齿披露积累锚
-    # 甜区门退役：600103 none 终值缺被 terminal 宇宙滤出，余 3 股板内全入
-    assert state["selectedN"] == 3
-    assert state["terminalUniverseN"] == 3 and state["terminalExcludedN"] == 1
-
-
-def test_roster_market_regime_empty_universe_absent():
-    """空宇宙 absent：无 marketRegime（不伪装统计）；无 mapped 行分位 None。"""
-    db = FakeDb()
-    out, state = AS.trial_strength_roster(db, DATE, {}, caliber="terminal")
-    assert state["state"] == "absent" and "marketRegime" not in state
-    # 有行但全未映射 → mapped 分位 None（不伪装 0），曾涨停计数仍全行口径
-    rows = {"600100": _crow("600100", "lock", board=None)}
-    out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
-    mr = state["marketRegime"]
-    assert mr["ddMedian"] is None and mr["ddP75"] is None
-    assert mr["jjTurnoverMedian"] is None
-    assert mr["everSealedN"] == 1 and mr["lockShare"] == 1.0
 
 
 def test_limit_pct_delegates_common_limit_rules():
@@ -646,22 +602,6 @@ def test_limit_pct_delegates_common_limit_rules():
     assert AS.limit_pct("689009") == 20.0    # 科创板 CDR
     assert AS.limit_pct("900901") == 10.0    # 沪 B
 
-
-def test_roster_market_regime_pure_order_share():
-    """纯排单占比（2026-11-21 五样本登记候选 8）：曾涨停且竞价额时间线全 0
-    （amtAllZero=True）行占曾涨停比；None（历史日 bidding_amount 未启用）行
-    不计入不否认（不硬判语义）。"""
-    db = FakeDb()
-    rows = _form_fixture(db, [
-        ("600101", "lock", "机器人", {"amtAllZero": True}),
-        ("600100", "lock", "机器人", {"amtAllZero": False}),
-        ("600102", "absorb", "机器人", {}),   # amtAllZero 缺=None 语义
-    ])
-    out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
-    mr = state["marketRegime"]
-    assert mr["everSealedN"] == 3
-    assert mr["pureOrderN"] == 1
-    assert mr["pureOrderShare"] == pytest.approx(1 / 3)
 
 
 def test_form_tag_absorb_rescue_002579():

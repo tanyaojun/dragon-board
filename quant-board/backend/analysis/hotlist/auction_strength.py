@@ -273,7 +273,7 @@ def fnum(x: Any) -> float | None:
 
 
 def _quantile(vals: list[float], p: float) -> float | None:
-    """分位数（线性插值，空样本 → None 不伪装 0；marketRegime 退潮温度计消费）。"""
+    """分位数（线性插值，空样本 → None 不伪装 0；lockTurnoverStats 等聚合消费）。"""
     if not vals:
         return None
     s = sorted(vals)
@@ -330,41 +330,6 @@ TRIAL_CALIBER_TERMINAL = "terminal"
 TRIAL_CALIBERS = (TRIAL_CALIBER_PROCESS, TRIAL_CALIBER_TERMINAL)
 
 
-def compute_market_regime(rows: list[dict], mapped: list[dict],
-                          guard_hits: dict) -> dict:
-    """日级退潮温度计聚合（2026-11-21 形态全集阶段 3 单源提取）：
-
-    trial_strength_roster（selection 冻结档/读口透传）与日级终值档
-    hotlist_jev_market_regime（operations/auction_market_regime，2026-11-21
-    用户裁决后续项 6）共用本单一实现，禁第二套。rows=全行（含 unmapped），
-    mapped=有板籍行（分位口径），guard_hits=form_guard_hits 计数。
-    纯行统计零外呼；空宇宙/空样本 → None 不伪装 0。absorb 存活率/t1 溢价
-    分位属日档 outcome 块（盘后回填），不在本函数。"""
-    _ever = [r for r in rows
-             if fnum(r.get("maxBidPct")) is not None and r.get("limit")
-             and fnum(r["maxBidPct"]) >= r["limit"] * 0.99]
-    _lock_n = sum(1 for r in rows if r.get("formTag") == "lock")
-    _dds = [v for v in (_zl_drawdown_pct(r) for r in mapped) if v is not None]
-    _turs = [v for v in (fnum(r.get("jj_turnover")) for r in mapped) if v is not None]
-    _lock_mdds = [v for v in (fnum(r.get("zlMaxDrawdown")) for r in rows
-                              if r.get("formTag") == "lock") if v is not None]
-    # 纯排单占比（2026-11-21 五样本登记候选 8）：曾涨停且竞价额时间线全 0 =
-    # 排单表演股占比（退潮温度计聚合原料；amtAllZero=None 行不计入也不否认）
-    _pure_n = sum(1 for r in _ever if r.get("amtAllZero") is True)
-    return {
-        "everSealedN": len(_ever),
-        "lockShare": (_lock_n / len(_ever)) if _ever else None,
-        "pureOrderN": _pure_n,
-        "pureOrderShare": (_pure_n / len(_ever)) if _ever else None,
-        "ddMedian": _quantile(_dds, 0.5),
-        "ddP75": _quantile(_dds, 0.75),
-        "guardHitsTotal": sum(guard_hits.values()),
-        "jjTurnoverMedian": _quantile(_turs, 0.5),
-        # 锯齿披露积累锚（lock 行全窗回撤最大值；真 lock 000889-11-19=71.94
-        # 反例在案，待样本积累再议硬判阈值）
-        "lockMddMax": max(_lock_mdds) if _lock_mdds else None}
-
-
 def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
                           max_per_board: int | None = None,   # 退役参数（兼容保留，忽略）
                           max_total: int | None = None,
@@ -372,7 +337,7 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
                           caliber: str = TRIAL_CALIBER_PROCESS,
                           return_all_tags: bool = False) -> tuple[list[dict], dict]:
     """第三源选龙（2026-11-21 裁决链终态 §12→§20）：资格链见模块头注；
-    form_tag 全域打标仅披露（formTags/guardHits/marketRegime 不受选股退役
+    form_tag 全域打标仅披露（formTags/guardHits 不受选股退役
     影响）。判据依赖撮合终值 pct0925——硬闸门 process 口径（终值未到）下
     全 None → 0 候选 + reason=jj_undecidable_no_terminal（fail-visible）。
 
@@ -384,7 +349,7 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     peakRatio/jjtier/jjRatio/boardAmt/btier（排序键与对照披露，§16/§17）}}]
     （peakRatio 升序全局 rank，tie→code 序，§17 裁决③）；
     state = {state, date, mappedN, unmappedN, formTags, selectedN, guardHits,
-    lockTurnoverStats, marketRegime（退潮温度计，2026-11-21）, reason?}。
+    lockTurnoverStats, frameGateHits, reason?}。
     max_total = 每日软上限（超限截断记账，fail-visible）。max_per_board/tier
     参数退役保留兼容（忽略）。
     """
@@ -628,10 +593,9 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
         "n": len(_lock_tur),
         "median": _quantile(_lock_tur, 0.5),
         "max": max(_lock_tur) if _lock_tur else None}
-    # 日级退潮温度计（2026-11-21 形态全集阶段 3）：聚合单源提取为
-    # compute_market_regime（selection 冻结档透传 + 日级终值档共用，禁第二套）；
-    # 同形态退潮日结局不同——判定仍交 jev（用户裁决），本块只出统计不硬判。
-    state["marketRegime"] = compute_market_regime(rows, mapped, guard_hits)
+    # 温度计退役（2026-11-21 用户裁决：板块竞价总额守门=中热额档已承担
+    # 环境守门，marketRegime 日级聚合块+日级终值档整体退役，§21；guardHits/
+    # formTags/lockTurnoverStats 行级披露保留）
     if not out:
         # review F7：缺席计数改 mapped 行内（全局 terminalAbsentN 与 mapped
         # 数巧合相等时会误标 undecidable）

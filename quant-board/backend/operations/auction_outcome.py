@@ -2,7 +2,7 @@
 """竞价形态结局回填（2026-11-21 用户裁决批次 3，双口径，买入锚=T 日开盘价）。
 
 目的：form_tag 判据（absorb 承接型/lock 锁死型）的**结局校准人群**——存活率
-（当日回封）+ T+1 溢价（次日买入视角），供 marketRegime 日档 outcome 块
+（当日回封）+ T+1 溢价（次日买入视角），落观测档 hotlist_jev_auction_outcome
 （absorbSurvival/t1 溢价分位，写路径 B）与披露诊断（锯齿/阴跌/对倒阈值再议、
 open_check CONF 校准）作样本积累。判据零改动（披露/校准层）。
 
@@ -197,9 +197,6 @@ def backfill_date(db: Any, date: str, *, fetch=None, max_n: int = DAILY_FETCH_CA
         pass   # 读失败降级：重跑仅增量（fail-visible，不阻断）
     candidates = outcome_candidates(db, date, max_n=max_n)
     if not candidates and not existing:
-        block = {"state": "absent", "reason": "no_candidates", "n": 0}
-        from backend.operations.auction_market_regime import set_outcome_block
-        set_outcome_block(db, date, block)
         db[COLLECTION].replace_one(
             {"_id": meta_id},
             {"_id": meta_id, "date": date, "fetchedN": 0, "candidatesN": 0,
@@ -263,54 +260,13 @@ def backfill_date(db: Any, date: str, *, fetch=None, max_n: int = DAILY_FETCH_CA
          "fetchedN": len(fetched_codes), "candidatesN": len(candidates),
          "writtenN": ok_n + absent_n, "skippedByCap": skipped_cap,
          "quotaId": quota_id, "updatedAt": _now_iso()}, upsert=True)
-    # 写路径 B：marketRegime 日档 outcome 块（absorb 存活率 + t1 溢价分位）——
-    # **从库读全量档聚合**（单源）：同日重跑/预算耗尽日不清空既有聚合
-    # （fail-visible：既有事实保留），增量取数后合并重算
-    sealed_list: list[bool] = []
-    absorb_sealed: list[bool] = []
-    t1_opens: list[float] = []
-    t1_closes: list[float] = []
-    t1_closes_fc: list[float] = []
-    absent_n = 0
-    for code, d in existing.items():
-        st = d.get("sealedT")
-        if st is None:
-            absent_n += 1
-        else:
-            sealed_list.append(st)
-            if d.get("isAbsorb"):
-                absorb_sealed.append(st)
-        if d.get("t1OpenPct") is not None:
-            t1_opens.append(d["t1OpenPct"])
-        if d.get("t1ClosePct") is not None:
-            t1_closes.append(d["t1ClosePct"])
-        if d.get("t1CloseFromClosePct") is not None:
-            t1_closes_fc.append(d["t1CloseFromClosePct"])
-    total_n = len(existing)
-    from backend.analysis.hotlist.auction_strength import _quantile
-    block = {"state": "ok" if total_n else "absent", "n": total_n, "absentN": absent_n,
-             "sealedTN": len(sealed_list),
-             "sealedTRate": (sum(1 for v in sealed_list if v) / len(sealed_list))
-             if sealed_list else None,
-             "absorbN": len(absorb_sealed),
-             "absorbSurvivedN": sum(1 for v in absorb_sealed if v),
-             "absorbSurvivalRate": (sum(1 for v in absorb_sealed if v)
-                                    / len(absorb_sealed)) if absorb_sealed else None,
-             "t1OpenPctMedian": _quantile(t1_opens, 0.5),
-             "t1ClosePctMedian": _quantile(t1_closes, 0.5),
-             "t1OpenN": len(t1_opens), "t1CloseN": len(t1_closes),
-             # close 锚隔夜主口径（裁决 2026-11-21 双锚同落）
-             "t1CloseFromClosePctMedian": _quantile(t1_closes_fc, 0.5),
-             "t1CloseFromCloseN": len(t1_closes_fc)}
-    try:
-        from backend.operations.auction_market_regime import set_outcome_block
-        set_outcome_block(db, date, block)
-    except Exception:
-        pass   # 日档块失败不阻断观测档落库（fail-visible，独立轨道）
+    # 温度计退役（2026-11-21 用户裁决 §21）：marketRegime 日档 outcome 块
+    # （absorb 存活率/t1 溢价分位）随日档整体退役；观测档
+    # hotlist_jev_auction_outcome（sealedT/t1 双口径原始事实）保留。
     return {"ok": True, "date": date, "candidatesN": len(candidates),
             "writtenN": ok_n + absent_n, "absentN": absent_n,
-            "totalN": total_n, "fetchedN": ok_n + absent_n,
-            "quotaUsed": used, "skippedByCap": skipped_cap, "outcome": block}
+            "totalN": len(existing), "fetchedN": ok_n + absent_n,
+            "quotaUsed": used, "skippedByCap": skipped_cap}
 
 
 def backfill(db: Any, dates: list[str] | None = None, *,

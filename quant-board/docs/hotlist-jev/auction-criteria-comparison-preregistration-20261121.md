@@ -585,3 +585,24 @@ review F3 发现 open_check 盘初确认候选仍按 formTag∈(absorb,lock) 过
 语义残留）。用户确认：form_tag 判据退役=观测面过滤也退役。实施：open_check
 候选=全部出榜行（formTag 仅随行披露不筛）；flee/None 出榜行入观测面。
 观测 ≠ 判据——盘初 floor 确认层照旧（floor 判据与 form 无关）。
+
+## 21. 退潮温度计整体退役（2026-11-21 用户裁决：板块竞价总额守门已承担环境层）
+
+裁决理由：中热额档（板块 Σjj_amount 守门）已承担环境守门职能，marketRegime
+日级聚合块（everSealedN/lockShare/dd 分位/纯排单占比）与日级终值档
+（hotlist_jev_market_regime 集合）冗余。
+
+实施（整体退役）：
+- strength：compute_market_regime 函数 + state["marketRegime"] 注入删；
+  行级披露保留（formTags/guardHits/lockTurnoverStats/frameGateHits）。
+- auction_market_regime.py 整模块删（write_daily_market_regime/
+  set_outcome_block 唯一消费方=label/outcome，git 管历史）。
+- label：日档写路径 A 两处（推送缺席独立派生/正常路径派生）+ selection
+  冻结档携带删。
+- outcome：写路径 B 日档 outcome 块（absorbSurvival/t1 分位聚合）删；
+  观测档 hotlist_jev_auction_outcome（sealedT/t1 双口径原始事实）保留。
+- routes：nodeFilter.marketRegimeDaily/marketRegimeError 透传删。
+- 测试：test_auction_market_regime.py 删；strength 3 个/route 2 个 marketRegime
+  测试删；outcome 日档断言删（观测档断言保留）；label 零龙头日往返改。
+- ranktrend 的 market_regime（技术面环境打分）与本温度计无关，不受影响。
+扩面 2588 passed。

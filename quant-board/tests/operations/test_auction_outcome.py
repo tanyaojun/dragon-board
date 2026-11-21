@@ -171,8 +171,9 @@ def test_absent_no_fake_zero_and_partial_t1(monkeypatch):
 def test_rerun_merges_and_never_blanks_aggregation(monkeypatch):
     """同日重跑合同（2026-11-21 真实数据事故修复回归）：
     - ok 档不重取（quota 零消耗）；
-    - 重跑后 outcome 块从库读全量档聚合——**不清空既有聚合**（fail-visible）；
-    - partial/absent 档允许重取自愈（有界每槽一次）。"""
+    - 重跑不清空既有事实（观测档 ok 档零外呼自证）；
+    - partial/absent 档允许重取自愈（有界每槽一次）。
+    （温度计退役 §21：日档 outcome 聚合块断言随档删除）"""
     db = _T.FakeDb()
     _freeze(db, "002771", "absorb")
     monkeypatch.setattr(M, "outcome_candidates", lambda db_, d, max_n=30: [
@@ -181,14 +182,13 @@ def test_rerun_merges_and_never_blanks_aggregation(monkeypatch):
         "2026-11-19": {"open": 20.0, "close": 20.5},
         DATE: {"open": 21.0, "close": 22.55}}})   # T+1 缺 → partial
     r1 = M.backfill_date(db, DATE, fetch=fetch1, today="2026-11-20")
-    assert r1["outcome"]["n"] == 1 and calls1 == [("002771", M.BAR_OFFSET)]
+    assert calls1 == [("002771", M.BAR_OFFSET)]
     # 重跑（同日，无新棒）：partial 档重取但 bars 仍缺 t1 → partial；聚合不回退
     fetch2, calls2 = _bars({"002771": {
         "2026-11-19": {"open": 20.0, "close": 20.5},
         DATE: {"open": 21.0, "close": 22.55}}})
     r2 = M.backfill_date(db, DATE, fetch=fetch2, today="2026-11-20")
     assert calls2 == [("002771", M.BAR_OFFSET)]   # partial 允许重取（配额 −1）
-    assert r2["outcome"]["n"] == 1 and r2["outcome"]["absentN"] == 0
     assert r2["quotaUsed"] == 2
     # 次日棒出：ok 档聚合回填；再重跑 → 零外呼（ok 档不重取）
     fetch3, calls3 = _bars({"002771": {
@@ -197,15 +197,13 @@ def test_rerun_merges_and_never_blanks_aggregation(monkeypatch):
         T1: {"open": 22.0, "close": 23.0}}})
     r3 = M.backfill_date(db, DATE, fetch=fetch3, today="2026-11-23")
     assert calls3 == [("002771", M.BAR_OFFSET)]
-    assert r3["outcome"]["state"] == "ok"
-    assert r3["outcome"]["t1ClosePctMedian"] == pytest.approx(
-        (23.0 / 21.0 - 1) * 100)
+    r3 = M.backfill_date(db, DATE, fetch=fetch3, today="2026-11-23")
+    assert calls3 == [("002771", M.BAR_OFFSET)]
+    doc = db[M.COLLECTION].docs[f"{DATE}:002771"]
+    assert doc["t1ClosePct"] == pytest.approx((23.0 / 21.0 - 1) * 100)
     fetch4, calls4 = _bars({})
-    fetch4_local = fetch4
-    r4 = M.backfill_date(db, DATE, fetch=fetch4_local, today="2026-11-23")
-    assert calls4 == [], "ok 档重跑零外呼"
-    assert r4["outcome"]["t1ClosePctMedian"] == pytest.approx(
-        (23.0 / 21.0 - 1) * 100), "重跑不清空既有聚合"
+    r4 = M.backfill_date(db, DATE, fetch=fetch4, today="2026-11-23")
+    assert calls4 == [], "ok 档重跑零外呼（重跑不清空既有事实）"
 
 
 def test_budget_cap_30_meta_and_disclosure(monkeypatch):
@@ -246,44 +244,7 @@ def test_lookback_selfheal_fills_t1_next_day(monkeypatch):
         (23.0 / 21.0 - 1) * 100)
 
 
-# ── 写路径 B：marketRegime 日档 outcome 块 ────────────────────────────────
-
-def test_outcome_block_written_to_market_regime_daily(monkeypatch):
-    """回填完成 → 日档 outcome 块（absorbSurvivalRate/t1 分位）；absent 全员 →
-    state=absent 不伪装；基础块缺席日 outcome 独立落库（§3.1 独立轨道）。"""
-    db = _T.FakeDb()
-    _freeze(db, "002771", "absorb")
-    _freeze(db, "603324", "lock")
-    monkeypatch.setattr(M, "outcome_candidates", lambda db_, d, max_n=30: [
-        {"code": "002771", "srcs": ["selection:absorb"]},
-        {"code": "603324", "srcs": ["selection:lock"]}])
-    fetch, _ = _bars({
-        "002771": {"2026-11-19": {"open": 20.0, "close": 20.5},
-                   DATE: {"open": 21.0, "close": 22.55},
-                   T1: {"open": 22.0, "close": 23.0}},        # 回封 → 存活
-        "603324": {"2026-11-19": {"open": 20.0, "close": 20.5},
-                   DATE: {"open": 20.6, "close": 21.0}}})    # T 棒在但未封板
-    res = M.backfill_date(db, DATE, fetch=fetch)
-    doc = db["hotlist_jev_market_regime"].docs.get(DATE)
-    assert doc is not None and doc["outcome"]["state"] == "ok"
-    ob = doc["outcome"]
-    assert ob["absorbN"] == 1 and ob["absorbSurvivedN"] == 1
-    assert ob["absorbSurvivalRate"] == 1.0
-    assert ob["sealedTRate"] == pytest.approx(1 / 2)   # 002771 True / 603324 False
-    assert ob["t1OpenPctMedian"] == pytest.approx((22.0 / 21.0 - 1) * 100)
-    assert res["outcome"]["t1ClosePctMedian"] == pytest.approx((23.0 / 21.0 - 1) * 100)
-
-
-def test_no_candidates_writes_absent_outcome_block(monkeypatch):
-    """零候选日（冻结缺档+派生空）：outcome 块 absent（不伪装 0），meta 照落。"""
-    db = _T.FakeDb()
-    monkeypatch.setattr(M, "outcome_candidates", lambda db_, d, max_n=30: [])
-    fetch, calls = _bars({})
-    res = M.backfill_date(db, DATE, fetch=fetch)
-    assert res["ok"] and res["state"] == "absent" and calls == []
-    doc = db["hotlist_jev_market_regime"].docs.get(DATE)
-    assert doc["outcome"]["state"] == "absent" and doc["outcome"]["n"] == 0
-    assert db[M.COLLECTION].docs[f"{DATE}:meta"]["candidatesN"] == 0
+# ── 温度计退役（§21）：日档 outcome 块测试随档删除 ─────────────────────
 
 
 def test_backfill_lookback_and_single_day_failure_isolated(monkeypatch):
@@ -342,11 +303,7 @@ def test_close_anchor_overnight_four_premiums(monkeypatch):
     # close 锚（新增主口径）
     assert doc["t1OpenFromClosePct"] == pytest.approx((22.0 / 22.55 - 1) * 100)
     assert doc["t1CloseFromClosePct"] == pytest.approx((23.0 / 22.55 - 1) * 100)
-    # 日档聚合块含 close 锚中位
-    blk = db["hotlist_jev_auction_market_regime"].docs.get(f"{DATE}:meta", {})
-    oc = (blk.get("outcome") or {})
-    if oc:  # set_outcome_block 落点依实现；观测档字段已断言，聚合块软断言
-        assert oc.get("t1CloseFromCloseN") == 1
+    # 温度计退役 §21：日档聚合块不再落库（观测档字段已断言）
 
 
 def test_close_anchor_missing_t_close_not_faked(monkeypatch):

@@ -1390,15 +1390,14 @@ def test_gate_sleep_skipped_dry_run(env, monkeypatch):
     assert res["ok"] and slept == []
 
 
-def test_freeze_empty_rows_market_regime_roundtrip(env):
-    """评审 P2-3：零龙头日冻结合同——空 rows + marketRegime 落冻结档可往返，
-    读口 selection_out 空行也透传（退潮温度计不缺席）。"""
+def test_freeze_empty_rows_roundtrip(env):
+    """零龙头日冻结合同——空 rows 落冻结档可往返，读口 selection_out 空行也透传
+    （温度计退役 §21：selection 不再携带 marketRegime）。"""
     db, calls = env
-    sel = {"pushN": 0, "unionN": 0,
-           "marketRegime": {"everSealedN": 3, "lockShare": 0.0, "guardHitsTotal": 3}}
+    sel = {"pushN": 0, "unionN": 0}
     st = L.save_frozen_selection(db, DATE, [], sel)
     assert st["state"] == "ok" and st["rows"] == 0
     doc, fst = L.load_frozen_selection(db, DATE)
     assert fst["state"] == "frozen_hit"
     assert doc["rows"] == [] and doc["unionN"] == 0
-    assert doc["selection"]["marketRegime"]["everSealedN"] == 3
+    assert "marketRegime" not in doc["selection"]

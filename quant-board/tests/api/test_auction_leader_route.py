@@ -781,9 +781,7 @@ def test_auction_leaders_open_check_join_and_market_regime(client):
         "_id": f"{DATE}:meta", "docKind": "meta", "date": DATE, "requests_n": 3}
     db["hotlist_jev_auction_leader_selections"].docs[DATE] = {
         "_id": DATE, "frozenAt": f"{DATE}T09:26:00+08:00",
-        "selection": {"caliber": "terminal",
-                      "marketRegime": {"everSealedN": 4, "lockShare": 0.0,
-                                       "guardHitsTotal": 0}}}
+        "selection": {"caliber": "terminal",}}
     try:
         doc = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
         assert doc["ok"]
@@ -796,7 +794,6 @@ def test_auction_leaders_open_check_join_and_market_regime(client):
         assert r["trialStrength"]["lastAmount"] == 1.2e7
         assert "zlMaxDrawdown" in r["trialStrength"] and "pctTailDelta" in r["trialStrength"]
         assert "openCheck" not in rows["600100"]           # 无观测档=缺席不渲染
-        assert doc["selection"]["marketRegime"]["everSealedN"] == 4
         assert doc["selection"]["selectionFrozen"] is True
         assert "openCheckError" not in doc["nodeFilter"]
     finally:
@@ -834,14 +831,11 @@ def test_auction_leaders_zero_leader_day_market_regime(client):
     db["hotlist_jev_auction_leader_selections"].docs[DATE] = {
         "_id": DATE, "date": DATE, "rows": [],
         "frozenAt": f"{DATE}T09:26:00+08:00",
-        "selection": {"unionN": 0,
-                      "marketRegime": {"everSealedN": 2, "lockShare": 0.0,
-                                       "guardHitsTotal": 2}}}
+        "selection": {"unionN": 0,}}
     try:
         doc = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
         assert doc["ok"]
         assert doc["selection"]["unionN"] == 0
-        assert doc["selection"]["marketRegime"]["everSealedN"] == 2
         assert doc["selection"]["selectionFrozen"] is True
     finally:
         from backend.services.jev import jiuyan_board, jiuyan_industry_root
@@ -849,47 +843,6 @@ def test_auction_leaders_zero_leader_day_market_regime(client):
         jiuyan_industry_root.reset_jiuyan_industry_root_cache()
 
 
-def test_auction_leaders_market_regime_daily_passthrough(client):
-    """marketRegime 日级终值档透传（2026-11-21 用户裁决批次 4）：读口消费日档
-    （_id=date 终值权威）；缺档日不渲染；读失败留痕不阻断清单（fail-visible）。"""
-    c, db = client
-    _seed_trial_day(db)
-    db["hotlist_jev_market_regime"].docs[DATE] = {
-        "_id": DATE, "date": DATE, "state": "ok", "src": "label_run",
-        "base": {"everSealedN": 61, "lockShare": 0.0328, "pureOrderShare": 0.4098,
-                 "ddP75": 1.34, "jjTurnoverMedian": 0.056, "guardHitsTotal": 2,
-                 "lockMddMax": 45.29},
-        "outcome": None}
-    try:
-        doc = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
-        assert doc["ok"]
-        daily = doc["nodeFilter"]["marketRegimeDaily"]
-        assert daily[DATE]["base"]["everSealedN"] == 61
-        assert daily[DATE]["outcome"] is None
-        assert "marketRegimeError" not in doc["nodeFilter"]
-    finally:
-        from backend.services.jev import jiuyan_board, jiuyan_industry_root
-        jiuyan_board.reset_jiuyan_board_cache()
-        jiuyan_industry_root.reset_jiuyan_industry_root_cache()
-
-
-def test_auction_leaders_market_regime_daily_read_error_trace(client, monkeypatch):
-    """日档读失败 → nodeFilter.marketRegimeError 留痕，清单照常返回（不阻断）。"""
-    c, db = client
-    _seed_trial_day(db)
-
-    def boom(*a, **k):
-        raise RuntimeError("regime mongo down")
-
-    db["hotlist_jev_market_regime"].find_one = boom
-    try:
-        doc = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
-        assert doc["ok"] and doc["leaders"]
-        assert "regime mongo down" in doc["nodeFilter"]["marketRegimeError"]
-    finally:
-        from backend.services.jev import jiuyan_board, jiuyan_industry_root
-        jiuyan_board.reset_jiuyan_board_cache()
-        jiuyan_industry_root.reset_jiuyan_industry_root_cache()
 
 
 def test_auction_trial_read_label_groups_membership(client):
