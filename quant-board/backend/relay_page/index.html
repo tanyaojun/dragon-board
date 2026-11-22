@@ -344,6 +344,9 @@
   .lv-chip{display:inline-flex;gap:6px;align-items:center;padding:2px 10px;border:1px solid var(--border);border-radius:12px;font-size:12px;background:#fafbfd}
   .lv-chip .n{color:#333;font-weight:600}
   .kpl-layout{display:grid;grid-template-columns:420px 1fr;gap:14px;align-items:start}
+  /* grid 子项 min-width:auto 会被表格 min-content 撑宽→页面级横向溢出（2026-11-21
+     竞价试盘 17 列溢出修复）：min-width:0 把横向滚动收回 kpl-wrap 卡内 */
+  .kpl-layout>.card{min-width:0}
   @media (max-width:1100px){.kpl-layout{grid-template-columns:1fr}}
   /* 龙虎榜改版（2026-10-30）：左股票列表略宽于右席位明细；两栏等高对齐底部 */
   .kpl-lhb-split{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);align-items:stretch;height:calc(100vh - 210px)}
@@ -385,6 +388,9 @@
   #kplSectorTable tbody tr.on td:first-child{box-shadow:inset 3px 0 0 var(--cf-blue)}
   .kpl-up{color:var(--red)}
   .kpl-down{color:var(--green)}
+  /* 承接度色档（2026-11-21 用户需求；同日二次：掉池绿取消；同日四次：红加额门槛）：
+     10-30 且竞价成交额>3000万 红(kpl-up)/MBL 全程在池黄/其他默认黑 */
+  .at-accept-inpool{color:var(--amber)}
   /* 个股行情页模式按钮（2026-11-08 用户需求：集合竞价/即将涨停/风向标/涨停池/炸板池/跌停池六页合并，
      右个股列表左上方按钮切换；选中态=当前模式 KPL.dabanView） */
   .kpl-modebtns{display:inline-flex;flex-wrap:wrap;gap:4px;align-items:center}
@@ -444,7 +450,9 @@
       <button onclick="loadAll()">刷新</button>
     </header>
     <div class="tabbar" id="tabbar"></div>
-    <div class="kpi-strip" id="kplMarketKpi" style="display:none;margin:12px 22px -6px"></div>
+    <!-- KPI 条与主容器对齐（2026-11-21 二次修正）：外缘=main.content 内缘（=主容器卡缘），
+         即 max-width 1560-44=1516 居中 + 两侧 22px 让位，不再比主容器宽出一圈 -->
+    <div class="kpi-strip" id="kplMarketKpi" style="display:none;max-width:1516px;width:calc(100% - 44px);margin:12px auto -6px"></div>
     <main class="content" id="content">
   <section id="tab-overview">
     <div class="page-head"><div><h2>总览</h2>
@@ -725,7 +733,7 @@
       <div class="card" style="padding:10px 12px">
         <h3 style="margin-bottom:8px;display:flex;align-items:center">直播
           <button id="kplVoiceBtn" onclick="kplVoiceToggle()" style="margin-left:10px;padding:2px 10px;font-size:12px;cursor:pointer">🔊 自动播报</button>
-          <button onclick="kplVoiceStop()" title="清空 VoiceWorker 播报队列" style="padding:2px 10px;font-size:12px;cursor:pointer">🔇 清空</button>
+          <button onclick="kplVoiceStop()" title="清空语音播报队列" style="padding:2px 10px;font-size:12px;cursor:pointer">🔇 清空</button>
           <span id="kplLivePill" class="kpl-sub" style="margin-left:auto;font-weight:400"></span></h3>
         <div id="kplLiveBanner" class="kpl-note" style="display:none"></div>
         <div class="kpl-tabs">
@@ -804,7 +812,9 @@
         <div class="card" style="padding:10px 12px">
           <h3 style="margin-bottom:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <span class="kpl-sub" id="atStockTitle" style="font-weight:400">个股列表</span>
-            <input class="lg-filter" id="atStockSearch" style="margin-left:auto;width:180px" placeholder="搜索名称/代码…" oninput="atRender()">
+            <label class="kpl-sub" style="margin-left:12px;display:inline-flex;gap:4px;align-items:center;font-weight:400;cursor:pointer" title="只显示竞价全程在池至 09:25 撮合的个股；掉池与榜外个股不显示"><input type="checkbox" id="atPoolOnly" checked onchange="AT.poolOnly=this.checked;AT.stockPage=0;atRender()">只看MBL在池</label>
+            <input class="lg-filter" id="atStockSearch" style="margin-left:auto;width:180px" placeholder="搜索名称/代码…" oninput="AT.stockPage=0;atRender()">
+            <span id="atStockPager" style="display:inline-flex;gap:8px;align-items:center;font-weight:400"></span>
           </h3>
           <div class="kpl-wrap"><table id="atStockTable"></table></div>
         </div>
@@ -898,7 +908,7 @@
     <div class="card">
       <div class="flex" style="margin-bottom:10px">
         <span class="pill" id="kplRegPill"><span class="dot"></span>未加载</span>
-        <input type="date" id="kplRegDate" onchange="kplRegDateChange()" title="监管风险日档日期（默认最新）">
+        <input type="date" id="kplRegDate" onchange="kplRegDateChange()" title="监管风险日期（默认最新）">
         <button onclick="kplRegLoad(true)">刷新</button>
         <span class="kpl-sub" id="kplRegMeta"></span>
       </div>
@@ -1107,8 +1117,8 @@ const badge = (txt, cls, tip) => txt ? `<span class="badge ${cls}"${tip ? ` titl
 const gapBadge = r => {
   const p = (r && r.anchorGaps) || [], d = (r && r.anchorGapsDerived) || [];
   if (!p.length) return '';
-  const tip = `主锚缺位（数据质量标记，非模型判定）：${p.join('、')}`
-    + (d.length ? `；子项缺位：${d.join('、')}` : '');
+  const tip = `关键数据缺失：${p.join('、')}`
+    + (d.length ? `；部分明细缺失：${d.join('、')}` : '');
   return `<span class="badge b-amber" title="${esc(tip)}">锚缺位×${p.length}</span>`;
 };
 const phaseB = v => badge(PHASE_CN[v]||v, v==='relay_heat'?'b-green':v==='divergence'?'b-amber':v==='collapse'?'b-red':v==='launch'?'b-blue':'b-gray');
@@ -1180,16 +1190,16 @@ const MC_RISK_COLOR = {high_collapse:'#dc2626', space_compress:'#f59e0b', none:'
 // （守卫 test_zone_systems_use_disjoint_labels 锁定），避免用户拿筛选枚举去赔率表找对应行。
 const ZONE_DEF = {
   green:{label:'绿灯区', cls:'b-green', color:'#16a34a',
-    tip:'指数 ≥60：长窗代际 n=17 溢价A +0.75%、大面 11.6%、赢/输 +1.89%/-0.88%（赔率≈2.1:1）——分带结论里唯一明确放行区'},
+    tip:'指数≥60：历史次日溢价与盈亏比最优的强势区（观察线索，非买卖规则）'},
   toxic:{label:'毒带观察', cls:'b-amber', color:'#d97706',
-    tip:'指数 40-60 且 EOD 温度 ≥56（俗称「退潮期毒带」，实为温度叠加条件，不限定相位）：长窗代际 n=11 溢价A -0.45%、4/7 负；注意 40-60 整体为 +0.6%（非亏损带），负号来自 ∧温度≥56 的条件切分'},
+    tip:'指数40-60且温度≥56：退潮期高温叠加区，历史次日表现偏负，谨慎观察'},
   ice:{label:'冰点观察', cls:'b-red', color:'#dc2626',
-    tip:'指数 <25：长窗代际 n=14 溢价A -0.1%、大面 19.3%（未破 20% 门槛）；v3 代际曾为「毒带」，v4/长窗未复现显著亏损——观察线索非规则'},
+    tip:'指数<25：冰点区，历史次日大面比例偏高（观察线索，非买卖规则）'},
   mid:{label:'中性带 40-60', cls:'b-gray', color:'#94a3b8',
-    tip:'（判定分区）指数 40-60 但温度 <56 或当日无温度：fail-visible 不判黄（温度缺则不判毒带观察）。注意：赔率分区里 40-60 横跨「黄灯 25-55」与「半绿 55-60」两行，本分区与其不可互查'},
+    tip:'指数40-60且温度<56（或当日无温度）：中性区，不判毒带'},
   neutral:{label:'中性带 25-40', cls:'b-gray', color:'#94a3b8',
-    tip:'（判定分区）指数 25-40：无温度叠加条件时的中位区间；对应赔率分区里的「黄灯 25-55」下段'},
-  na:{label:'—', cls:'b-gray', color:'#94a3b8', tip:'当日无连板指数存档'},
+    tip:'指数25-40：中性区'},
+  na:{label:'—', cls:'b-gray', color:'#94a3b8', tip:'当日无连板指数数据'},
 };
 // 分区判定（唯一实现，KPI/明细/命中清单共用；与 zoneIdxColor 同一套阈值）
 function zoneOf(r){
@@ -1586,13 +1596,13 @@ function nodesKpiCard(){
     const dist = {};
     for (const r of (doc.rows || [])) dist[r.node] = (dist[r.node] || 0) + 1;
     v = `<span style="color:${dist.wzs ? '#16a34a' : 'var(--muted2)'}">弱转强 ${dist.wzs || 0}</span>`
-      + (doc.status === 'degraded' ? ' <span class="badge b-amber" title="当日降级（THS/final 缺失）">降级</span>' : '');
+      + (doc.status === 'degraded' ? ' <span class="badge b-amber" title="当日数据部分缺失">降级</span>' : '');
     sub = `主升 ${dist.mainline || 0} · 发酵 ${dist.fermenting || 0} · 冰点 ${dist.ice || 0} · 退潮 ${dist.collapse || 0}`
       + ` · ${esc(String(doc.tradingDate || '').slice(5))} 收盘定档`;
   } else if (d && d.error){
     v = '?'; sub = '读口异常：' + d.error;
   }
-  return `<div class="kpi" style="cursor:pointer" title="点击进入板块节点页签（含 V2c 盘中红盘提示）"
+  return `<div class="kpi" style="cursor:pointer" title="点击进入板块节点页签（含盘中红盘提示）"
     onclick="setView('relay/nodes')"><div class="k">板块节点</div><div class="v">${v}</div><div class="s">${sub}</div></div>`;
 }
 
@@ -1881,16 +1891,16 @@ function renderRelayTab(){
   // 周期列缺位披露（fail-visible）：读失败/未覆盖日显 — 并 tooltip 注明原因，不伪 0；
   // 加载中/未取数不得提前断言「无存档」（评审 P2-1）
   const cycMissTip = !STATE.cycleData
-    ? '周期列待取数（market-cycle 读口未启动或无日级序列）'
+    ? '周期数据待加载'
     : STATE.cycleData.error
-      ? 'market-cycle 读口失败：' + STATE.cycleData.error
+      ? '周期数据暂不可用'
       : (STATE.cycleData.loading && !STATE.cycleData.api)
-        ? '周期列加载中，覆盖度未知'
-        : '该日无 market-cycle 存档（未覆盖或不在读口窗内）';
+        ? '周期数据加载中'
+        : '该日无周期数据';
   const cycMiss = `<span style="color:var(--muted2)" title="${esc(cycMissTip)}">—</span>`;
   // v8 市场周期融合题列（转折质量/前瞻风险；v10 删周期强度）：旧代档无值显 —（代际区分非缺判）
   const mcCell = (v, cn, colors, qid, conf) => {
-    if (v == null) return '<span style="color:var(--muted2)" title="该存档无市场周期融合题判定（v8 前旧代）">—</span>';
+    if (v == null) return '<span style="color:var(--muted2)" title="该日无周期融合判定（早期历史日期）">—</span>';
     const col = colors && colors[v] ? ` style="color:${colors[v]};font-weight:600"` : '';
     return `<span${critConfTip(qid, v, cn[v] || v, null, conf)}${col}>${esc(cn[v] || v)}</span>`;
   };
@@ -1912,14 +1922,14 @@ function renderRelayTab(){
   const wzsB = r => {
     const w = r.wzs;
     if (!w || !w.state) return '<span style="color:var(--muted2)">-</span>';
-    if (w.state === 'wzs') return `<span class="badge b-green" title="弱转强节点（收盘确定，盘中不变）：昨日 idx ${esc(w.prevIdx)} → 定档 idx ${esc(w.idx)}，结构确认 ${(w.confirm||[]).map(x=>x==='dt_down'?'跌停降':'涨停升').join('+')||'无'}（连板指数从 ≤40 升到 ≥50 且升幅 ≥10）">弱转强</span>`;
+    if (w.state === 'wzs') return `<span class="badge b-green" title="弱转强（收盘确定）：昨日指数 ${esc(w.prevIdx)} → 今日 ${esc(w.idx)}，结构确认：${(w.confirm||[]).map(x=>x==='dt_down'?'跌停家数下降':'涨停家数上升').join('+')||'无'}">弱转强</span>`;
     if (w.state === 'strong') {
       const B = STATE.wzsBaseline;
       const cont = w.continuation
-        ? `；弱转强次日延续（全史延续率 ${B ? B.contOk + '/' + B.contTotal : '少见'}，一日游为主）` : '';
-      return `<span class="badge b-blue" title="强势区（relayIndex≥50）${cont}">强</span>`;
+        ? `；弱转强次日延续（历史延续 ${B ? B.contOk + '/' + B.contTotal : '少见'}，多为一日游）` : '';
+      return `<span class="badge b-blue" title="强势区（指数≥50）${cont}">强</span>`;
     }
-    if (w.state === 'weak') return `<span class="badge b-amber" title="弱势区（relayIndex≤40，含冰点；若次日构成转换则本日为弱转强的弱端点）">弱</span>`;
+    if (w.state === 'weak') return `<span class="badge b-amber" title="弱势区（指数≤40，含冰点）">弱</span>`;
     return '-';   // 未知枚举显式不标（审查 nit：不得 fall-through 伪装成弱）
   };
   const wzsKey = r => ({ wzs: 3, strong: 2, weak: 1 }[(r.wzs || {}).state] || 0);
@@ -1945,7 +1955,7 @@ function renderRelayTab(){
     // 展开/收敛只归左侧三角（stopPropagation，不触发选中切换）。
     // 2026-11 用户裁决：置信度不再占可见 P 芯片，与判据全文合并进字段值 tooltip。
     return `<tr class="lg-row${open ? ' open' : ''}${focused ? ' focus' : ''}" onclick="relayRow('${dkey}')">
-    <td class="num"><span class="lg-caret" title="展开/收敛调用日志"
+    <td class="num"><span class="lg-caret" title="展开/收起判定日志"
       onclick="event.stopPropagation(); relayToggle('${dkey}')">▶</span>${(r.tradingDate||'').slice(5)}${gapBadge(r)}</td>
     <td class="num" style="color:${zoneIdxColor(r)};font-size:14px"><span${confAttr((a.relay_index||{}).confidence)}>${r.relayIndex ?? '-'}</span></td>
     <td>${zoneBadge(r)}</td>
@@ -2021,13 +2031,19 @@ const critText = (qid, choice) => {
   return (c && c[choice]) || null;
 };
 // KPI 第三行档位描述：criteria 全文优先（SSOT），读口未就绪/失败回落本页摘要
-const tierDesc = (qid, choice, fallback) => critText(qid, choice) || fallback || '—';
+const tierDesc = (qid, choice, fallback) => bizTip(critText(qid, choice) || fallback || '—');
 // 列表行字段 tooltip（2026-10-18 用户需求：题目文案全文显示在 tooltip 上；
 // 2026-11 用户裁决：置信度并入同一 tooltip，不再占可见芯片）：判据全文 + 模型置信度
 // 两段都有时以「；」拼接，缺任一段只出在场段
+// tooltip 业务语义清洗（2026-11-22 裁决）：后端自由文本中的工程词仅在显示层
+// 替换，语料与落库不动（红线 8）
+const bizTip = t => String(t || '')
+  .replace(/状态机未判 wzs\/突破/g, '规则未判弱转强/突破')
+  .replace(/（V2d 收紧）/g, '（收紧口径）')
+  .replace(/\bwzs\b/g, '弱转强');
 const critConfTip = (qid, choice, label, fallback, conf) => {
   const parts = [];
-  const t = critText(qid, choice) || fallback;
+  const t = bizTip(critText(qid, choice) || fallback);
   if (t) parts.push(label + '判据：' + t);
   const ct = confTitle(conf);
   if (ct) parts.push(ct);
@@ -2406,9 +2422,9 @@ const TL_CHOICE_CN = { high_ge65: '高', mid_45_65: '中', low_25_45: '低',
                        verylow_lt25: '极低', insufficient: '证据不足' };
 const TL_CHOICE_RANGE = { high_ge65: '≥65%', mid_45_65: '45-65%', low_25_45: '25-45%',
                           verylow_lt25: '<25%' };
-const TL_GATE_CN = { board_unmapped: '板块未映射', industry_tree_unmapped: '产业树未映射',
-                     corpus_not_collected: '语料未采集', no_content_no_event: '无正文且无事件',
-                     not_a_theme_bucket: '非题材桶' };
+const TL_GATE_CN = { board_unmapped: '板块未归属', industry_tree_unmapped: '产业库未收录',
+                     corpus_not_collected: '当日数据未采集', no_content_no_event: '无公告正文且无事件',
+                     not_a_theme_bucket: '非题材板块' };
 const TL_STAGE_CN = { new_today: '今日新增', ongoing: '持续发酵', stale: '陈旧', none: '无催化',
                       insufficient: '证据不足' };   // v1-v4 旧代（催化阶段题）
 // v5 题材层三层判断
@@ -2418,10 +2434,10 @@ const TL_DEPTH_CN = { igniting: '启动期', fermenting: '发酵期', climax: '�
 // 主升=红最强 / 弱转强=绿崛起（与「续板」同语）/ 转弱=琥珀 / 终结=冷灰）
 const TL_CYCLE_CN = { mainrise: '主升', weakening: '转弱', wzs: '弱转强', terminal: '终结' };
 const TL_CYCLE_BADGE = { mainrise: 'b-red', weakening: 'b-amber', wzs: 'b-green', terminal: 'b-gray' };
-const TL_CYCLE_TIP = { mainrise: '节点回暖/龙一续板晋级/gain10 创新高',
+const TL_CYCLE_TIP = { mainrise: '节点回暖／龙一续板晋级／10日涨幅创新高',
                        weakening: '空间龙一断板（开启 3 日观察窗）或节点转弱',
                        wzs: '弱转强事件命中（新龙再崛起，收盘封板确认）',
-                       terminal: '观察窗满（窗内无反包）且当日节点=冰点（N=1 即终结，终态本期只回看）' };
+                       terminal: '观察窗内无反包且当日冰点，周期终结' };
 const TL_CONT_CN = { strong_extend: '强延续', weak_extend: '弱延续', ending: '临近结束',
                      insufficient: '证据不足' };
 // 2026-10-27 用户裁决：徽章值精简——列头已是「空间」，删固定前缀「空间」两字与「=」符号
@@ -2475,7 +2491,7 @@ function tlProb(row){
 // 而非 P100（程序覆盖不得冒充模型置信）；旧文档缺 confidence → 空串（fail-visible 缺省即不显示）。
 function tlConfTip(r, key){
   if (r.gate && r.gate.applied && (r.gate.forcedKeys || []).includes(key))
-    return '证据门强制 insufficient（程序覆盖，非模型置信）';
+    return '证据不足：该题由规则直接判定（非模型置信）';
   const a = { leader_nextday_continue: r.choiceConfidence,
               theme_speculation_depth: r.themeSpeculationDepthConfidence,
               theme_continuation: r.themeContinuationConfidence,
@@ -2596,11 +2612,11 @@ const NODE_TIP = {
   collapse: '退潮：家数较昨日腰斩 + 龙头断板 + 晋级 0',
   ice: '冰点：今日 0 家封板（或 ≤1 家且龙头断板、晋级 0）',
   weakening: '转弱：昨日 ≥3 家且（龙头断板或家数回落），未达退潮',
-  mainline: '主升：连续两日家数 ≥P80 分位 + 龙头续板 + 二板以上晋级 ≥1（分位样本<10 降级绝对阈 ≥5 家）',
+  mainline: '主升：连续两日家数处于高分位 + 龙头续板 + 二板以上晋级 ≥1',
   fermenting: '发酵：家数连续两日递增（前日→昨日→今日）',
   brewing: '冒头：前日 ≤1 家 → 今日 ≥3 家放量首现',
   normal: '平淡：家数/龙头/晋级均未命中节点判据',
-  unknown: '不可判：今日 THS 池缺失，封板集合不可二分（不伪装成冰点）' };
+  unknown: '不可判：今日涨停池数据缺失' };
 const NODE_STATE_CN = { sealed: '续板', broken: '断板', suspended: '停牌',
                         unknown: '不可考', none: '昨日无龙头' };
 let _nodesSeq = 0;
@@ -2615,7 +2631,7 @@ function cycleAnchorCell(a){
   const st = a.leaderSealedToday === true ? ' <span class="badge b-green">封</span>'
     : a.leaderSealedToday === false ? ' <span class="badge b-red">断</span>'
     : a.dayStatus === 'suspended' ? ' <span class="badge b-gray" title="今日停牌（不算断板）">停</span>'
-    : a.dayStatus === 'unknown' ? ' <span class="badge b-amber" title="今日续断不可考（日线数据洞）">?</span>' : '';
+    : a.dayStatus === 'unknown' ? ' <span class="badge b-amber" title="今日续断状态未知（日线数据缺失）">?</span>' : '';
   return esc(a.name || a.code) + st;
 }
 let _cycleSeq = 0;
@@ -2688,7 +2704,7 @@ function nodesSpark(series, maxN, volSeries){
   return '<div class="nodes-spark">' + (series || []).map((p, i) => {
     const n = p[1] || 0;
     const v = volMap[p[0]];
-    const vTip = v == null ? '量比不可考' : `量比 ${v.toFixed(2)}（成员级中位，自比前日）`;
+    const vTip = v == null ? '量比无数据' : `量比 ${v.toFixed(2)}（成员中位，对比昨日）`;
     const vBar = v == null
       ? '<i class="vol miss" title="' + esc(p[0]) + ' ' + n + ' 家 · ' + vTip + '"></i>'
       : `<i class="vol" style="height:${Math.max(2, Math.round(Math.min(v, 2) / 2 * 34))}px" title="${esc(p[0])} ${n} 家 · ${vTip}"></i>`;
@@ -2757,9 +2773,9 @@ function renderNodes(){
       + (ld.streak != null ? ' ' + ld.streak + '板'
         : ldUnsealed
           ? (ld.boards != null
-            ? ` <span title="区间高度（韭研 num，截至最近封板日 ${esc(ld.poolDay || '?')}）；${ld.dayStatus === 'suspended' ? '今日停牌（不算断板）' : ld.dayStatus === 'unknown' ? '今日续断不可考（日线数据洞）' : (!ld.dayStatus && ld.leaderSealedToday === false) ? '续断不可考（旧档无 dayStatus）' : '今日未封板'}，真连板不可考">`
+            ? ` <span title="区间高度（截至最近封板日 ${esc(ld.poolDay || '?')}）；${ld.dayStatus === 'suspended' ? '今日停牌（不算断板）' : ld.dayStatus === 'unknown' ? '今日续断状态未知（日线数据缺失）' : (!ld.dayStatus && ld.leaderSealedToday === false) ? '续断状态未知' : '今日未封板'}，连板数无数据">`
               + (ld.days != null ? ld.days + '天' + ld.boards + '板' : ld.boards + '板') + '</span>'
-            : ` <span style="color:var(--muted2)" title="${(!ld.dayStatus && ld.leaderSealedToday === false) ? '续断不可考（旧档无 dayStatus）' : '今日未封板'}且区间高度缺档（韭研 num 不可解析），不伪造板数">高度不可考</span>`)
+            : ` <span style="color:var(--muted2)" title="${(!ld.dayStatus && ld.leaderSealedToday === false) ? '续断状态未知' : '今日未封板'}，区间高度无数据">高度不可考</span>`)
           : ' 板数?') : '—';
     // 续/断徽章只看**今日龙一自身**状态（2026-11-12 用户修复）：leaderState 是
     // 「昨日龙一今日状态」（节点判据口径），v5 空间龙一下今/昨龙一常不同股，
@@ -2775,13 +2791,13 @@ function renderNodes(){
         ? (ld.streak != null && ld.streak >= 2
           ? ' <span class="badge b-green" title="该龙一今日续板（真连板 ' + ld.streak + '）">续</span>'
           : ld.streak == null
-            ? ' <span class="badge b-gray" title="今日封板但真连板不可考">?</span>' : '')
+            ? ' <span class="badge b-gray" title="今日封板，连板数未知">?</span>' : '')
         : ldState === 'suspended' ? ' <span class="badge b-gray" title="停牌不算断板">停</span>'
-        : ldState === 'unknown' ? ' <span class="badge b-gray" title="日线数据洞，不可考">?</span>' : '';
+        : ldState === 'unknown' ? ' <span class="badge b-gray" title="日线数据缺失">?</span>' : '';
     const prom = r.promN == null ? '—' : r.promN
       + ((r.promGe2 != null && r.promGe2 > 0) ? `<span style="color:var(--muted2)">（≥2板 ${r.promGe2}）</span>` : '')
       + ((r.promOutOfPoolN != null && r.promOutOfPoolN > 0)
-        ? ` <span class="badge b-gray" title="池外晋级 ${r.promOutOfPoolN} 家（封板但未入昨日韭研池，按今日池首板块归属；V2d 影子列不进判据）">池外+${r.promOutOfPoolN}</span>` : '');
+        ? ` <span class="badge b-gray" title="池外晋级 ${r.promOutOfPoolN} 家（昨日未入池、今日封板）">池外+${r.promOutOfPoolN}</span>` : '');
     const ztxt = (r.brokenN == null ? '—' : '断 ' + r.brokenN)
       + ' / ' + (r.zhabanN == null ? '—' : '炸 ' + r.zhabanN);
     const nd = NODE_CN[r.node] || r.node;
@@ -2794,29 +2810,27 @@ function renderNodes(){
       ? `缺棒${agg.missingN}/${agg.memberN}` : (agg.pctMean > 0 ? '+' : '') + agg.pctMean.toFixed(2) + '%');
     const aggCol = agg == null || agg.pctMean == null ? 'var(--muted2)'
       : (agg.pctMean > 0 ? '#dc2626' : agg.pctMean < 0 ? '#16a34a' : 'var(--muted2)');
-    const aggTip = agg == null ? '当日未算（旧档早于 V2 投产）'
-      : `近${agg.windowDays}日活跃股聚合 · 成员${agg.memberN} · 有行情${agg.quotedN} · 缺棒${agg.missingN}`
-        + (agg.amountSum != null ? ` · 成交额 ${(agg.amountSum / 1e8).toFixed(2)} 亿（V2d 量能锚影子）` : ' · 成交额不可考')
-        + (agg.amountMemberRatio != null ? ` · 成员级量比中位 ${agg.amountMemberRatio}（自比前日）` : '')
-        + ` · 红盘率${agg.redRatio == null ? '—' : Math.round(agg.redRatio * 100) + '%'}（影子证据，不进节点判据）`;
+    const aggTip = agg == null ? '当日无活跃股聚合数据'
+      : `近${agg.windowDays}日活跃股平均涨幅 · 成员${agg.memberN}只 · 有行情${agg.quotedN}只 · 缺${agg.missingN}只`
+        + (agg.amountSum != null ? ` · 成交额合计 ${(agg.amountSum / 1e8).toFixed(2)} 亿` : ' · 成交额无数据')
+        + (agg.amountMemberRatio != null ? ` · 量比中位 ${agg.amountMemberRatio}（对比昨日）` : '')
+        + ` · 红盘率${agg.redRatio == null ? '—' : Math.round(agg.redRatio * 100) + '%'}`;
     // V3 静态全成分聚合（2026-10-25 三期）：与活跃聚合同式对照，两列差=扩散/收缩观察位
     const st = r.aggStatic;
-    let stTxt = '—', stCol = 'var(--muted2)', stTip = '当日未算（旧档早于 V3 投产）';
+    let stTxt = '—', stCol = 'var(--muted2)', stTip = '当日无全成分聚合数据';
     if (st && st.mapped === false){
-      stTxt = '未收录'; stTip = st.reason || '产业库未收录';
+      stTxt = '未收录'; stTip = '板块库未收录该板块成分';
     } else if (st && st.mapped === true){
       if (st.pctMean != null){
         stTxt = (st.pctMean > 0 ? '+' : '') + st.pctMean.toFixed(2) + '%';
         stCol = st.pctMean > 0 ? '#dc2626' : st.pctMean < 0 ? '#16a34a' : 'var(--muted2)';
       } else if (st.reason){
-        stTxt = '空'; stTip = st.reason;
+        stTxt = '空'; stTip = '该板块成分当日无行情数据';
       } else {
         stTxt = `缺棒${st.missingN}/${st.memberN}`;
       }
-      stTip = `全成分聚合（${(st.industries || []).join('+') || '?'}）· 成员${st.memberN ?? '?'}`
-        + ` · 红盘率${st.redRatio == null ? '—' : Math.round(st.redRatio * 100) + '%'}`
-        + ` · 成分批次${(st.batchDates || []).join('/') || '?'} · 关联强度中位${st.sharesMedian ?? '—'}`
-        + `（影子证据，不进判据；全成分口径=韭研产业库，含低关联股权股）`;
+      stTip = `全成分平均涨幅（${(st.industries || []).join('+') || '?'}）· 成员${st.memberN ?? '?'}只`
+        + ` · 红盘率${st.redRatio == null ? '—' : Math.round(st.redRatio * 100) + '%'}`;
     }
     return `<tr class="lg-row${open ? ' open' : ''}" onclick="nodesToggle('${js(r.board)}')">
       <td><span class="lg-caret" onclick="event.stopPropagation(); nodesToggle('${js(r.board)}')">▶</span>${esc(r.board)}</td>
@@ -2829,12 +2843,12 @@ function renderNodes(){
       <td class="num" style="color:${aggCol}" title="${esc(aggTip)}">${aggTxt}</td>
       <td class="num" style="color:${stCol}" title="${esc(stTip)}">${stTxt}</td>
       <td><span class="badge ${NODE_BADGE[r.node] || 'b-gray'}" title="${esc(tip + prevTip)}（按当日收盘数据确定）">${nd}</span></td>
-      <td class="nd-basis" style="color:var(--muted)" title="${esc(basis)}">${esc(basis)}</td></tr>`
+      <td class="nd-basis" style="color:var(--muted)" title="${esc(bizTip(basis))}">${esc(bizTip(basis))}</td></tr>`
       + (open ? `<tr class="lg-detail"><td colspan="11"><div class="lg-card" onclick="event.stopPropagation()">
-          <div class="lg-head"><div class="lg-title">${esc(r.board)} · 判定依据（v1 确定性规则，收盘定档）</div></div>
-          <div style="font-size:12px;color:var(--muted)">近 ${((r.countSeries || []).length)} 日封板家数（蓝，旧→新，末根=今日）· 成员级量比中位（红，自比前日 V4-D 口径，柱高以 2.0 封顶，灰点=不可考）——量能观察位，不进判据</div>
+          <div class="lg-head"><div class="lg-title">${esc(r.board)} · 判定依据（确定性规则，收盘定档）</div></div>
+          <div style="font-size:12px;color:var(--muted)">近 ${((r.countSeries || []).length)} 日封板家数（蓝，旧→新，末根=今日）· 成员量比中位（红，对比昨日，柱高以 2.0 封顶，灰点=无数据）——量能观察位，不进判据</div>
           ${nodesSpark(r.countSeries, maxN, r.volSeries)}
-          <div style="margin-top:8px">依据：${(r.basis || []).map(esc).join('；')}</div>
+          <div style="margin-top:8px">依据：${(r.basis || []).map(b => esc(bizTip(b))).join('；')}</div>
           ${((r.notes || []).length) ? '<div style="margin-top:4px;color:#b45309">注记：' + (r.notes || []).map(esc).join('；') + '</div>' : ''}
           ${nodesAggCard(r)}
           <div style="margin-top:4px;color:var(--muted)">昨日节点：${r.prevNode ? esc(NODE_CN[r.prevNode]) : '—'}
@@ -2850,7 +2864,7 @@ function renderNodes(){
     + (body || '<tr><td colspan="11" class="empty">无板块行（筛选过严或当日无存档）</td></tr>');
   $('nodesHint').textContent = `共 ${(doc.rows || []).length} 板块 · ${doc.version || 'v1'} 收盘定档`
     + (meta.prevDate ? ` · 昨日节点链自 ${meta.prevDate}` : ' · 昨日节点不可考')
-    + (meta.aggVersion ? ` · 活跃股聚合 ${meta.aggVersion}（影子证据，不进判据）` : '')
+    + (meta.aggVersion ? ' · 活跃股聚合（对照读数）' : '')
     + (meta.aggStaticVersion ? ` · 全成分聚合 ${meta.aggStaticVersion}（已映射 ${meta.staticMapped ?? '?'}/${(meta.staticMapped ?? 0) + (meta.staticUnmapped ?? 0)} 板块，未收录=产业库无此题材）` : '');
 }
 // V2/V3 影子聚合展开卡：活跃股聚合 vs 全成分聚合 对照 + 红盘率差=扩散观察位
@@ -2866,15 +2880,15 @@ function nodesAggCard(r){
   const amt = x => x && x.amountSum != null
     ? `<div style="font-size:12px;margin-top:2px"><b>成交额</b> ${(x.amountSum / 1e8).toFixed(2)} 亿元`
       + ` · 有额成员 ${x.amountQuotedN}`
-      + (x.amountMemberRatio != null ? ` · 成员级量比中位 ${x.amountMemberRatio}（自比前日，V4-D 口径）` : ' · 量比不可考')
-      + (x.amountAbsentN ? ` · 棒在无额 ${x.amountAbsentN}（旧档/源缺失，不伪 0）` : '')
-      + '（影子证据，不改档）</div>'
+      + (x.amountMemberRatio != null ? ` · 成员量比中位 ${x.amountMemberRatio}（对比昨日）` : ' · 量比无数据')
+      + (x.amountAbsentN ? ` · ${x.amountAbsentN} 只当日无成交数据` : '')
+      + '（对照读数）</div>'
     : (x && x.amountSum === null && x.amountQuotedN === 0 && x.quotedN > 0
-      ? '<div style="font-size:12px;margin-top:2px;color:var(--muted2)"><b>成交额</b> 不可考（棒无 amount 字段，旧档早于 V2d）</div>' : '');
+      ? '<div style="font-size:12px;margin-top:2px;color:var(--muted2)"><b>成交额</b> 无数据（当日无成交额读数）</div>' : '');
   const line = (label, x, sub) => x ? `<div style="font-size:12px;margin-top:2px"><b>${label}</b> ${fmt(x)}</div>
       <div style="font-size:11px;color:var(--muted)">${sub}</div>` : '';
   const activeLine = line('活跃股聚合', a,
-    `近${a ? a.windowDays : '?'}日涨停并集（影子证据，不进节点判据）`);
+    `近${a ? a.windowDays : '?'}日涨停并集（对照读数）`);
   let staticLine = '';
   if (s && s.mapped === true && s.pctMean != null){
     staticLine = line('全成分聚合', s,
@@ -2891,7 +2905,7 @@ function nodesAggCard(r){
       + `（差 ${diff > 0 ? '+' : ''}${diff}pp ${diff >= 0 ? '· 全成分不弱于活跃股（普涨/轮动接替）' : '· 强度集中于活跃股（独角戏未扩散）'}）</div>`;
   }
   return `<div style="margin-top:8px;padding:6px 8px;background:var(--bg2,rgba(0,0,0,.03));border-radius:6px">
-    <div style="font-size:12px;color:var(--muted)">聚合锚对照（影子证据，不进节点判据）</div>
+    <div style="font-size:12px;color:var(--muted)">聚合锚对照（对照读数）</div>
     ${activeLine}${a ? amt(a) : ''}${staticLine}${spread}
   </div>`;
 }
@@ -3007,7 +3021,7 @@ function tlRenderRows(){
   el.innerHTML = '<tr>' + th('日期', 'date') + th('代码', 'code') + th('名称', 'name')
     + th('板块', 'board') + '<th>周期</th>' + th('连板', 'streak') + th('封板', 'time') + th('家数', 'boardN')
     + '<th>续板概率</th><th>档位</th><th>题材深度</th><th>延续性</th><th>空间</th>'
-    + '<th>催化</th><th>身位</th><th title="事件/新闻/题材证据窄徽章 + 监管风险徽章 监/停/异/触（当日档；hover 看明细）">事件</th>'
+    + '<th>催化</th><th>身位</th><th title="事件/新闻/题材证据与监管风险徽章（悬停看明细）">事件</th>'
     + '<th>结局</th></tr>'
     + (pg.rows.length ? pg.rows.map(r => tlRowHtml(r, f)).join('')
       : '<tr><td class="empty" colspan="17">无匹配龙头（调整区间或筛选条件）</td></tr>');
@@ -3034,7 +3048,7 @@ function tlSegBadge(r){
   const cn = s === 'main' ? '主板' : s === 'growth' ? '双创' : '旧版';
   const tip = s === 'main' ? '主板轨龙一（60/000-003）'
     : s === 'growth' ? '双创轨龙一（创业板/科创板）'
-    : '旧版数据行（未分轨，单龙一）';
+    : '早期历史日期：未分主板/双创轨';
   return '<span class="badge ' + (s === 'main' ? 'b-blue' : s === 'growth' ? 'b-purple' : 'b-gray')
     + '" title="' + esc(tip) + '">' + cn + '</span>';
 }
@@ -3045,11 +3059,10 @@ function tlCycleBadge(r){
   // 终结态标「上轮周期」时效语义（2026-11-02 用户裁决：重启判据并入 P3 立项，
   // Q3:A 吸收态维持，终结后新行情不回溯改判）
   if (!r.cycleState) return '<span style="color:var(--muted2)">-</span>';
-  let tip = '周期状态机';
+  let tip = '板块情绪周期状态';
   if (r.cycleState === 'terminal'){
-    tip = '上一轮周期终态（终结于 ' + esc(String(r.cycleTerminatedOn || '?'))
-      + '，窗满+冰点；此后板块新行情属新一轮周期，本期状态机不回溯重启'
-      + '——重启判据已并入 P3 立项）';
+    tip = '上一轮周期已结束（' + esc(String(r.cycleTerminatedOn || '?'))
+      + '）；此后板块新行情属新一轮周期';
   } else {
     tip += (r.cycleMigrated ? '；今日迁移' : '')
       + (r.cycleTrigger ? '（触发：' + esc(r.cycleTrigger) + '）' : '')
@@ -3063,14 +3076,14 @@ function tlCycleBadge(r){
   const st = '<span class="badge ' + cls + '" title="' + esc(tip) + '">' + esc(label) + '</span>';
   const reb = r.leaderRebound
     ? ' <span class="badge b-red" title="'
-      + esc('当日新龙反包（弱转强事件①：观察池内空间龙一收盘封板，v5 预登记裁决 5/6）'
+      + esc('当日新龙反包：观察池内空间龙一收盘封板'
         + (r.reboundPopularity
-           ? '；jev 成色：'
+           ? '；反包成色：'
              + ({dragon_confirm: '新龙确立', one_day_pop: '单日反抽'}[r.reboundPopularity]
                 || r.reboundPopularity)
              + (r.reboundPopularityConfidence != null
                 ? '（置信 ' + r.reboundPopularityConfidence + '）' : '')
-             + '——v14 人气成色题判答' : ''))
+             : ''))
       + '">新龙</span>' : '';
   return st + reb;
 }
@@ -3092,14 +3105,14 @@ function evidenceCellHtml(r, regDate){
     : '';
   const base = r.evidenceIndustry || r.evidenceBoardResolved || evTags.length
       ? (evTitleBadge + evNewsBadge + evTagBadge
-        || '<span class="badge b-gray" title="产业树已映射但无事件/新闻/标签证据">-</span>')
+        || '<span class="badge b-gray" title="已归属板块，但当日无事件/新闻/题材证据">-</span>')
       : (r.evidenceMissingReason
         ? badge(TL_GATE_CN[r.evidenceMissingReason] || r.evidenceMissingReason, 'b-amber')
         : '<span class="badge b-gray">-</span>');
   // 监管风险徽章（2026-11-15 用户需求）：与池行同源 kplRegBadges（监/停/异/触）；
   // 日期语义由调用方钉死：题材龙头=当日档、竞价龙头=corpusState.prevDate（T−1），
   // 不跨日归因；档缺失→空串（fail-visible，不伪造徽章）。
-  const reg = regDate ? kplRegBadges(r.code, regDate, '监管档 ' + regDate + '：') : '';
+  const reg = regDate ? kplRegBadges(r.code, regDate, '监管（' + regDate + '）：') : '';
   return reg ? base + ' ' + reg : base;
 }
 function tlRowHtml(r, f){
@@ -3141,7 +3154,7 @@ function tlRowHtml(r, f){
   return '<tr class="lg-row' + (open ? ' open' : '')
       + (STATE.relayFocus === r.tradingDate ? ' focus' : '')
       + '" onclick="tlRow(\'' + dkey + '\')">'
-    + '<td class="num"><span class="lg-caret" title="展开/收敛 JEV 调用日志"'
+    + '<td class="num"><span class="lg-caret" title="展开/收起判定日志"'
       + ' onclick="event.stopPropagation(); tlToggle(\'' + js(tlKey(r)) + '\')">▶</span>'
       + esc((r.tradingDate || '').slice(5)) + '</td>'
     + '<td>' + esc(r.code) + '</td>'
@@ -3151,17 +3164,17 @@ function tlRowHtml(r, f){
     // 连板列：未封板留空（2026-11-12 用户裁决，不再显「未封板」三字）；
     // 排序规则与 10 日涨幅身位保留在该格 tooltip（hover 可考，不占列宽）
     + '<td class="num"' + (r.leaderSealedToday === false
-        ? ' title="当日未封板（断板反包候选）：真连板数不可考，留空。龙一排序规则：有 2 板以上候选时优先高度、同高度取 10 日涨幅最高；全是首板时按当日首封时间最早。断板反包候选须此前连板高度≥2 且当日未跌停，仍按 10 日涨幅参与排序；10日涨幅 '
-          + (r.gain10 != null ? esc(r.gain10) + '%' : '不可考') + '"'
+        ? ' title="当日未封板（断板反包候选），连板数留空。龙一排序：2 板以上优先高度、同高度取 10 日涨幅最高；全首板按首封时间最早。反包候选须此前高度≥2 且当日未跌停；10日涨幅 '
+          + (r.gain10 != null ? esc(r.gain10) + '%' : '无数据') + '"'
         : r.dayStatus === 'suspended'
-          ? ' title="今日停牌（无交易）：真连板数不适用，留空；区间高度见题材梯队表"'
+          ? ' title="今日停牌（无交易），连板数不适用；区间高度见题材梯队表"'
           : r.dayStatus === 'unknown'
-            ? ' title="今日续断不可考（日线数据洞）：真连板数不可考，留空"'
+            ? ' title="今日续断状态未知（日线数据缺失），连板数留空"'
             : '') + '>' + ((r.leaderSealedToday === false || r.dayStatus === 'suspended' || r.dayStatus === 'unknown')
         ? '' : (r.streak == null ? '-' : esc(String(r.streak)))) + '</td>'
     + '<td class="num">' + esc(r.time || '-') + '</td>'
     + '<td class="num">' + (r.boardN == null ? '-' : esc(String(r.boardN))) + '</td>'
-    + '<td class="num" title="由模型的四档概率按中值（75/55/35/12.5）加权换算"><b>' + p.text + '</b></td>'
+    + '<td class="num" title="封板概率＝模型四档概率加权换算"><b>' + p.text + '</b></td>'
     + '<td>' + choice + '</td>'
     + '<td>' + stage + '</td><td>' + contCell + '</td><td>' + headCell + '</td>'
     + '<td>' + hardCell + '</td><td>' + seatCell + '</td>'
@@ -3252,8 +3265,8 @@ function tlDetailHtml(r){
   // （v5 起排除股不落库，不存在 skipped 行的「不提供重跑」分支）
   const rerunBtnHtml = '<button class="rerun"'
     + (busy ? ' disabled'
-        : anyBusy ? ' disabled title="另有重跑进行中，防并发烧 token"'
-        : ' title="调用 jev 模型重判该龙头"')
+        : anyBusy ? ' disabled title="另有重跑进行中，请稍候"'
+        : ' title="AI 重新判定该龙头"')
     + ' onclick="event.stopPropagation(); tlRerun(\'' + js(tKey) + '\')">'
     + (busy ? '重跑中…' : '重跑') + '</button>';
   const rm = (STATE.rerunMsg && STATE.rerunMsg.key === tKey)
@@ -3278,7 +3291,7 @@ function tlDetailHtml(r){
     + (u.output_tokens != null ? Number(u.output_tokens).toLocaleString() : '-') + '</div></div>'
     + '<div><div class="k">状态</div><div class="v" style="color:' + stColor + '">'
     + esc(st) + '</div></div>'
-    + '<div><div class="k">版本</div><div class="v" title="本次判定使用的题目集版本；不同版本判据不同，结果不宜直接对比">'
+    + '<div><div class="k">版本</div><div class="v" title="本次判定的规则版本；不同版本判据不同，结果不宜直接对比">'
     + esc(r.questionSetVersion || '旧代') + '</div></div>'
     + (gated ? '<div><div class="k">证据门</div><div class="v" style="color:#a16207">'
         + esc(TL_GATE_CN[(r.gate || {}).reason] || (r.gate || {}).reason || '-')
@@ -3452,7 +3465,7 @@ function alPctTxt(v){
 }
 function alConfTip(r, key){
   if (r.gate && r.gate.applied && (r.gate.forcedKeys || []).includes(key))
-    return '证据门强制 insufficient（程序覆盖，非模型置信）';
+    return '证据不足：该题由规则直接判定（非模型置信）';
   const a = { auction_leader_seal_today: r.choiceConfidence,
               leader_catalyst_hardness: r.leaderCatalystHardnessConfidence,
               auction_seat_durability: r.auctionSeatDurabilityConfidence }[key];
@@ -3557,7 +3570,7 @@ function alRenderRegime(){
     const err = (STATE.alData && STATE.alData.doc && STATE.alData.doc.nodeFilter
       && STATE.alData.doc.nodeFilter.marketRegimeError) || null;
     el.innerHTML = err ? '<span class="k">退潮温度计</span><span class="chip" title="'
-      + esc(err) + '">日档读失败（留痕）</span>' : '';
+      + '退潮温度计数据暂不可用">数据缺失</span>' : '';
     return;
   }
   const date = Object.keys(map).sort().pop();
@@ -3565,7 +3578,7 @@ function alRenderRegime(){
   const parts = ['<span class="k">退潮温度计[' + (date || '').slice(5) + '·日档终值]</span>'];
   const st = d.state || 'absent';
   if (st !== 'ok'){
-    parts.push('<span class="chip" title="' + esc(String(d.note || st))
+    parts.push('<span class="chip" title="' + esc(String(d.note || '数据暂不可用'))
       + '">' + esc(st === 'pending_terminal' ? '终值未到·基础块缺席' : st) + '</span>');
   } else {
     const b = d.base || {};
@@ -3573,14 +3586,14 @@ function alRenderRegime(){
       ? (Number.isInteger(v) ? String(v) : v.toFixed(2)) : v));
     const oc = d.outcome && d.outcome.state === 'ok' ? d.outcome : null;
     parts.push(
-      '<span class="chip" title="曾涨停行数（maxBidPct≥lim×0.99 全行口径）">曾涨停 ' + f(b.everSealedN) + '</span>'
-      + '<span class="chip" title="lock 占曾涨停比（锁死确认形态占比）">lock ' + (b.lockShare != null ? (b.lockShare * 100).toFixed(1) + '%' : '-') + '</span>'
-      + '<span class="chip" title="纯排单占比（曾涨停且竞价额全程 0=排单表演股占比，退潮日显著升高）">纯排单 ' + (b.pureOrderShare != null ? (b.pureOrderShare * 100).toFixed(1) + '%' : '-') + '</span>'
-      + '<span class="chip" title="mapped 行端点撤幅 P75（%）">撤幅P75 ' + f(b.ddP75) + '</span>'
-      + '<span class="chip" title="mapped 行竞价换手中位（%）">换手中位 ' + f(b.jjTurnoverMedian) + '</span>'
-      + '<span class="chip" title="硬守卫命中数（封单厚度 thin）">守卫 ' + f(b.guardHitsTotal) + '</span>'
-      + '<span class="chip" title="lock 行全窗回撤最大（锯齿披露积累锚）">lockMdd ' + f(b.lockMddMax) + '</span>'
-      + (oc ? '<span class="chip" title="absorb 承接型当日回封存活率（盘后 outcome 回填，n=' + (oc.absorbN || 0) + '）">absorb存活 '
+      '<span class="chip" title="当日曾涨停家数">曾涨停 ' + f(b.everSealedN) + '</span>'
+      + '<span class="chip" title="锁死型占曾涨停比例">lock ' + (b.lockShare != null ? (b.lockShare * 100).toFixed(1) + '%' : '-') + '</span>'
+      + '<span class="chip" title="纯排单占比（曾涨停但竞价无成交，退潮日升高）">纯排单 ' + (b.pureOrderShare != null ? (b.pureOrderShare * 100).toFixed(1) + '%' : '-') + '</span>'
+      + '<span class="chip" title="撤单幅度 P75（%）">撤幅P75 ' + f(b.ddP75) + '</span>'
+      + '<span class="chip" title="竞价换手中位数（%）">换手中位 ' + f(b.jjTurnoverMedian) + '</span>'
+      + '<span class="chip" title="封单过薄预警家数">守卫 ' + f(b.guardHitsTotal) + '</span>'
+      + '<span class="chip" title="锁死型全窗最大回撤">lockMdd ' + f(b.lockMddMax) + '</span>'
+      + (oc ? '<span class="chip" title="承接型当日回封存活率（样本 ' + (oc.absorbN || 0) + ' 只）">absorb存活 '
         + (oc.absorbSurvivalRate != null ? (oc.absorbSurvivalRate * 100).toFixed(0) + '%' : '-') + '</span>'
         : ''));
   }
@@ -3638,9 +3651,9 @@ function alCaliberChip(){
   if (!sel || !sel.caliber) return '';
   const g = sel.terminalGate || {};
   if (sel.caliber === 'terminal'){
-    return '<span class="chip" title="09:25:40 硬闸门：撮合终值已到（MBL主源+腾讯补源，覆盖 ' + (g.coveredN || 0) + ' 只，缺席 ' + (g.absentN || 0) + ' 只）">终值口径</span>';
+    return '<span class="chip" title="09:25 撮合公布值已齐（覆盖 ' + (g.coveredN || 0) + ' 只，缺 ' + (g.absentN || 0) + ' 只）">终值口径</span>';
   }
-  return '<span class="chip" title="09:25:40 硬闸门：终值未到，' + (g.absentN || 0) + ' 只缺席——过程口径·试盘强度出榜（pid8 过程量，不回退替代源）">过程口径·终值未到 ' + (g.absentN || 0) + ' 只缺席</span>';
+  return '<span class="chip" title="09:25 撮合公布值未到（缺 ' + (g.absentN || 0) + ' 只），按竞价过程观测出榜">过程口径·终值未到 ' + (g.absentN || 0) + ' 只缺席</span>';
 }
 function alRenderRows(){
   const el = $('alTable'); if (!el) return;
@@ -3670,7 +3683,7 @@ function alRenderRows(){
   el.innerHTML = '<tr>' + th('日期', 'date') + th('代码', 'code') + th('名称', 'name')
     + th('板块', 'board') + th('竞价涨幅', 'pct') + th('实时涨幅', 'rpct')
     + th('封板概率', 'prob') + '<th>档位</th><th>催化</th><th>身位</th>'
-    + '<th>题材深度</th><th>延续性</th><th title="事件/新闻/题材证据窄徽章 + 监管风险徽章 监/停/异/触（T−1 收盘档；hover 看明细）">事件</th><th>结局</th></tr>'
+    + '<th>题材深度</th><th>延续性</th><th title="事件/新闻/题材证据与监管风险徽章（昨收盘数据；悬停看明细）">事件</th><th>结局</th></tr>'
     + (pg.rows.length ? pg.rows.map(r => alRowHtml(r, f)).join('')
       : '<tr><td class="empty" colspan="14">无匹配竞价龙头（调整区间或筛选条件）</td></tr>');
   const ph = $('alPagerHost'); if (ph) ph.innerHTML = alPager(pg.page, pg.total);
@@ -3722,11 +3735,11 @@ function alRowHtml(r, f){
       + (r.trialStrength.amtAccel != null ? '，竞价额末段 ' + Number(r.trialStrength.amtAccel).toFixed(1) + ' 倍' : '')
     : '';
   const trialBad = srcs.includes('auction_trial_strength')
-    ? ' <span class="badge b-green" title="' + esc(trialTxt || '选龙源：竞价形态三分类（absorb 承接型买入主标 / lock 锁死型确认信号）') + '">竞价形态</span>' : '';
+    ? ' <span class="badge b-green" title="' + esc(trialTxt || '竞价形态：承接型（买入主标）／锁死型（确认信号）') + '">竞价形态</span>' : '';
   const pushBad = (srcs.includes('auction_push') && r.auctionPushState && r.auctionPushState.entryN === 0)
-    ? ' <span class="badge b-amber" title="当日 09:15 推送缺席（结构化留痕）">推送缺席</span>' : '';
+    ? ' <span class="badge b-amber" title="当日 09:15 竞价推送缺失">推送缺席</span>' : '';
   const bidBad = (r.corpusState && String(r.corpusState.bidLane || '').startsWith('missing'))
-    ? ' <span class="badge b-amber" title="竞价通道日档缺席：' + esc(String(r.corpusState.bidLane)) + '">竞价缺</span>' : '';
+    ? ' <span class="badge b-amber" title="当日竞价数据缺失">竞价缺</span>' : '';
   // 盘初 60s 确认观测面徽章（2026-11-21 用户裁决批次 4，后续项 4）：confirmed 绿 /
   // unconfirmed 红 / absent 灰；tooltip 三帧明细（价/买一额）+ 结论原因；
   // 缺档（该日未观测）不渲染；确认层只披露不改写 formTag。
@@ -3739,8 +3752,9 @@ function alRowHtml(r, f){
     const frames = (oc.frames || []).map(f => (f.slot || '') + ' 价'
       + (f.price != null ? f.price : '-') + '/买一'
       + (f.buy1Amount != null ? (f.buy1Amount / 1e4).toFixed(0) + '万' : '-')).join('；');
-    const tip = '盘初60s确认［' + c + '］' + (oc.conclusionReason ? '：' + oc.conclusionReason : '')
-      + (frames ? '；' + frames : '；无有效帧');
+    const tip = '盘初60秒确认［' + ({confirmed:'确认', unconfirmed:'未确认', absent:'无观测'}[c] || c) + '］'
+      + (oc.conclusionReason ? '：' + oc.conclusionReason : '')
+      + (frames ? '；' + frames : '；无有效观测');
     return ' <span class="badge ' + cls + '" title="' + esc(tip) + '">盘初' + mark + '</span>';
   })();
   // 2026-11-15 用户裁决：早报/快讯行内缺席徽章移除（视觉噪声）；morningState/flashState
@@ -3749,15 +3763,15 @@ function alRowHtml(r, f){
   return '<tr class="lg-row' + (open ? ' open' : '')
       + (STATE.relayFocus === r.tradingDate ? ' focus' : '')
       + '" onclick="alRow(\'' + dkey + '\')">'
-    + '<td class="num"><span class="lg-caret" title="展开/收敛 JEV 调用日志"'
+    + '<td class="num"><span class="lg-caret" title="展开/收起判定日志"'
       + ' onclick="event.stopPropagation(); alToggle(\'' + js(alKey(r)) + '\')">▶</span>'
       + esc((r.tradingDate || '').slice(5)) + '</td>'
     + '<td>' + esc(r.code) + '</td>'
     + '<td>' + esc(r.name || '') + '</td>'
     + '<td>' + esc(r.board || '未归属') + trialBad + pushBad + bidBad + ocBad + '</td>'
-    + '<td class="num" title="竞价涨幅（09:25 匹配价，bid 通道 bidding_pct）">' + pctTxt + '</td>'
-    + '<td class="num" title="实时涨幅（09:15 竞价看龙头推送芯片 pct）">' + rpctTxt + '</td>'
-    + '<td class="num" title="由模型的四档概率按中值（75/55/35/12.5）加权换算"><b>' + p.text + '</b></td>'
+    + '<td class="num" title="竞价涨幅（09:25 撮合价）">' + pctTxt + '</td>'
+    + '<td class="num" title="实时涨幅（09:15 竞价推送）">' + rpctTxt + '</td>'
+    + '<td class="num" title="封板概率＝模型四档概率加权换算"><b>' + p.text + '</b></td>'
     + '<td>' + choice + '</td><td>' + hardCell + '</td><td>' + seatCell + '</td>'
     + '<td>' + depthCell + '</td><td>' + contCell + '</td><td>' + evid + '</td><td>' + outcome + '</td></tr>'
     + (open ? '<tr class="lg-detail"><td colspan="14">' + alDetailHtml(r) + '</td></tr>' : '');
@@ -3833,8 +3847,8 @@ function alDetailHtml(r){
   const anyBusy = !!STATE.rerunBusy;
   const busy = STATE.rerunBusy === aKey;
   const rerunBtnHtml = '<button class="rerun"'
-    + (busy ? ' disabled' : anyBusy ? ' disabled title="另有重跑进行中，防并发烧 token"'
-        : ' title="调用 jev 模型重判该竞价龙头"')
+    + (busy ? ' disabled' : anyBusy ? ' disabled title="另有重跑进行中，请稍候"'
+        : ' title="AI 重新判定该竞价龙头"')
     + ' onclick="event.stopPropagation(); alRerun(\'' + js(aKey) + '\')">'
     + (busy ? '重跑中…' : '重跑') + '</button>';
   const rm = (STATE.rerunMsg && STATE.rerunMsg.key === aKey)
@@ -4039,8 +4053,8 @@ function alSeriesSectionHtml(r){
       }
     }
   }
-  return '<div class="prov" style="margin:10px 0 0" title="竞价过程事实（5s tick 观测值，'
-    + '采集窗 09:10-09:35）：首帧/峰值/末帧均为采集时点快照，观测值非判据"><b>竞价过程</b>　'
+  return '<div class="prov" style="margin:10px 0 0" title="竞价过程观测（09:10-09:35，约每5秒）：'
+    + '首笔/峰值/末笔均为观测时点值"><b>竞价过程</b>　'
     + inner + '</div>';
 }
 
@@ -4147,7 +4161,7 @@ function lfRenderKpi(stocks, f){
   const rwCard = (R && R.count != null)
     ? `<div class="kpi click${f.scope === 'rewrap' ? ' on' : ''}" title="反包=昨日断板（近5交易日在板、昨日未板）今日回封；弱转强信号。点击筛选反包股" onclick="lfScope('rewrap')"><div class="k">反包</div><div class="v">${R.count}</div><div class="s">反包率 ${rwRate} · 候选 ${R.candidate} · ${rwPct} · 炸板回封 ${rwSeal}${rwCaliber}</div></div>`
     : '';
-  const zbCard = `<div class="kpi click${f.scope === 'zhaban' ? ' on' : ''}" title="炸板率=名单内炸板/触板总数；反复开板=THS 开板次数≥2。点击筛选炸板范围" onclick="lfScope('zhaban')"><div class="k">炸板</div><div class="v">${zhaban.length}</div><div class="s">${zbSub}</div></div>`;
+  const zbCard = `<div class="kpi click${f.scope === 'zhaban' ? ' on' : ''}" title="炸板率=名单内炸板/触板总数；反复开板=同花顺开板次数≥2。点击筛选炸板范围" onclick="lfScope('zhaban')"><div class="k">炸板</div><div class="v">${zhaban.length}</div><div class="s">${zbSub}</div></div>`;
   // 名单/打标进度卡（2026-11-04 用户需求：名单可见性与打标解偶）——韭研名单抓到多少
   // 就展示多少（unlabeled 行已入表，打标行带徽标），本卡透出名单源/抓取时刻/打标进度
   const COV = L.labelCoverage || {}, SRC = L.source;
@@ -4242,7 +4256,7 @@ function lfRenderRows(){
     const reasonTxt = s.reason || '';
     const reasonCell = reasonTxt
       ? `<td class="lg-reason" title="${esc(reasonTxt)}">${esc(reasonTxt)}</td>`
-      : '<td class="lg-reason" title="韭研异动解析首行缺失">-</td>';
+      : '<td class="lg-reason" title="当日无异动解析文本">-</td>';
     return `<tr class="lg-row${open ? ' open' : ''}"${s.unlabeled ? '' : ` onclick="lgRow('lab', '${js(entry.key)}')"`}>
     <td><span class="lg-caret">▶</span>${esc(s.code || '')}</td><td>${esc(s.name || '')}</td><td>${esc(labelBoardOf(s))}</td>
     <td style="font-size:12px">${dragons || '-'}</td>
@@ -4464,9 +4478,9 @@ function dbRenderRows(){
   const cnt = $('diebanCnt');
   if (cnt) cnt.textContent = `${filtered.length} / ${stocks.length} 只`;
   const ddCell = s => s.maxDrawdownPct != null
-    ? `<span class="num" style="color:var(--amber)" title="触板后自当日高点回撤（THS 大幅回撤池 max_drawdown）">${s.maxDrawdownPct.toFixed(2)}%</span>`
+    ? `<span class="num" style="color:var(--amber)" title="触板后自当日高点回撤">${s.maxDrawdownPct.toFixed(2)}%</span>`
     : (s.intradayDrawdownPct != null
-      ? `<span style="color:var(--muted2)" title="当日最高价到最新价的回落幅度（盘中快照估算）">${s.intradayDrawdownPct.toFixed(2)}%</span>`
+      ? `<span style="color:var(--muted2)" title="当日最高价到最新价的回落幅度">${s.intradayDrawdownPct.toFixed(2)}%</span>`
       : '-');
   const netCell = s => s.mainNet == null ? '-'
     : `<span class="num" style="color:${moneyColor(s.mainNet)}">${fmtYi(s.mainNet)}</span>`;   // 净流入红 / 净流出绿
@@ -4475,7 +4489,7 @@ function dbRenderRows(){
     const open = ui.openKey === entry.key;
     return `<tr class="lg-row${open ? ' open' : ''}" onclick="lgRow('die', '${js(entry.key)}')">
       <td><span class="lg-caret">▶</span>${esc(s.code || '')}</td><td>${esc(s.name || '')}</td>
-      <td${!s.board ? ` title="${(((STATE.dieban || {}).jiuyanBoard || {}).nodes) ? '韭研产业未收录 · 未分板块' : '韭研产业库为空/未加载 · 未分板块'}"` : ''}>${esc(s.board || '未分板块')}</td><td style="font-size:12px">${dbTypeBadges(s)}</td>
+      <td${!s.board ? ` title="${(((STATE.dieban || {}).jiuyanBoard || {}).nodes) ? '板块库未收录 · 未分板块' : '板块库未加载 · 未分板块'}"` : ''}>${esc(s.board || '未分板块')}</td><td style="font-size:12px">${dbTypeBadges(s)}</td>
       <td class="num" style="color:${pctColor(s.pctChange)}">${fmtPctChg(s.pctChange)}</td>
       <td>${s.streak ? `<span class="num">${s.streak} 天</span>` : '-'}</td>
       <td class="num" style="color:${pctColor(s.ret3d)}">${fmtPctChg(s.ret3d)}</td><td>${ddCell(s)}</td>
@@ -4693,7 +4707,7 @@ function rsRenderKpi(D){
   const rowsTxt = fr.rowsMissing ? '逐股明细缺 · 名单仅采集池口径'
     : fr.rowsCount != null ? `逐股 ${fr.rowsCount} 行 · ${esc(fr.rowsSourceLabel || '源未知')}`
     : '逐股明细缺';
-  const countTitle = fr.fullMarketScope ? '上涨家数（全市场 >5% 未涨停）' : '上涨家数（口径未知）';
+  const countTitle = fr.fullMarketScope ? '上涨家数（全市场 >5% 未涨停）' : '上涨家数（范围未知）';
   const countSub = `${rowsTxt} · 池内 ${fx(p.rise)} · ${esc(pctTxt)}`;
   const touchAll = stocks.filter(s => s.touchedLimitUp).length;
   const strongAll = stocks.filter(s => s.strong).length;
@@ -4762,7 +4776,7 @@ function rsRenderRows(){
   const cnt = $('riseCnt');
   if (cnt) cnt.textContent = `${filtered.length} / ${stocks.length} 只`;
   const ampCell = s => s.amplitudePct != null
-    ? `<span class="num" title="(最高−最低)/昨收（日线/快照同式；缺前收不可算）">${s.amplitudePct.toFixed(2)}%</span>` : '-';
+    ? `<span class="num" title="振幅＝(最高−最低)÷昨收">${s.amplitudePct.toFixed(2)}%</span>` : '-';
   const netCell = s => s.mainNet == null ? '-'
     : `<span class="num" style="color:${moneyColor(s.mainNet)}">${fmtYi(s.mainNet)}</span>`;   // 净流入红 / 净流出绿
   const rows = filtered.map((s, i) => {
@@ -4770,7 +4784,7 @@ function rsRenderRows(){
     const open = ui.openKey === entry.key;
     return `<tr class="lg-row${open ? ' open' : ''}" onclick="lgRow('rise', '${js(entry.key)}')">
       <td><span class="lg-caret">▶</span>${esc(s.code || '')}</td><td>${esc(s.name || '')}</td>
-      <td${!s.board ? ` title="${(((STATE.rise || {}).jiuyanBoard || {}).nodes) ? '韭研产业未收录 · 未分板块' : '韭研产业库为空/未加载 · 未分板块'}"` : ''}>${esc(s.board || '未分板块')}</td><td style="font-size:12px">${rsTypeBadges(s)}</td>
+      <td${!s.board ? ` title="${(((STATE.rise || {}).jiuyanBoard || {}).nodes) ? '板块库未收录 · 未分板块' : '板块库未加载 · 未分板块'}"` : ''}>${esc(s.board || '未分板块')}</td><td style="font-size:12px">${rsTypeBadges(s)}</td>
       <td class="num" style="color:${pctColor(s.pctChange)}">${fmtPctChg(s.pctChange)}</td>
       <td>${s.streak ? `<span class="num">${s.streak} 天</span>` : '-'}</td>
       <td class="num" style="color:${pctColor(s.ret3d)}">${fmtPctChg(s.ret3d)}</td><td>${ampCell(s)}</td>
@@ -5049,12 +5063,12 @@ function detailHtml(e, view){
     : rerunKind === 'slot' ? `slotRerun('${js(e.key)}')`
     : rerunKind === 'lab' ? `labRerun('${js(e.key)}')` : `eodRerun('${js(e.key)}')`;
   const rerunHint = rerunKind === 'relay'
-    ? '真实调用 jev 模型重判该日（≈7.5K tokens），仅用于网络抖动导致的 degraded'
+    ? 'AI 重新判定该日情绪（结果缺失或异常时重试）'
     : rerunKind === 'slot'
-    ? '真实调用 jev 模型重判该槽（≈3K tokens），仅用于网络抖动导致的 degraded/no_data'
+    ? 'AI 重新判定该槽位（结果缺失或异常时重试）'
     : rerunKind === 'lab'
-    ? '真实调用 jev 模型重判该股驱动四题（≈2K tokens），沿用原投喂槽位口径'
-    : '真实调用 jev 模型重判当日 EOD 情绪（≈4K tokens），仅用于网络抖动导致的 degraded/no_data';
+    ? 'AI 重新判定该股驱动四题'
+    : 'AI 重新判定当日收盘情绪（结果缺失或异常时重试）';
   const rerunBtn = rerunKind
     ? `<button class="rerun"${busy ? ' disabled' : ''} title="${rerunHint}"
         onclick="event.stopPropagation(); ${rerunCall}">${busy ? '重跑中…' : '重跑'}</button>` : '';
@@ -5062,7 +5076,7 @@ function detailHtml(e, view){
   // （混代际对比 caution，原 verBadge 语义保留）；旧档无版本不出徽（foot 仍注「未知（旧文档）」）
   const curVer = (STATE.series[STATE.series.length - 1] || {}).questionSetVersion;
   const verTag = (view === 'relay' && d.questionSetVersion)
-    ? ` <span class="badge ${d.questionSetVersion === curVer ? 'b-gray' : 'b-amber'}" title="题目集版本 ${esc(d.questionSetVersion)}：不同版本判据不同，结果不宜直接对比${d.questionSetVersion !== curVer ? '；非最新代存档' : ''}">${esc(d.questionSetVersion)}</span>` : '';
+    ? ` <span class="badge ${d.questionSetVersion === curVer ? 'b-gray' : 'b-amber'}" title="判定规则版本 ${esc(d.questionSetVersion)}：不同版本判据不同，结果不宜直接对比${d.questionSetVersion !== curVer ? '；非最新版本' : ''}">${esc(d.questionSetVersion)}</span>` : '';
   const head = `<div class="lg-head"><div class="lg-title">🕐 jev · ${esc(e.label)}${verTag}<span class="lg-asof">${esc(d.asOf || fmtTime(d.computedAt))}</span></div>
     <div class="lg-toggle">${rerunBtn}<button class="${ui.mode === 'detail' ? 'on' : ''}" onclick="lgMode('${view}', 'detail', event)">详细信息</button>
     <button class="${ui.mode === 'raw' ? 'on' : ''}" onclick="lgMode('${view}', 'raw', event)">原始 JSON</button></div></div>`;
@@ -5364,7 +5378,7 @@ function lbRenderBoards(){
   //     与本表成交额列的当日成分股口径不同，tooltip 如实标注；Q2a：chip 全删只留数值）
   //   + 主力净额/成交额（成员股 KPL WS quotas 聚合，KQ.MAIN_NET/AMOUNT，未到流 '--'）
   const fields = lbView();
-  const srcNote = LB.pulseStored ? '收盘帧读数' : 'TDX 实时快照 · 60s';
+  const srcNote = LB.pulseStored ? '收盘读数' : '通达信实时快照（约60秒）';
   // 2026-11-05 用户需求：表头点击排序（# 序号列不排，为排序后显示序）
   const thead = '<thead><tr><th>#</th>'
     + lbThSort('板块', 'name', LB.boardSort, 'lbBoardSortBy')
@@ -5383,12 +5397,12 @@ function lbRenderBoards(){
     const nr = LB.nodesRows[f.name];
     const nodeCell = nr
       ? `<span class="badge ${NODE_BADGE[nr.node] || 'b-gray'}" title="${esc(NODE_TIP[nr.node] || '')}">${esc(NODE_CN[nr.node] || nr.node || '--')}</span>`
-      : '<span style="color:var(--muted2)" title="当日板块池中没有该板块（未收录或数据未到）">--</span>';
+      : '<span style="color:var(--muted2)" title="当日板块池无该板块">--</span>';
     const aggP = nr && nr.aggN10 && nr.aggN10.pctMean != null ? nr.aggN10.pctMean : null;
     const aggTip = nr && nr.aggN10
-      ? '近10日活跃股聚合均值（成员' + nr.aggN10.memberN + ' · 有行情' + nr.aggN10.quotedN
-        + ' · 翻红率' + Math.round((nr.aggN10.redRatio || 0) * 100) + '%）'
-      : '板块节点读口无此板块';
+      ? '近10日活跃股平均涨幅（成员' + nr.aggN10.memberN + '只 · 有行情' + nr.aggN10.quotedN
+        + '只 · 翻红率' + Math.round((nr.aggN10.redRatio || 0) * 100) + '%）'
+      : '当日板块节点无该板块数据';
     // V4-E2：盘中读数（成员=昨日封窗 N10 冻结成员，非本表成分股口径）
     const pr = LB.pulseRows[f.name];
     const pp = pr && pr.pulse;
@@ -5396,33 +5410,33 @@ function lbRenderBoards(){
     const redP = pp && pp.redRatio != null ? pp.redRatio : null;
     const vr = pr ? pr.volRatioMedian : null;
     const pulseTip = pr
-      ? srcNote + ' · 成员=昨日封窗 N10 冻结成员（非本表当日成分股口径），不进收盘判定'
-      : '无该板块盘中读数（非昨日封窗 N10 成员板块，或读口未到数）';
+      ? srcNote + ' · 成员为昨日收盘名单（非本表当日成分股）'
+      : '无该板块盘中读数';
     // V4-F 核心票翻红率（昨日连板≥2 子集）+ 量级分位（历史全天口径，盘中对比偏低属预期）
     const strongTip = pr && pr.strongQuotedN
       ? '核心票（昨日连板≥2）翻红 ' + pr.strongRedN + '/' + pr.strongQuotedN
-        + '（' + Math.round((pr.strongRedRatio || 0) * 100) + '%）· 强势股集体翻红=方法论信号'
-      : '核心票子集不可考（昨日无连板≥2 成员或读口未到数）';
+        + '（' + Math.round((pr.strongRedRatio || 0) * 100) + '%）· 强势股集体翻红为转强信号'
+      : '核心票无数据（昨日无连板≥2 成员或行情未到）';
     const redTip = '红盘率：' + pulseTip + '；' + strongTip;
     const amtPctTip = pr && pr.amountPct != null
-      ? '成交额 ' + ((pp.amountSum || 0) / 1e8).toFixed(1) + ' 亿（60 日分位 P'
+      ? '成交额 ' + ((pp.amountSum || 0) / 1e8).toFixed(1) + ' 亿（近60日分位 P'
         + Math.round(pr.amountPct * 100) + (pr.amountPct >= 0.9 ? '·重注级' : '')
-        + '，对比历史全天口径，盘中读数天然偏低）'
-      : '量级分位不可考（历史样本 <20 或成交额未到）';
+        + '；盘中对比历史全天，读数偏低属正常）'
+      : '量级分位无数据（历史样本不足或成交额未到）';
     const volCell = vr == null
-      ? '<span style="color:var(--muted2)" title="量比不可考：当日无已落帧或昨日同帧缺失，不铸 0">--</span>'
+      ? '<span style="color:var(--muted2)" title="量比无数据（当日或昨日同时段缺失）">--</span>'
       : `<span style="color:${vr >= 1.0 ? '#dc2626' : '#16a34a'};font-weight:600"`
-        + ` title="${esc(amtPctTip + '；')}成员级量比中位 ${vr.toFixed(2)}（${esc(String(pr.volFrame || ''))} 帧，对比昨日同时段；≥1.0 放量、<1.0 缩量；仅观察不进判定）">${vr.toFixed(2)} ${vr >= 1.0 ? '放量' : '缩量'}</span>`;
+        + ` title="${esc(amtPctTip + '；')}量比中位 ${vr.toFixed(2)}（对比昨日同时段；≥1 放量、<1 缩量）">${vr.toFixed(2)} ${vr >= 1.0 ? '放量' : '缩量'}</span>`;
     // V4-F 封板对比（方法论双锚点之二盘中化：当前封板家数 vs 昨日家数）
     const ztNow = KPL.ztDay ? lbZtCountOf(f.name) : null;
     const ztPrev = nr && nr.count != null ? nr.count : null;
     const ztCell = (ztNow == null && ztPrev == null)
-      ? '<span style="color:var(--muted2)" title="KPL 实时封板数未到流且昨日家数不可考">--</span>'
+      ? '<span style="color:var(--muted2)" title="封板家数无数据（实时与昨日均缺）">--</span>'
       : `<span style="font-weight:600;${ztNow != null && ztPrev != null
           ? (ztNow >= ztPrev ? 'color:#dc2626' : 'color:#16a34a') : ''}"`
-        + ` title="当前封板家数（KPL 实时，plate 名镜像匹配）/ 昨日封板家数（韭研档）；`
+        + ` title="当前封板家数（实时）/ 昨日封板家数；`
           + `今≥昨=收盘家数增多博弈确认（红），今<昨=家数未跟上（绿）；`
-          + `两列口径不同（KPL plate vs 韭研 board，一票多板块各计一次）如实并列">`
+          + `一股属多板块各计一次">`
         + `${ztNow == null ? '--' : ztNow} / ${ztPrev == null ? '--' : ztPrev}</span>`;
     // V4-E2 今节点：板块节点提示卡的实时节点逻辑平移（昨日转弱/退潮=弱转强候选；
     // 实时红盘提示（聚合涨幅>0 且红盘率≥50%）→ 亮「弱转强」（2026-11-05 展示标签与 NODE_CN.wzs
@@ -5431,8 +5445,8 @@ function lbRenderBoards(){
     const nowNodeCell = !isCand
       ? '<span style="color:var(--muted2)" title="非弱转强候选（昨日节点非转弱/退潮）">--</span>'
       : pr.hint
-        ? `<span class="badge b-green" title="昨日节点=${esc(NODE_CN[pr.yesterdayNode] || pr.yesterdayNode || '—')} · 实时红盘提示（聚合涨幅>0 且红盘率≥50%）——弱转强候选获实时确认，不进收盘判定">弱转强</span>`
-        : `<span class="badge b-gray" title="昨日节点=${esc(NODE_CN[pr.yesterdayNode] || pr.yesterdayNode || '—')} · 弱转强候选，尚未出现实时红盘提示">候选观察</span>`;
+        ? `<span class="badge b-green" title="昨日节点=${esc(NODE_CN[pr.yesterdayNode] || pr.yesterdayNode || '—')} · 实时红盘确认（涨幅>0 且红盘率≥50%）">弱转强</span>`
+        : `<span class="badge b-gray" title="昨日节点=${esc(NODE_CN[pr.yesterdayNode] || pr.yesterdayNode || '—')} · 弱转强候选，尚未出现实时红盘确认">候选观察</span>`;
     // 主力净额/成交额 = 成员股 KPL WS 3001 quotas 聚合（与右栏个股表同源，未到流不算）
     let mainNet = null, amount = null, quoted = 0, total = 0;
     for (const s of (f.stocks || [])){
@@ -5446,7 +5460,7 @@ function lbRenderBoards(){
       if (mn != null) mainNet = (mainNet || 0) + mn;
       if (am != null) amount = (amount || 0) + am;
     }
-    const aggTip2 = '成员股 KPL 行情聚合（已到流 ' + quoted + '/' + total + '；未到流不计入，非零值不伪造）';
+    const aggTip2 = '成员股行情合计（有报价 ' + quoted + '/' + total + ' 只，其余不计入）';
     return { f, nodeCell, aggP, pctT, redP, volCell, ztCell, nowNodeCell, mainNet, amount,
              quoted, aggTip, pulseTip, strongTip, aggTip2,
              sortVals: {
@@ -5573,8 +5587,8 @@ function wlRender(){
     const head = `<tr class="wl-head"><td colspan="8">`
       + `<b>${esc(g.board)}</b>　${nodeB}`
       + `　<span style="color:var(--muted2)" title="核心票（昨日连板≥2）实时翻红；a/b = 翻红家数/报价家数">核心票翻红 ${g.strongRedN == null ? '--' : g.strongRedN + '/' + g.strongQuotedN + (red == null ? '' : '（' + red + '%）')}</span>`
-      + `　<span style="color:var(--muted2)" title="成交额在近 60 日中的分位；≥90% 标「重注级」（盘中对比全天历史，读数天然偏低）">量级 ${g.amountPct == null ? '--' : 'P' + Math.round(g.amountPct * 100) + (g.amountPct >= 0.9 ? '·重注级' : '')}</span>`
-      + `　<span style="color:var(--muted2)" title="成员级量比中位（V4-E 帧读数，仅观察）">量能 ${g.volRatioMedian == null ? '--' : g.volRatioMedian.toFixed(2) + (g.volRatioMedian >= 1.0 ? ' 放量' : ' 缩量')}</span>`
+      + `　<span style="color:var(--muted2)" title="成交额在近60日中的分位；≥90% 为「重注级」">量级 ${g.amountPct == null ? '--' : 'P' + Math.round(g.amountPct * 100) + (g.amountPct >= 0.9 ? '·重注级' : '')}</span>`
+      + `　<span style="color:var(--muted2)" title="成员量比中位（对比昨日同时段）">量能 ${g.volRatioMedian == null ? '--' : g.volRatioMedian.toFixed(2) + (g.volRatioMedian >= 1.0 ? ' 放量' : ' 缩量')}</span>`
       + `</td></tr>`;
     const tks = (g.tickets || []).map(t => {
       // v5 预登记 P1：断板龙一带窗位（严格 3 日回溯 k=T−S−1；k=0 今日断板候选提示，
@@ -5584,7 +5598,7 @@ function wlRender(){
       const wcTip = (t.windowK != null && Array.isArray(t.windowChanges) && t.windowChanges.length)
         ? '\n窗内逆势表现：' + t.windowChanges.map(w => w.date + ' ' + (w.pct == null ? '--' : (w.pct > 0 ? '+' : '') + w.pct + '%')).join('，')
         : (t.leaderSealedToday === false && t.windowK >= 1
-            ? '\n窗内逆势表现：不可考（日线缺失，fail-visible；TDX 未复权，除权日失真如实声明）'
+            ? '\n窗内逆势表现：无数据（日线缺失；未复权，除权日可能失真）'
             : (t.leaderSealedToday === false && t.windowK === 0
                 ? '\n窗未开：今日断板（D0），反包观察自下一交易日始' : ''));
       const role = t.role === 'leader'
@@ -5600,8 +5614,8 @@ function wlRender(){
         + `<td class="kpl-uni">${esc(seg)}</td>`
         + `<td class="kpl-uni">${t.price == null ? '--' : Number(t.price).toFixed(2)}</td>`
         + `<td class="kpl-uni ${t.pct == null ? '' : t.pct > 0 ? 'up' : t.pct < 0 ? 'down' : ''}"`
-          + ` title="TDX 实时报价（60s 轮询）；翻红=博弈收盘板块涨停数增多（第 5 课）">${t.pct == null ? '--' : (t.pct > 0 ? '+' : '') + t.pct.toFixed(2) + '%'}</td>`
-        + `<td class="kpl-uni" title="龙一 10 日涨幅（空间龙一排序依据，身位披露）">${t.gain10 == null ? '--' : Number(t.gain10).toFixed(1) + '%'}</td></tr>`;
+          + ` title="通达信实时报价；翻红=博弈收盘板块涨停数增多">${t.pct == null ? '--' : (t.pct > 0 ? '+' : '') + t.pct.toFixed(2) + '%'}</td>`
+        + `<td class="kpl-uni" title="龙一近10日涨幅（空间龙一排序依据）">${t.gain10 == null ? '--' : Number(t.gain10).toFixed(1) + '%'}</td></tr>`;
     }).join('')
       || '<tr><td colspan="8" class="empty">无票（无龙一基线且无连板≥2 成员）</td></tr>';
     return head + tks;
@@ -5680,7 +5694,7 @@ function scRender(){
           : r.match.way === '同名' ? 'var(--muted2)' : '#b45309';
         return `<tr><td class="kpl-uni">${i + 1}</td><td>${esc(r.board)}</td>`
           + `<td class="kpl-uni">${r.listN}</td>`
-          + `<td class="kpl-uni" title="KPL zt_stocks 实时">${r.ztNow == null ? '--' : r.ztNow}</td>`
+          + `<td class="kpl-uni" title="实时涨停家数">${r.ztNow == null ? '--' : r.ztNow}</td>`
           + `<td${r.match.kpl ? '' : ' style="color:var(--muted2)"'}>${esc(r.match.kpl || '--')}</td>`
           + `<td style="color:${wayCol}">${esc(r.match.way)}</td>`
           + `<td style="color:var(--muted2)">${esc((r.match.kplAll || []).join('、') || '--')}</td></tr>`;
@@ -5691,7 +5705,7 @@ function scRender(){
   const unc = ck.uncoveredKpl || [];
   const lists = ck.ok
     ? '<div style="margin-top:10px;font-size:12px;color:var(--muted)">'
-      + '<div title="未匹配清单即 ALIASES 异名表维护候选">'
+      + '<div title="未匹配板块清单（待人工归并）">'
       + '未匹配韭研板块（ALIASES 候选）：<b style="color:#dc2626">'
       + (un.length ? esc(un.join('、')) : '无') + '</b></div>'
       + '<details style="margin-top:4px"><summary style="cursor:pointer">KPL 未覆盖板块 '
@@ -5796,13 +5810,13 @@ function lbRenderStocks(){
     + '</tr></thead><tbody>';
   for (const d of rows){
     const { s, code, q, hq, price, pct, lbTxt, turn, rank, concept } = d;
-    const liveMark = q ? ' title="WS 实时覆盖"'
-      : (hq ? ' title="3006 实时价"'
-        : (s.price != null ? ' title="韭研盘口快照价（等待行情到流）"' : ''));
+    const liveMark = q ? ' title="实时推送行情"'
+      : (hq ? ' title="实时行情价"'
+        : (s.price != null ? ' title="盘口快照价（等待实时行情）"' : ''));
     html += `<tr data-code="${code}"><td class="kpl-uni">${esc(code || '--')}</td><td>${esc(s.name || '--')}</td>`
       + `<td><span class="badge b-purple">${esc(rank || dash)}</span></td>`
       + `<td class="kpl-uni"${liveMark}>${kfmtNum(price)}</td>`
-      + `<td class="kpl-uni ${kcls(pct)}" title="${pct == null ? '等待个股行情（3001 quotas / 3006 incRate 百分数直用，板籍护栏 21%/北交 31%）' : 'KPL 实时涨幅'}">${kfmtNum(pct) + (pct == null ? '' : '%')}</td>`
+      + `<td class="kpl-uni ${kcls(pct)}" title="${pct == null ? '等待实时行情' : '实时涨幅'}">${kfmtNum(pct) + (pct == null ? '' : '%')}</td>`
       + `<td class="kpl-uni">${turn != null ? kfmtNum(turn, 1) : dash}</td>`
       + `<td class="kpl-uni">${esc(lbTxt)}</td>`
       + `<td class="kpl-uni ${kcls(d.mainNet)}">${kfmtAmt(d.mainNet)}</td>`
@@ -5810,8 +5824,7 @@ function lbRenderStocks(){
       + `<td class="kpl-uni ${kcls(d.mainSell)}">${kfmtAmt(d.mainSell)}</td>`
       + `<td class="kpl-uni">${kfmtNum(d.vr)}</td>`
       + `<td class="kpl-uni">${kfmtAmt(d.amount)}</td>`
-      + `<td class="kpl-sub" title="KPL 板块概念（${esc(String(mv(code, 'plate_id') || ''))
-        || (LIVE.stockMeta.error || LIVE.stockMeta.failedPlates.length ? '索引构建失败，非未入宇宙' : '未入宇宙')}）${LIVE.stockMeta.fb ? ' · 数据日 ' + esc(String(LIVE.stockMeta.fb)) : ''}">${esc(concept)}</td></tr>`;
+      + `<td class="kpl-sub" title="板块概念${LIVE.stockMeta.fb ? '（数据日 ' + esc(String(LIVE.stockMeta.fb)) + '）' : ''}">${esc(concept)}</td></tr>`;
   }
   html += '</tbody>';
   $('lbStockTable').innerHTML = html;
@@ -6005,7 +6018,7 @@ function renderPhaseMatrix(agg){
       if (!c || !c.n) return '<td class="empty">·</td>';
       const pa = meanOf(c.pa), bf = meanOf(c.bf);
       const bg = pa == null ? '#f8fafc' : pa > 0.5 ? '#dcfce7' : pa < -0.5 ? '#fee2e2' : '#f8fafc';
-      return `<td style="background:${bg}" title="${esc(PHASE_CN[p] || p)} × ${b}：n=${c.n} 溢价A=${fx1(pa, '%')} 大面=${f0(bf, '%')}">
+      return `<td style="background:${bg}" title="${esc(PHASE_CN[p] || p)} × ${b}：样本${c.n} 次日溢价${fx1(pa, '%')} 大面率${f0(bf, '%')}">
         <div class="n">${c.n}</div><div class="s" style="color:${pa == null ? 'var(--muted2)' : pa > 0 ? 'var(--green)' : 'var(--red)'}">${fx1(pa, '%')}</div>
         <div class="s" style="color:${bf >= 20 ? 'var(--red)' : 'var(--muted2)'}">${fp(bf, 1)}</div></td>`;
     }).join('');
@@ -6043,7 +6056,7 @@ function renderMoneyPanel(agg){
   // 条带（逐日一格）
   const cells = rows.map(o => {
     const c = MONEY_COLOR[o.money] || '#e2e8f0';
-    return `<i style="background:${c}" title="${esc(`${o.d} ${MONEY_CN[o.money] || o.money || '?'}｜指数 ${o.idx ?? '-'}｜相位 ${PHASE_CN[o.phase] || o.phase || '?'}｜次日溢价A ${fx1(o.premA, '%')}｜次日大面 ${f0(o.bigface, '%')}`)}"></i>`;
+    return `<i style="background:${c}" title="${esc(`${o.d} ${MONEY_CN[o.money] || o.money || '?'}｜指数 ${o.idx ?? '-'}｜相位 ${PHASE_CN[o.phase] || o.phase || '?'}｜次日溢价 ${fx1(o.premA, '%')}｜次日大面率 ${f0(o.bigface, '%')}`)}"></i>`;
   }).join('');
   // 分布条形图（钱效档位 → 天数 / 次日溢价），与条带、表格三面互证
   const moGroups = agg.bandsMoney.map(o => ({ key: o.name, label: MONEY_CN[o.name] || o.name, n: o.n, premA: o.premA }));
@@ -6160,7 +6173,7 @@ function renderDiagPanel(agg){
     <div class="flex" style="gap:10px">${Object.keys(CORR_LABEL).map(k => {
       const v = c[k]; if (!v || v.pearson == null || v.n < 3) return `<span class="chip plain">${esc(CORR_LABEL[k])} 样本不足（n=${v ? v.n : 0}）</span>`;
       const warn = Math.abs(v.pearson) < 0.1;
-      return `<span class="chip plain" title="n=${v.n}">${esc(CORR_LABEL[k])} <b style="color:${warn ? 'var(--muted2)' : v.pearson > 0 ? 'var(--green)' : 'var(--red)'}">${v.pearson.toFixed(3)}</b> ／ ρ ${v.spearman == null ? '--' : v.spearman.toFixed(3)}</span>`;
+      return `<span class="chip plain" title="样本 ${v.n}">${esc(CORR_LABEL[k])} <b style="color:${warn ? 'var(--muted2)' : v.pearson > 0 ? 'var(--green)' : 'var(--red)'}">${v.pearson.toFixed(3)}</b> ／ ρ ${v.spearman == null ? '--' : v.spearman.toFixed(3)}</span>`;
     }).join('')}</div>`;
 }
 
@@ -7009,8 +7022,8 @@ function kplRenderSectors(){
       + `<td class="kpl-uni" style="${isChild ? 'padding-left:18px' : ''}">${seq}</td>`
       + `<td${isChild ? ' style="color:var(--muted)"' : ''}>${isChild ? '<span style="color:var(--muted2)">└</span> ' : ''}${esc(r.name || '--')}</td>`
       + `<td class="kpl-uni" title="${r.zt == null
-          ? (hist ? '历史分支暂无板块涨停数来源（HTTP 层1 无此列）' : '等待 zt_stocks 事件到流')
-          : '封板家数：按当前仍封住的板块统计（与 App「涨停」列的含触板统计可能略有差异）'}">${r.zt == null ? '--' : r.zt}</td>`      + `<td class="kpl-uni" title="${r.strength == null ? '强度：暂未收到该板块行情' : '强度：KPL 实时板块强度值'}">${r.strength == null ? '--' : kfmtNum(r.strength, 0)}</td>`
+          ? (hist ? '历史日期无板块涨停数数据' : '等待实时涨停家数')
+          : '封板家数：按当前仍封住统计（与 App「涨停」列含触板口径可能略有差异）'}">${r.zt == null ? '--' : r.zt}</td>`      + `<td class="kpl-uni" title="${r.strength == null ? '强度：暂未收到该板块行情' : '强度：实时板块强度值'}">${r.strength == null ? '--' : kfmtNum(r.strength, 0)}</td>`
       + `<td class="kpl-uni ${kcls(r.pct)}">${kfmtNum(r.pct) + (r.pct == null ? '' : '%')}</td>`
       + `<td class="kpl-uni ${kcls(r.main_net)}">${kfmtAmt(r.main_net)}</td>`
       + `<td class="kpl-uni">${kfmtNum(r.volume_ratio)}</td></tr>`;
@@ -7238,7 +7251,7 @@ function kplRenderStocks(){
   const fb = KPL.stockEffDate && KPL.stockEffDate !== KPL.date ? '已回退 ' + KPL.stockEffDate : '当日快照';
   $('kplStockPager').innerHTML = (!KPL.selected || (KPL.stockViewPage <= 0 && !hasMore)) ? '' :
     `<button ${KPL.stockViewPage <= 0 ? 'disabled' : ''} onclick="kplStockPage(${KPL.stockViewPage - 1})">上一页</button>`
-    + `<span class="kpl-sub kpl-uni" title="${fb}；每页 ${KPL_STOCK_VIEW_SIZE} 行；缓冲区共 ${batch.length} 只，后续按需取数">第 ${KPL.stockViewPage + 1} / ${totalViewPages}${KPL.stockBatchHasMore ? '+' : ''} 页</span>`
+    + `<span class="kpl-sub kpl-uni" title="${fb}；每页 ${KPL_STOCK_VIEW_SIZE} 行；共 ${batch.length} 只">第 ${KPL.stockViewPage + 1} / ${totalViewPages}${KPL.stockBatchHasMore ? '+' : ''} 页</span>`
     + `<button ${hasMore ? '' : 'disabled'} onclick="kplStockPage(${KPL.stockViewPage + 1})">下一页</button>`;
   if (!rows.length){
     $('kplStockTable').innerHTML = '<tbody><tr><td class="empty">'
@@ -7255,17 +7268,17 @@ function kplRenderStocks(){
     const price = v.price, pct = v.pct, amount = v.amount;
     const mbuy = v.mbuy, msell = v.msell, mnet = v.mnet;
     const turnover = v.turnover, boardStatus = v.boardStr;
-    const liveMark = v.live ? ' title="WS 实时覆盖"' : '';
+    const liveMark = v.live ? ' title="实时推送行情"' : '';
     // 领涨=龙头三合一身位（kpl_daban_pool lead 通道，当日实时；2026-11-10 用户裁决：
     // 口径=自家三合一最权威，不做 KPL 官方对照）。候选池=当日封板∪近3日封板，
     // 非封板系成员无身位 → 如实 '--'（不冒充层3 [24] 的全成员身位）。
     const ld = leadPlate ? leadPlate[r.code] : null;
     const leadTitle = ld
-      ? `龙头三合一身位 ${ld.label}（龙一=空间龙一锚 ${ld.leader_basis === 'space_main' ? '主轨' : ld.leader_basis === 'space_growth' ? '双创轨' : '—'}；` +
-        `height=${ld.height ?? '?'} gain10=${ld.gain10 == null ? '不可考' : ld.gain10 + '%'}${ld.sealed_today ? '' : '；断板反包候选（今日未封）'}）`
-      : (KPL.lead.note === 'no_lead_corpus' ? '该日无身位档（lead 通道 2026-11-10 起落库，历史日不回填）'
-        : KPL.lead.failedAt ? '身位档读取失败（' + (KPL.lead.note || '') + '）'
-        : (KPL.lead.date && KPL.lead.date !== (KPL.date || KPL.today) ? '' : '非龙头三合一候选（当日封板∪近3日封板），无身位'));
+      ? `龙头身位 ${ld.label}（空间龙一：${ld.leader_basis === 'space_main' ? '主板' : ld.leader_basis === 'space_growth' ? '双创' : '—'}；` +
+        `高度${ld.height ?? '?'}板 · 10日涨幅${ld.gain10 == null ? '无数据' : ld.gain10 + '%'}${ld.sealed_today ? '' : '；断板反包候选（今日未封）'}）`
+      : (KPL.lead.note === 'no_lead_corpus' ? '该日无龙头身位数据（早期历史日期）'
+        : KPL.lead.failedAt ? '龙头身位数据暂不可用'
+        : (KPL.lead.date && KPL.lead.date !== (KPL.date || KPL.today) ? '' : '非龙头候选（当日封板∪近3日封板），无身位'));
     html += `<tr><td class="kpl-uni">${esc(r.code)}</td><td>${esc(r.name)}</td>`
       + `<td><span class="badge b-purple"${leadTitle ? ` title="${esc(leadTitle)}"` : ''}>${esc(ld ? ld.label : '--')}</span></td>`
       + `<td class="kpl-uni"${liveMark}>${kfmtNum(price)}</td>`
@@ -7275,7 +7288,7 @@ function kplRenderStocks(){
       + `<td class="kpl-uni ${kcls(mnet)}">${kfmtAmt(mnet)}</td>`
       + `<td class="kpl-uni ${kcls(mbuy)}">${kfmtAmt(mbuy)}</td>`
       + `<td class="kpl-uni ${kcls(msell)}">${kfmtAmt(msell)}</td>`
-      + `<td class="kpl-uni" title="量比：推断语义">${kfmtNum(v.vr)}</td>`
+      + `<td class="kpl-uni" title="量比（对比昨日同时段）">${kfmtNum(v.vr)}</td>`
       + `<td class="kpl-uni">${kfmtAmt(amount)}</td>`
       + `<td class="kpl-sub">${esc(v.concept.slice(0, 24))}</td></tr>`;
   }
@@ -7495,7 +7508,7 @@ function kplLiveRenderStocks(){
     const q = it && it.quotas && it.quotas.length ? it.quotas : null;
     const gv = k => q ? kq({quotas: q}, k) : null;    // 消息流无行情列；解说模式未到流用消息内 pct 兑底，不猜数
     const pct = q ? kq({quotas: q}, KQ.PCT) : r.pct0;
-    const liveMark = q ? ' title="WS 实时覆盖"' : (r.pct0 != null ? ' title="消息内涨幅（快照）"' : ' title="等待个股行情到流"');
+    const liveMark = q ? ' title="实时推送行情"' : (r.pct0 != null ? ' title="推送时点涨幅（快照）"' : ' title="等待实时行情"');
     // 领涨/换手/连板/概念：KPL 成分股口径（live-stocks-meta）；不在板块宇宙→如实 "--"；
     // 索引构建中→"…"（渐进可用）；连板优先用雷达消息自带 lb_status（更实时）
     const dash = metaBuilding ? '…' : '--';
@@ -7511,8 +7524,7 @@ function kplLiveRenderStocks(){
       + `<td class="kpl-uni ${kcls(gv(KQ.MAIN_SELL))}">${kfmtAmt(gv(KQ.MAIN_SELL))}</td>`
       + `<td class="kpl-uni">${kfmtNum(gv(KQ.VR))}</td>`
       + `<td class="kpl-uni">${kfmtAmt(gv(KQ.AMOUNT))}</td>`
-      + `<td class="kpl-sub" title="KPL 板块概念（${esc(String(mv(r.code, 'plate_id') || ''))
-        || (LIVE.stockMeta.error || LIVE.stockMeta.failedPlates.length ? '索引构建失败，非未入宇宙' : '未入宇宙')}）${LIVE.stockMeta.fb ? ' · 数据日 ' + esc(String(LIVE.stockMeta.fb)) : ''}">${esc(String(mv(r.code, 'concept') || '').slice(0, 24) || dash)}</td></tr>`;
+      + `<td class="kpl-sub" title="板块概念${LIVE.stockMeta.fb ? '（数据日 ' + esc(String(LIVE.stockMeta.fb)) + '）' : ''}">${esc(String(mv(r.code, 'concept') || '').slice(0, 24) || dash)}</td></tr>`;
   }
   html += '</tbody>';
   $('kplLiveStockTable').innerHTML = html;
@@ -7840,7 +7852,7 @@ function kplStockChrome(){
   const btns = $('kplStockModeBtns');
   if (btns){
     btns.innerHTML = DABAN_VIEWS.map(v => `<button class="kpl-modebtn${v === view ? ' on' : ''}"`
-      + ` title="${esc(DABAN_PAGES[v].title)} · pidType=${DABAN_PAGES[v].pid}"`
+      + ` title="${esc(DABAN_PAGES[v].title)}"`
       + ` onclick="kplStockSetMode('${v}')">${esc(DABAN_PAGES[v].title)}</button>`).join('');
   }
   const src = $('kplStockSource');
@@ -8154,8 +8166,8 @@ function kplLhbStockListRender(){
     + th('净买入', 'net')
     + th('总买入', 'buy', '当日实时=东财席位聚合（正值）；回看=KPL 口径卖出记负')
     + th('总卖出', 'sell', '当日实时=东财席位聚合（正值）；回看=KPL 口径卖出记负（负值原样展示）')
-    + '<th title="涨停与涨幅≥5% 实时名单、预测池命中合并；个别来源缺失时显示 --">所属概念</th>'
-    + '<th title="连板原因与预测池合并；缺失时用交易所公开原因兜底">上榜原因</th></tr>';
+    + '<th title="涨停与涨幅≥5%名单、预测池合并；缺失显示 --">所属概念</th>'
+    + '<th title="连板原因与预测池合并；缺失时用交易所公开原因">上榜原因</th></tr>';
   $('kplLhbStockTable').innerHTML = rows.length
     ? head + rows.map((r, i) => {
         const on = String(r.code) === KPL.lhb.selCode ? ' class="on"' : '';
@@ -8749,7 +8761,7 @@ function kplDabanRender(view){
   if (!q){
     ph += `<tr${sel ? '' : ' class="on"'} onclick="kplDabanSelect('${view}','')">`
       + `<td class="kpl-uni">--</td><td>全部</td>`
-      + `<td class="kpl-uni" title="全量口径：按个股去重（不按${esc(aggName)}重复计）">${all.n}</td>`
+      + `<td class="kpl-uni" title="按个股去重合计">${all.n}</td>`
       + sumCols.map(c => `<td class="kpl-uni${c === 'main_net' || c === 'bidding_net' ? ' ' + kclsDaban(all.sums[c]) : ''}">${all.sumN[c] ? kfmtAmt(all.sums[c]) : '--'}</td>`).join('')
       + '</tr>';
   }
@@ -8776,8 +8788,8 @@ function kplDabanRender(view){
   for (const r of rows){
     const badges = [kplRegBadges(r.stock_id, kplDabanRegDate(view)),
                     r.warn_tag ? `<span class="badge" style="background:#fee2e2;color:#b91c1c" title="风险警示">${esc(r.warn_tag)}</span>` : '',
-                    r.stock_tag ? `<span class="badge b-purple" title="App stockTag 标签">${esc(r.stock_tag)}</span>` : '',
-                    r.financing_tag == 1 ? '<span class="badge" style="background:#dbeafe;color:#1d4ed8" title="financingTag=1（推断=融资标的）">融</span>' : '']
+                    r.stock_tag ? `<span class="badge b-purple" title="App 个股标签">${esc(r.stock_tag)}</span>` : '',
+                    r.financing_tag == 1 ? '<span class="badge" style="background:#dbeafe;color:#1d4ed8" title="融资标的">融</span>' : '']
       .filter(Boolean).join(' ');
     html += `<tr><td class="kpl-uni">${esc(r.stock_id || '--')}</td>`
       + `<td>${esc(r.name || '--')}${badges ? '<div style="margin-top:2px">' + badges + '</div>' : ''}</td>`
@@ -9066,7 +9078,7 @@ function ztReasonTip(r){
   if (KPL.dabanMode.kplzt !== 'history'){
     const d = KPL.ztReasons.byId && KPL.ztReasons.byId.get(sid);
     if (d){
-      tip += '\n—— 涨停原因详情（2203 推送';
+      tip += '\n—— 涨停原因详情（实时推送';
       if (d.ts) tip += ' ' + new Date(d.ts).toLocaleTimeString('zh-CN', {hour12: false});
       tip += '）';
       const ztShort = String(r.zt_reason || '').trim();
@@ -9185,10 +9197,10 @@ function kplZtRender(){
   if (!q){
     ph += `<tr${sel ? '' : ' class="on"'} onclick="kplZtSelect('')">`
       + `<td class="kpl-uni">--</td><td>全部</td>`
-      + `<td class="kpl-uni" title="全量口径：按个股去重（不按原因重复计）">${all.length}</td>`
-      + `<td class="kpl-uni" title="强度是各板块排行快照比值，不聚合全量（选中原因才显示）">--</td>`
-      + `<td class="kpl-uni ${allMn.sums.main_net > 0 ? 'kpl-up' : allMn.sums.main_net < 0 ? 'kpl-down' : ''}" title="主力净额：全量成员合计${allMn.sumN.main_net ? '' : '（全缺显 --）'}">${allMn.sumN.main_net ? kfmtAmt(allMn.sums.main_net) : '--'}</td>`
-      + `<td class="kpl-uni" title="量比同强度，不聚合全量（选中原因才显示）">--</td></tr>`;
+      + `<td class="kpl-uni" title="按个股去重合计">${all.length}</td>`
+      + `<td class="kpl-uni" title="强度为板块排行比值，选中原因后显示">--</td>`
+      + `<td class="kpl-uni ${allMn.sums.main_net > 0 ? 'kpl-up' : allMn.sums.main_net < 0 ? 'kpl-down' : ''}" title="主力净额：成员合计${allMn.sumN.main_net ? '' : '（无数据显 --）'}">${allMn.sumN.main_net ? kfmtAmt(allMn.sums.main_net) : '--'}</td>`
+      + `<td class="kpl-uni" title="量比为板块排行比值，选中原因后显示">--</td></tr>`;
   }
   let pn = 0;
   for (const a of agg){
@@ -9199,10 +9211,10 @@ function kplZtRender(){
     ph += `<tr${on} onclick="kplZtSelect('${js(a.name)}')">`
       + `<td class="kpl-uni">${pn}</td>`
       + `<td>${esc(a.name)}</td>`
-      + `<td class="kpl-uni" title="涨停家数：组内成员数（历史档=曾涨停全集，含尾盘炸板，见右表标注）">${a.n}</td>`
-      + `<td class="kpl-uni" title="强度：板块排行快照按 PlateID ${a.plateId ? esc(String(a.plateId)) : '（组内无）'} 匹配${a.rankMiss ? ' · 缺因：' + esc(a.rankMiss) : ''}">${a.strength == null ? '--' : kfmtNum(a.strength, 0)}</td>`
-      + `<td class="kpl-uni ${mnCls}" title="主力净额：组内成员合计${a.mnN ? '' : '（全缺显 --）'}">${a.mnN ? kfmtAmt(a.main_net) : '--'}</td>`
-      + `<td class="kpl-uni" title="量比：板块排行快照按 PlateID 匹配（上游推断列）${a.rankMiss ? ' · 缺因：' + esc(a.rankMiss) : ''}">${a.volume_ratio == null ? '--' : kfmtNum(a.volume_ratio)}</td></tr>`;
+      + `<td class="kpl-uni" title="涨停家数：组内成员数（历史日期含曾涨停后炸板，见右表标注）">${a.n}</td>`
+      + `<td class="kpl-uni" title="强度：板块排行比值${a.rankMiss ? '（当日排行缺该板块）' : ''}">${a.strength == null ? '--' : kfmtNum(a.strength, 0)}</td>`
+      + `<td class="kpl-uni ${mnCls}" title="主力净额：组内成员合计${a.mnN ? '' : '（无数据显 --）'}">${a.mnN ? kfmtAmt(a.main_net) : '--'}</td>`
+      + `<td class="kpl-uni" title="量比：板块排行比值${a.rankMiss ? '（当日排行缺该板块）' : ''}">${a.volume_ratio == null ? '--' : kfmtNum(a.volume_ratio)}</td></tr>`;
   }
   $(conf.p + 'PlateTable').innerHTML = (pn || (!q && all.length))
     ? ph + '</tbody>' : '<tbody><tr><td class="empty">' + (q ? '无匹配原因（过滤词无命中，评审 P2-3）' : '暂无原因（等待 2103 推送）') + '</td></tr></tbody>';
@@ -9225,8 +9237,8 @@ function kplZtRender(){
   for (const r of rows){
     const badges = [kplRegBadges(r.stock_id, kplDabanRegDate('kplzt')),
                     r.warn_tag ? `<span class="badge" style="background:#fee2e2;color:#b91c1c" title="风险警示">${esc(r.warn_tag)}</span>` : '',
-                    r.stock_tag ? `<span class="badge b-purple" title="App stockTag 标签">${esc(r.stock_tag)}</span>` : '',
-                    r.financing_tag == 1 ? '<span class="badge" style="background:#dbeafe;color:#1d4ed8" title="financingTag=1（推断=融资标的）">融</span>' : '']
+                    r.stock_tag ? `<span class="badge b-purple" title="App 个股标签">${esc(r.stock_tag)}</span>` : '',
+                    r.financing_tag == 1 ? '<span class="badge" style="background:#dbeafe;color:#1d4ed8" title="融资标的">融</span>' : '']
       .filter(Boolean).join(' ');
     const order = leaders[ztKey(r)] || [];
     const leadIdx = order.indexOf(r.stock_id);
@@ -9234,13 +9246,13 @@ function kplZtRender(){
     html += `<tr><td class="kpl-uni">${esc(r.stock_id || '--')}</td>`
       + `<td>${esc(r.name || '--')}${badges ? '<div style="margin-top:2px">' + badges + '</div>' : ''}</td>`
       + `<td class="kpl-sub" title="${esc(ztReasonTip(r))}" data-sid="${esc(String(r.stock_id || ''))}" onmouseenter="kplZtArchHover(this)">${esc(ztReasonFull(r))}</td>`
-      + `<td><span class="badge b-purple" title="组内推算领涨序：连板高度↓→封板时间早↑→主力净额↓（非 App 下发字段）">${lead || '--'}</span></td>`
+      + `<td><span class="badge b-purple" title="组内领涨序：连板高度→封板时间→主力净额">${lead || '--'}</span></td>`
       + `<td class="kpl-uni">${kfmtNum(knumUnit(r.real_turnover), 1)}</td>`
-      + `<td>${esc(r.state || '--')}${r.pool_state === 'broken' ? ' <span class="badge" style="background:#fee2e2;color:#b91c1c" title="盘中曾涨停、其后掉出涨停池（炸板未回封）；行内字段为其最后封住时快照">炸板</span>' : ''}</td>`
+      + `<td>${esc(r.state || '--')}${r.pool_state === 'broken' ? ' <span class="badge" style="background:#fee2e2;color:#b91c1c" title="盘中曾涨停后炸板未回封；数值为最后封板时点">炸板</span>' : ''}</td>`
       + `<td class="kpl-uni ${kcls(knumUnit(r.main_net))}">${kfmtAmt(knumUnit(r.main_net))}</td>`
       + `<td class="kpl-uni">${kfmtAmt(knumUnit(r.amount))}</td>`
       + `<td class="kpl-sub">${esc(String(r.plate || '').trim().replace(/\n|、/g, ' · ').slice(0, 24) || '--')}</td>`
-      + `<td class="kpl-uni" title="${r.last_zt_time != null ? '原始值：' + esc(String(r.last_zt_time)) : ''}">${kfmtHm(r.last_zt_time)}</td>`
+      + `<td class="kpl-uni" title="${r.last_zt_time != null ? '原始时间 ' + esc(String(r.last_zt_time)) : ''}">${kfmtHm(r.last_zt_time)}</td>`
       + `<td class="kpl-uni">${kfmtAmt(knumUnit(r.max_zt_tur))}</td>`
       + `<td class="kpl-uni">${kfmtAmt(knumUnit(r.zt_tur))}</td></tr>`;
   }
@@ -9293,7 +9305,7 @@ function kplZtRender(){
 const DABAN_POOL_PAGE_CONF = {
   kplzb: {
     countLabel: '炸板',
-    countTitle: '炸板家数：组内成员数（历史档=当日曾炸板全集，含已回封；回封态见涨停池页）',
+    countTitle: '炸板家数：组内成员数（历史日期含曾炸板后回封，回封态见涨停池页）',
     rightTitle: '炸板个股',
     cols: [
       {key: 'price', label: '现价', fmt: 'num'},
@@ -9309,7 +9321,7 @@ const DABAN_POOL_PAGE_CONF = {
   },
   kpldt: {
     countLabel: '跌停',
-    countTitle: '跌停家数：组内成员数（历史档=曾跌停全集，含打开未回封——状态列标「打开」）',
+    countTitle: '跌停家数：组内成员数（历史日期含曾跌停后打开，状态列标「打开」）',
     rightTitle: '跌停个股',
     cols: [
       {key: 'real_turnover', label: '换手%', fmt: 'num1'},
@@ -9343,16 +9355,16 @@ function kplPoolCell(r, c){
   if (c.fmt === 'poolstate'){
     // 仅历史档列集出现（实时读口无 pool_state，见 DABAN_POOL_PAGE_CONF 注释）
     if (r.pool_state === 'broken')
-      return '<td><span class="badge" style="background:#fef3c7;color:#b45309" title="盘中曾跌停、其后掉出跌停池（打开跌停未回封）；行内字段为其最后封住时快照">打开</span></td>';
+      return '<td><span class="badge" style="background:#fef3c7;color:#b45309" title="盘中曾跌停后打开未回封；数值为最后封住时点">打开</span></td>';
     if (r.pool_state === 'sealed')
-      return '<td><span class="badge b-red" title="历史档收盘仍封住跌停（日档 sealed 标注）">封住</span></td>';
+      return '<td><span class="badge b-red" title="历史日期收盘仍封住跌停">封住</span></td>';
     return '<td>--</td>';
   }
   if (c.fmt === 'state'){
     return `<td>${esc(r.state || '--')}</td>`;
   }
   if (c.fmt === 'hm'){
-    return `<td class="kpl-uni" title="${v != null && v !== '' ? '原始值：' + esc(String(v)) : ''}">${kfmtHm(v)}</td>`;
+    return `<td class="kpl-uni" title="${v != null && v !== '' ? '原始时间 ' + esc(String(v)) : ''}">${kfmtHm(v)}</td>`;
   }
   if (c.fmt === 'num1'){
     return `<td class="kpl-uni">${kfmtNum(knumUnit(v), 1)}</td>`;
@@ -9406,7 +9418,7 @@ function kplPoolRender(view){
   if (!q){
     ph += `<tr${sel ? '' : ' class="on"'} onclick="kplPoolSelect('${view}','')">`
       + `<td class="kpl-uni">--</td><td>全部</td>`
-      + `<td class="kpl-uni" title="全量口径：按个股去重（不按板块重复计）">${allAgg.n}</td>`
+      + `<td class="kpl-uni" title="按个股去重合计">${allAgg.n}</td>`
       + (conf.sumCols || []).map(c => {
           const sum = allAgg.sums[c];
           const cls = c === 'main_net' ? (sum > 0 ? 'kpl-up' : sum < 0 ? 'kpl-down' : '') : '';
@@ -9439,8 +9451,8 @@ function kplPoolRender(view){
   for (const r of rows){
     const badges = [kplRegBadges(r.stock_id, kplDabanRegDate(view)),
                     r.warn_tag ? `<span class="badge" style="background:#fee2e2;color:#b91c1c" title="风险警示">${esc(r.warn_tag)}</span>` : '',
-                    r.stock_tag ? `<span class="badge b-purple" title="App stockTag 标签">${esc(r.stock_tag)}</span>` : '',
-                    r.financing_tag == 1 ? '<span class="badge" style="background:#dbeafe;color:#1d4ed8" title="financingTag=1（推断=融资标的）">融</span>' : '']
+                    r.stock_tag ? `<span class="badge b-purple" title="App 个股标签">${esc(r.stock_tag)}</span>` : '',
+                    r.financing_tag == 1 ? '<span class="badge" style="background:#dbeafe;color:#1d4ed8" title="融资标的">融</span>' : '']
       .filter(Boolean).join(' ');
     html += `<tr><td class="kpl-uni">${esc(r.stock_id || '--')}</td>`
       + `<td>${esc(r.name || '--')}${badges ? '<div style="margin-top:2px">' + badges + '</div>' : ''}</td>`
@@ -9486,31 +9498,34 @@ function kplPoolRender(view){
 // 竞昨比=竞价成交量/昨日成交量×100%（2026-10-28 用户需求派生列，basis 缺失显 '--'，
 //   kplDabanRows 内富化；历史档同口径，basis 按存档日期惰性拉取）。
 // 历史=本地按日存档 /daban-bidding（kpl_daban_pool 同日档 bid_ 通道，逐日回退同涨停行情）。
-// 竞价三字段投影 tooltip（2026-11-19 用户裁决：src/state/时点/派生口径只进结构化
-// 与 tooltip，不进语料叙事——红线 8）；未投影旧快照无 trio_state → 无 tooltip（不伪造口径）。
+// 竞价三字段 tooltip（2026-11-19 裁决：口径不进语料叙事——红线 8；2026-11-22 裁决：
+// tooltip 只显业务语义，源通道/字段名/工程纪律沉代码注释与结构化字段）；
+// 无 trio_state 的历史快照不出 tooltip（不伪造口径）。
 const KPL_BID_TRIO_STATE = {in_pool_matched:'留池·撮合公布', in_pool_pre_match:'留池·窗内未公布',
   dropped_pre_match:'掉池·未收到公布', dropped_post_match:'掉池·已收到公布',
   not_in_auction_pool:'不在竞价榜', no_mbl_series_day:'历史日·无帧档回退'};
-const KPL_BID_TRIO_SRC = {mbl_terminal:'MBL撮合终值', tencent_open:'腾讯补源·开盘撮合', mbl_postmatch:'MBL公布帧', mbl_frozen:'MBL冻结', bid_frozen:'socket终态',
-  series_postmatch:'socket公布帧', mbl_col10_virtual:'col10窗内虚拟', mbl_col10_preexit:'col10掉池前观测',
-  bid_virtual:'socket窗内虚拟', bid_preexit_virtual:'socket掉池前观测',
-  series_virtual:'series窗内虚拟', series_preexit_virtual:'series掉池前观测',
-  derived_cap:'派生=额/流通市值×100', tencent_auction:'腾讯补源实测'};
+const KPL_BID_TRIO_SRC = {mbl_terminal:'竞价撮合公布值', tencent_open:'腾讯开盘价补充', mbl_postmatch:'撮合公布值', mbl_frozen:'撮合冻结值', bid_frozen:'竞价推送终值',
+  series_postmatch:'竞价公布值', mbl_col10_virtual:'窗内推算值', mbl_col10_preexit:'掉池前观测值',
+  bid_virtual:'窗内推算值', bid_preexit_virtual:'掉池前观测值',
+  series_virtual:'窗内推算值', series_preexit_virtual:'掉池前观测值',
+  derived_cap:'推算＝成交额÷流通市值×100', tencent_auction:'腾讯竞价实测'};
 function kplBidTrioTip(r, field){
   if (!r || !r.trio_state) return '';
   const parts = [KPL_BID_TRIO_STATE[r.trio_state] || r.trio_state];
   if (field === 'net'){
-    parts.push(r.bidding_net_state === 'published' ? '净额=公布值（真0保留）' : '净额未公布·缺位（不烘0）');
+    parts.push(r.bidding_net_state === 'published' ? '净额为公布值' : '净额未公布');
   } else if (field === 'tur'){
     const s = KPL_BID_TRIO_SRC[r.bidding_turnover_src];
-    parts.push(r.bidding_turnover == null ? '换手缺位' : (s ? '换手=' + s : '换手'));
+    parts.push(r.bidding_turnover == null ? '换手无数据' : (s ? '换手=' + s : '换手'));
     if (r.bidding_turnover_src === 'derived_cap' && r.float_cap != null) parts.push('流通市值 ' + kfmtAmt(r.float_cap));
   } else {
     const s = KPL_BID_TRIO_SRC[r.bidding_amount_src];
-    parts.push(r.bidding_amount == null ? '成交额缺位（无虚拟撮合观测）' : (s ? '额=' + s : '额'));
+    parts.push(r.bidding_amount == null ? '成交额无数据' : (s ? '额=' + s : '额'));
     if (r.amount_ts) parts.push('时点 ' + r.amount_ts);
   }
-  if ((r.trio_reasons || []).length) parts.push('注:' + r.trio_reasons.join(','));
+  const RSN = {no_float_cap:'无流通市值，换手未推算', exit_at_pub_frame:'恰在撮合公布时点掉池', amount_mismatch_bid_frozen:'推送终值与公布金额不一致', net_pub_pending:'净额尚未公布', pub_values_equal_virtual:'公布值与推算值一致', no_mbl_series_day:'当日无竞价榜单历史', no_pub_beacon:'未收到撮合公布', bid_frozen_stale_diff:'推送终值与公布值不一致'};
+  const rs = (r.trio_reasons || []).map(x => RSN[x] || (String(x).startsWith('read_failed') ? '部分数据读取失败' : '')).filter(Boolean);
+  if (rs.length) parts.push('注:' + rs.join('，'));
   return parts.join(' · ');
 }
 function kplBidSetAggSort(key){
@@ -9553,11 +9568,11 @@ function kplBidRender(){
   // 「全部」行（同炸板池）：全量口径按个股去重；缺值聚合显 '--'，不烘成 0（评审 P2-4）；
   // 覆盖率 tooltip（2026-11-19 投影层：缺位股不计入合计，sumN/n 披露）
   const allSum = kplDabanAllSums('kplbid', ['bidding_net', 'bidding_amount']);
-  const allCovTip = (c, label) => `${label}合计：覆盖 ${allSum.sumN[c] || 0}/${allSum.n}（缺位 ${allSum.n - (allSum.sumN[c] || 0)} 只未公布，不计入合计）`;
+  const allCovTip = (c, label) => `${label}合计：已公布 ${allSum.sumN[c] || 0}/${allSum.n} 只，其余不计入`;
   if (!q){
     ph += `<tr${sel ? '' : ' class="on"'} onclick="kplBidSelect('')">`
       + `<td class="kpl-uni">--</td><td>全部</td>`
-      + `<td class="kpl-uni" title="全量口径：按个股去重（不按板块重复计）">${allSum.n}</td>`
+      + `<td class="kpl-uni" title="按个股去重合计">${allSum.n}</td>`
       + `<td class="kpl-uni ${kcls(allSum.sums.bidding_net)}" title="${esc(allCovTip('bidding_net', '竞价净额'))}">${allSum.sumN.bidding_net ? kfmtAmt(allSum.sums.bidding_net) : '--'}</td>`
       + `<td class="kpl-uni" title="${esc(allCovTip('bidding_amount', '竞价成交额'))}">${allSum.sumN.bidding_amount ? kfmtAmt(allSum.sums.bidding_amount) : '--'}</td></tr>`;
   }
@@ -9570,8 +9585,8 @@ function kplBidRender(){
       + `<td class="kpl-uni">${pn}</td>`
       + `<td>${esc(a.name)}</td>`
       + `<td class="kpl-uni">${a.n}</td>`
-      + `<td class="kpl-uni ${kcls(a.sums.bidding_net)}" title="竞价净额合计：覆盖 ${a.sumN.bidding_net || 0}/${a.n}（缺位 ${a.n - (a.sumN.bidding_net || 0)} 只未公布，不计入合计）">${a.sumN.bidding_net ? kfmtAmt(a.sums.bidding_net) : '--'}</td>`
-      + `<td class="kpl-uni" title="竞价成交额合计：覆盖 ${a.sumN.bidding_amount || 0}/${a.n}（缺位 ${a.n - (a.sumN.bidding_amount || 0)} 只，不计入合计）">${a.sumN.bidding_amount ? kfmtAmt(a.sums.bidding_amount) : '--'}</td></tr>`;
+      + `<td class="kpl-uni ${kcls(a.sums.bidding_net)}" title="竞价净额合计：已公布 ${a.sumN.bidding_net || 0}/${a.n} 只，其余不计入">${a.sumN.bidding_net ? kfmtAmt(a.sums.bidding_net) : '--'}</td>`
+      + `<td class="kpl-uni" title="竞价成交额合计：已公布 ${a.sumN.bidding_amount || 0}/${a.n} 只，其余不计入">${a.sumN.bidding_amount ? kfmtAmt(a.sums.bidding_amount) : '--'}</td></tr>`;
   }
   $(conf.p + 'PlateTable').innerHTML = (pn || (!q && allSum.n))
     ? ph + '</tbody>' : '<tbody><tr><td class="empty">' + (q ? '无匹配板块（过滤词无命中）' : '暂无板块（等待 2103 推送）') + '</td></tr></tbody>';
@@ -9592,8 +9607,8 @@ function kplBidRender(){
     + '</tr></thead><tbody>';
   for (const r of rows){
     const badges = [r.warn_tag ? `<span class="badge" style="background:#fee2e2;color:#b91c1c" title="风险警示">${esc(r.warn_tag)}</span>` : '',
-                    r.stock_tag ? `<span class="badge b-purple" title="App stockTag 标签">${esc(r.stock_tag)}</span>` : '',
-                    r.financing_tag == 1 ? '<span class="badge" style="background:#dbeafe;color:#1d4ed8" title="financingTag=1（推断=融资标的）">融</span>' : '']
+                    r.stock_tag ? `<span class="badge b-purple" title="App 个股标签">${esc(r.stock_tag)}</span>` : '',
+                    r.financing_tag == 1 ? '<span class="badge" style="background:#dbeafe;color:#1d4ed8" title="融资标的">融</span>' : '']
       .filter(Boolean).join(' ');
     const regB = kplRegBadges(r.stock_id, kplDabanRegDate('kplbid'));
     const allB = [regB, badges].filter(Boolean).join(' ');
@@ -9603,10 +9618,10 @@ function kplBidRender(){
       + `<td class="kpl-uni ${kcls(knumUnit(r.bidding_net))}" title="${esc(kplBidTrioTip(r, 'net'))}">${kfmtAmt(knumUnit(r.bidding_net))}</td>`
       + `<td class="kpl-uni" title="${esc(kplBidTrioTip(r, 'tur'))}">${kfmtNum(knumUnit(r.bidding_turnover), 1)}</td>`
       + `<td class="kpl-uni" title="${esc(kplBidTrioTip(r, 'amt'))}">${kfmtAmt(knumUnit(r.bidding_amount))}</td>`
-      + `<td class="kpl-uni" title="竞昨比=竞价成交量/昨日成交量×100%（成交额/竞价价派生；原料缺失显 --，不猜数）">${kfmtNum(r.ratio_prev_vol) + (r.ratio_prev_vol == null ? '' : '%')}</td>`
+      + `<td class="kpl-uni" title="竞昨比＝竞价成交量÷昨日成交量×100%；无数据显 --">${kfmtNum(r.ratio_prev_vol) + (r.ratio_prev_vol == null ? '' : '%')}</td>`
       + `<td class="kpl-uni">${kfmtAmt(knumUnit(r.zt_buy_amount))}</td>`
-      + `<td class="kpl-uni ${kcls(knumUnit(r.pct))}" title="${KPL.dabanMode.kplbid === 'history' ? '历史档=收盘态值（竞价页签实时涨幅随盘刷新）' : '实时涨幅（pid=8 pos6）'}">${kfmtNum(knumUnit(r.pct)) + (r.pct == null ? '' : '%')}</td>`
-      + `<td title="连板状态：2103 state 列（pid=8 仅连板股下发）">${esc(r.state || '--')}</td>`
+      + `<td class="kpl-uni ${kcls(knumUnit(r.pct))}" title="${KPL.dabanMode.kplbid === 'history' ? '历史日期为收盘态值' : '实时涨幅'}">${kfmtNum(knumUnit(r.pct)) + (r.pct == null ? '' : '%')}</td>`
+      + `<td title="连板状态（仅连板股提供）">${esc(r.state || '--')}</td>`
       + `<td class="kpl-sub">${esc(String(r.plate || '').trim().replace(/\n|、/g, ' · ').slice(0, 24) || '--')}</td></tr>`;
   }
   $(conf.p + 'StockTable').innerHTML = rows.length ? html + '</tbody>'
@@ -9806,10 +9821,19 @@ async function kplFetchBreadthHist(date){
 //   2026-11-20 单主链裁决：TDX 应急退役，非覆盖股缺席，jjSource 披露）；竞价涨幅列 = pct0915（pid8 序列首帧，jj915Src 披露）；
 //   circulated_value 流通值口径 ≠ bid 通道实际流通 real_float，禁止跨源派生；
 //   first/first_add/max/last 金额 = 官方序列观测值口径（§7.9/§7.12），列名只用中性词。
+//   承接度＝竞价成交额÷峰值额（前端派生百分比，2026-11-21 用户需求；分子/分母任一缺失
+//   或峰值额为 0 → '--'，不补零不封顶）；原「涨幅」列（percent）同日删除。
+//   承接度色档（2026-11-21 二次需求；同日三次掉池绿取消；四次红加额门槛）：
+//   10≤v≤30 且竞价成交额>3000万 红；其余 MBL
+//   全程在池（jjSource=mbl_terminal 且 end_time=09:25:00 在池至撮合）黄；其他默认黑。
+//   「只看MBL在池」过滤（同日三次需求，默认开）：仅保留 atMblInPool 行，掉池与
+//   MBL 榜外补源不显示；取消勾选恢复全量（掉池行字体不再绿）。
+// 默认序与分页（2026-11-21 用户需求）：右表默认峰值额降序 + 每页 20 行客户端分页
+// （连板行情成分股同款）；左板块表默认竞价成交额合计降序。
 const AT = {doc: null, dates: [], nameMiss: 0, boardMiss: 0, boardMeta: null, unmapped: [], rootMeta: null,
             prevPctMiss: 0, priceMiss: 0, trialState: null,
             loading: false, error: null, fb: null, seq: 0, pollTimer: null,
-            sel: '', boardSort: {key: 'n', dir: -1}, stockSort: {key: 'aucPctN', dir: -1},
+            sel: '', stockPage: 0, poolOnly: true, boardSort: {key: 'amt', dir: -1}, stockSort: {key: 'maxN', dir: -1},
             codeBoards: {}, jy: {doc: null, error: null, fb: null}};
 function atCode6(c){ const m = String(c || '').match(/(\d{6})\s*$/); return m ? m[1] : ''; }
 // 粗桶口径统一（2026-11-14 用户确认）：当日打标分组名同义归一（aliasMap 由读口
@@ -9989,6 +10013,17 @@ function atBoardModel(){
   return {boards, unboarded};
 }
 function atNum(v){ const n = typeof v === 'number' ? v : parseFloat(v); return Number.isFinite(n) ? n : null; }
+// MBL 在池判定（「只看MBL在池」过滤与黄色档共用单源）：撮合终值在场 + 末帧=09:25:00（在池至撮合）
+function atMblInPool(r){ return r.jjSource === 'mbl_terminal' && String(r.end_time || '') === '09:25:00'; }
+// 承接度色档：红=10-30 区间且竞价成交额>3000万（2026-11-21 四次需求加额门槛，
+// 额缺失不满足红条件→落黄/黑）；黄=MBL 全程在池；掉池绿已取消（三次需求）；
+// 时点缺失不猜池态→默认黑（fail-visible）
+function atAcceptCls(v, r){
+  if (v == null) return '';
+  if (v >= 10 && v <= 30 && r.jjAmtN != null && r.jjAmtN > 30000000) return 'kpl-up';
+  if (atMblInPool(r)) return 'at-accept-inpool';
+  return '';
+}
 function atPct(v){ const n = atNum(v); return n == null ? '--' : kfmtNum(n) + '%'; }
 function atAgg(members){
   // 聚合列：均值/合计只对有值成员计（缺值不补 0，fail-visible）；全缺 → null 显 '--'
@@ -10003,7 +10038,11 @@ function atAgg(members){
 }
 function atBoardSortBy(key){ lbSortToggle(AT.boardSort, key); atRender(); }
 function atStockSortBy(key){ lbSortToggle(AT.stockSort, key); atRender(); }
-function atSelect(name){ AT.sel = (name && AT.sel !== name) ? name : ''; atRender(); }
+// 成分股客户端分页（2026-11-21 用户需求，连板行情成分股同款）：数据已在内存（AT.doc），
+// 翻页=本地切片不重拉读口；全量排序后切片，页号越界回缩不空页
+const AT_STOCK_PAGE_SIZE = 20;
+function atStockPageGo(p){ AT.stockPage = Math.max(0, p); atRender(); }
+function atSelect(name){ AT.sel = (name && AT.sel !== name) ? name : ''; AT.stockPage = 0; atRender(); }
 async function atLoad(){
   if (AT.loading) return;
   AT.loading = true;
@@ -10089,9 +10128,8 @@ function atRender(){
   if (model.unboarded.length && (!q || '未分板块'.includes(q))){
     pn++;
     const bm = AT.boardMeta || {};
-    const tip = '韭研产业树未收录（batch=' + esc(String(bm.batchDate || '--')) + ' · ' + (bm.nodes || 0) + ' 节点 · '
-      + (bm.codes || 0) + ' 股）且未入当日涨停打标分组；按 2026-11-06 用户裁决不回推 KPL 题材名，不伪装成已分组'
-      + (bm.reason ? '；产业库异常：' + esc(String(bm.reason)) : '');
+    const tip = '板块库未收录且未入当日涨停分组，暂不归属板块'
+      + (bm.reason ? '（板块库暂不可用）' : '');
     const label = `<span class="badge" style="background:#f1f5f9;color:#475569" title="${tip}">未分板块</span>`;
     const a = atAgg(model.unboarded);
     ph += `<tr${sel === '__noboard__' ? ' class="on"' : ''} onclick="atSelect('__noboard__')">`
@@ -10109,11 +10147,15 @@ function atRender(){
   else rightRows = atRows();
   if (sq) rightRows = rightRows.filter(r =>
     (String(r.code || '') + String(r.name || '') + String(((AT.codeBoards[r.code6] || []).join('·')) || '')).toLowerCase().includes(sq));
+  if (AT.poolOnly) rightRows = rightRows.filter(atMblInPool);   // 只看MBL在池（2026-11-21 用户需求，默认开）
   $('atStockTitle').textContent = sel === '__noboard__' ? '未分板块 · 试盘个股'
     : sel ? sel + ' · 试盘个股' : '全部 · 试盘个股（点左侧板块筛选）';
   const decorated = rightRows.map(r => {
     return {...r, jjPctN: atNum(r.jj_percent), jjTurN: atNum(r.jj_turnover),
-            jjAmtN: atNum(r.jj_amount), priceN: atNum(r.price), pctN: atNum(r.percent),
+            jjAmtN: atNum(r.jj_amount), priceN: atNum(r.price),
+            // 承接度＝竞价成交额/峰值额×100（峰值额缺失或为 0 时不派生，fail-visible 显 '--'）
+            acceptN: (atNum(r.jj_amount) != null && atNum(r.max_amount) > 0)
+              ? atNum(r.jj_amount) / atNum(r.max_amount) * 100 : null,
             aucPctN: atNum(r.pct0915),
             openPctN: atNum(r.pct0925), openPrN: atNum(r.p0925),
             openSrc: r.open0925Src,
@@ -10121,6 +10163,7 @@ function atRender(){
             firstN: atNum(r.first_amount), firstAddN: atNum(r.first_add),
             maxN: atNum(r.max_amount), lastN: atNum(r.last_amount)};
   });
+  for (const d of decorated) d.acceptCls = atAcceptCls(d.acceptN, d);
   const skey = AT.stockSort.key, sdir = AT.stockSort.dir;
   decorated.sort((a, b) => {
     const va = skey === 'code' ? a.code : skey === 'name' ? (a.name || a.jyName || '')
@@ -10136,8 +10179,17 @@ function atRender(){
     const cmp = (typeof va === 'string' || typeof vb === 'string') ? String(va).localeCompare(String(vb), 'zh') : (va > vb ? 1 : va < vb ? -1 : 0);
     return sdir * (cmp || String(a.code).localeCompare(String(b.code)));
   });
+  const atTotalPages = Math.max(1, Math.ceil(decorated.length / AT_STOCK_PAGE_SIZE));
+  if (AT.stockPage >= atTotalPages) AT.stockPage = atTotalPages - 1;   // 数据刷新/筛选后页号越界回缩
+  if (AT.stockPage < 0) AT.stockPage = 0;
+  const atPager = $('atStockPager');
+  if (atPager) atPager.innerHTML = (decorated.length <= AT_STOCK_PAGE_SIZE) ? ''
+    : `<button ${AT.stockPage <= 0 ? 'disabled' : ''} onclick="atStockPageGo(${AT.stockPage - 1})">上一页</button>`
+      + `<span class="kpl-sub kpl-uni">第 ${AT.stockPage + 1} / ${atTotalPages} 页</span>`
+      + `<button ${AT.stockPage >= atTotalPages - 1 ? 'disabled' : ''} onclick="atStockPageGo(${AT.stockPage + 1})">下一页</button>`;
+  const pageRows = decorated.slice(AT.stockPage * AT_STOCK_PAGE_SIZE, (AT.stockPage + 1) * AT_STOCK_PAGE_SIZE);
   const atDerived = (AT.doc || {}).source === 'kpl_bidding_series_derived';
-  const pctTip = atDerived ? '竞价涨幅＝09:15 集合竞价起始的匹配涨幅（按竞价推送首帧观测，约 3 秒粒度）。' : AT_PCT_TIP;
+  const pctTip = atDerived ? '竞价涨幅＝09:15 集合竞价起始的匹配涨幅（按竞价推送首次观测，约 3 秒粒度）。' : AT_PCT_TIP;
   const amtTip = k => atDerived
     ? (k === 'firstN' ? '首开额＝竞价开始第一笔观测的委买金额（元，观测值）。'
       : k === 'firstAddN' ? '首加额＝第一笔追加的委买增量（元，按逐笔观测计算）。'
@@ -10152,6 +10204,7 @@ function atRender(){
     + lbThSort('开盘涨幅', 'openPctN', AT.stockSort, 'atStockSortBy')
     + lbThSort('竞价换手', 'jjTurN', AT.stockSort, 'atStockSortBy')
     + lbThSort('竞价成交额', 'jjAmtN', AT.stockSort, 'atStockSortBy')
+    + lbThSort('承接度', 'acceptN', AT.stockSort, 'atStockSortBy', '承接度＝竞价成交额÷峰值额×100%；无数据显 --。色档：10-30 且竞价成交额>3000万 红／全程在池至 09:25 撮合黄／其他黑。')
     + lbThSort('试盘开始', 'start', AT.stockSort, 'atStockSortBy')
     + lbThSort('试盘结束', 'end', AT.stockSort, 'atStockSortBy')
     + lbThSort('首开额', 'firstN', AT.stockSort, 'atStockSortBy')
@@ -10159,36 +10212,35 @@ function atRender(){
     + lbThSort('峰值额', 'maxN', AT.stockSort, 'atStockSortBy')
     + lbThSort('最终额', 'lastN', AT.stockSort, 'atStockSortBy')
     + lbThSort('现价', 'priceN', AT.stockSort, 'atStockSortBy')
-    + lbThSort('涨幅', 'pctN', AT.stockSort, 'atStockSortBy')
     + lbThSort('昨涨幅', 'prePctN', AT.stockSort, 'atStockSortBy')
     + lbThSort('流通值', 'floatN', AT.stockSort, 'atStockSortBy')
     + lbThSort('KPL题材', 'bk', AT.stockSort, 'atStockSortBy')
     + '</tr></thead><tbody>';
-  for (const r of decorated){
+  for (const r of pageRows){
     const name = r.name || r.jyName || '--';
-    const nameTip = r.name ? '' : r.jyName ? '名称来自韭研板块成员（行情名称缺失时兜底）。'
-      : '名称缺失（无可靠来源，不猜测）。';
+    const nameTip = r.name ? '' : r.jyName ? '名称取自板块成员名单（行情名称缺失时）。'
+      : '名称无数据。';
     html += `<tr><td class="kpl-uni">${esc(r.code || '--')}</td>`
       + `<td${nameTip ? ` title="${esc(nameTip)}"` : ''}>${esc(name)}</td>`
       + `<td class="kpl-uni ${kcls(r.aucPctN)}" title="${esc(pctTip)}">${atPct(r.aucPctN)}</td>`
-      + `<td class="kpl-uni ${kcls(r.openPctN)}" title="开盘涨幅＝09:25 集合竞价撮合开盘价相对昨收的涨幅；无撮合数据时按当日开盘价应急推算。${r.openPrN != null ? '；开盘价 ' + r.openPrN : ''}">${atPct(r.openPctN)}</td>`
-      + `<td class="kpl-uni" title="${atDerived ? '竞价换手＝09:25 撮合成交量占流通股本的比例；无撮合公布时按成交额÷流通市值估算；无数据则缺失（不补零）。' : '竞价换手＝试盘结束时点的撮合换手率。'}">${atPct(r.jjTurN)}</td>`
-      + `<td class="kpl-uni" title="${atDerived ? '竞价成交额＝09:25 撮合成交金额（元）；掉池股取掉池前最后观测值（非最终撮合值）；无数据则缺失（不补零）。' : '竞价成交额＝试盘结束时点的撮合成交金额（元）。'}">${r.jjAmtN != null ? kfmtAmt(r.jjAmtN) : '--'}</td>`
-      + `<td class="kpl-uni"${atDerived ? ' title="试盘开始＝首次观测到试盘单的时间（观测值，可能晚于真实起点）。"' : ''}>${esc(String(r.start_time || '--'))}</td>`
-      + `<td class="kpl-uni"${atDerived ? ' title="试盘结束＝最后观测到试盘单的时间（观测值）。"' : ''}>${esc(String(r.end_time || '--'))}</td>`
+      + `<td class="kpl-uni ${kcls(r.openPctN)}" title="开盘涨幅＝09:25 撮合开盘价相对昨收；无撮合数据时按当日开盘价推算${r.openPrN != null ? '（开盘价 ' + r.openPrN + '）' : ''}">${atPct(r.openPctN)}</td>`
+      + `<td class="kpl-uni" title="${atDerived ? '竞价换手＝09:25 撮合成交量占流通股本比例；无撮合公布时按成交额÷流通市值估算' : '竞价换手＝试盘结束时点的撮合换手率'}">${atPct(r.jjTurN)}</td>`
+      + `<td class="kpl-uni" title="${atDerived ? '竞价成交额＝09:25 撮合成交金额；掉池股为掉池前最后观测值' : '竞价成交额＝试盘结束时点的撮合成交金额'}">${r.jjAmtN != null ? kfmtAmt(r.jjAmtN) : '--'}</td>`
+      + `<td class="kpl-uni ${r.acceptCls}" title="承接度＝竞价成交额÷峰值额×100%（峰值额＝竞价期间委买金额最高值）；无数据显 --，可超 100%。色档：10-30 且竞价成交额>3000万 红；全程在池至 09:25 撮合黄；其他黑。">${atPct(r.acceptN)}</td>`
+      + `<td class="kpl-uni"${atDerived ? ' title="试盘开始＝首次观测到试盘单的时间"' : ''}>${esc(String(r.start_time || '--'))}</td>`
+      + `<td class="kpl-uni"${atDerived ? ' title="试盘结束＝最后观测到试盘单的时间（09:25 为在池至撮合）"' : ''}>${esc(String(r.end_time || '--'))}</td>`
       + `<td class="kpl-uni" title="${esc(amtTip('firstN'))}">${r.firstN != null ? kfmtAmt(r.firstN) : '--'}</td>`
       + `<td class="kpl-uni" title="${esc(amtTip('firstAddN'))}">${r.firstAddN != null ? kfmtAmt(r.firstAddN) : '--'}</td>`
       + `<td class="kpl-uni" title="${esc(amtTip('maxN'))}">${r.maxN != null ? kfmtAmt(r.maxN) : '--'}</td>`
       + `<td class="kpl-uni" title="${esc(amtTip('lastN'))}">${r.lastN != null ? kfmtAmt(r.lastN) : '--'}</td>`
-      + `<td class="kpl-uni"${atDerived ? ' title="现价＝全市场实时行情快照（约每分钟刷新；无数据则--）。"' : ''}>${r.priceN != null ? kfmtNum(r.priceN) : '--'}</td>`
-      + `<td class="kpl-uni ${kcls(r.pctN)}" title="${atDerived ? '涨幅＝竞价结束前最后观测的当日涨幅。' : '涨幅＝当日涨幅（收盘口径以行情源为准）。'}">${atPct(r.pctN)}</td>`
-      + `<td class="kpl-uni ${kcls(r.prePctN)}" title="${atDerived ? '昨涨幅＝昨日涨幅（独立日线源，未复权；无数据则--）。' : '昨涨幅＝昨日涨幅（独立源，可与榜单交叉校准）。'}">${atPct(r.prePctN)}</td>`
-      + `<td class="kpl-uni" title="${atDerived ? '流通值＝实际流通市值（竞价推送口径；无数据则--）。' : '流通值＝流通市值（与竞价推送的实际流通口径可能不同，不跨源混算比率）。'}">${r.floatN != null ? kfmtAmt(r.floatN) : '--'}</td>`
-      + `<td class="kpl-sub" title="KPL 题材概念（仅参考，不作分组；分组以韭研板块为准）· 题材名来源：${r.bkNameSrc === 'mbl_same' ? '同日榜单' : r.bkNameSrc === 'mbl_prev' ? '前日榜单' : r.bkNameSrc === 'bid_plate' ? '竞价推送' : esc(r.bkNameSrc || '缺席')}">${esc(String(r.bk_name || '').slice(0, 16) || '--')}</td></tr>`;
+      + `<td class="kpl-uni"${atDerived ? ' title="现价＝实时行情快照（约每分钟刷新）"' : ''}>${r.priceN != null ? kfmtNum(r.priceN) : '--'}</td>`
+      + `<td class="kpl-uni ${kcls(r.prePctN)}" title="昨涨幅＝昨日涨幅（未复权）">${atPct(r.prePctN)}</td>`
+      + `<td class="kpl-uni" title="流通值＝实际流通市值">${r.floatN != null ? kfmtAmt(r.floatN) : '--'}</td>`
+      + `<td class="kpl-sub" title="题材概念（仅参考，分组以左侧板块为准）· 名称来源：${r.bkNameSrc === 'mbl_same' ? '同日榜单' : r.bkNameSrc === 'mbl_prev' ? '前日榜单' : r.bkNameSrc === 'bid_plate' ? '竞价推送' : '无数据'}">${esc(String(r.bk_name || '').slice(0, 16) || '--')}</td></tr>`;
   }
   $('atStockTable').innerHTML = decorated.length ? html + '</tbody>'
     : '<tbody><tr><td class="empty">' + (sq ? '无匹配个股（搜索词无命中）'
-      : AT.doc ? ((sel && sel !== '__noboard__' && !rightRows.length) ? '该板块今日无试盘个股（板块存在但成员未出涨停价试盘单）' : '试盘列表为空（当日全市场无试盘个股属合法事实）')
+      : AT.doc ? ((sel && sel !== '__noboard__' && !rightRows.length) ? (AT.poolOnly ? '该板块今日无「MBL在池」个股（可取消勾选查看全部）' : '该板块今日无试盘个股（板块存在但成员未出涨停价试盘单）') : (AT.poolOnly ? '当日无「MBL在池」个股（掉池/榜外行已被过滤，可取消勾选查看全部）' : '试盘列表为空（当日全市场无试盘个股属合法事实）'))
       : '等待试盘日档到流') + '</td></tr></tbody>';
   // ── 页头统计/数据源行（fail-visible：降级/回退/缺失全部透出，不伪装实时）──
   const d = AT.doc || {};
@@ -10368,7 +10420,7 @@ function fkRender(){
   decorated.forEach((r, i) => {
     const t = parseInt(r.trend_state, 10);
     const arrow = t > 0 ? ' <span style="color:#dc2626">↑</span>' : t < 0 ? ' <span style="color:#16a34a">↓</span>' : '';
-    const nameHtml = '<span' + (r.name_red ? ' style="color:#dc2626" title="name_red 标志位（App 红名同款；疑涨停，语义未确认仅样式）"' : '')
+    const nameHtml = '<span' + (r.name_red ? ' style="color:#dc2626" title="App 红名标记（疑涨停，仅样式参考）"' : '')
       + '>' + esc(r.name || '--') + '</span>' + arrow;
     const codeHtml = '<div class="kpl-sub">' + esc(String(r.stock_id || '--'))
       + (r.peak_time ? ' <span class="badge" style="background:#fef3c7;color:#92400e;padding:0 4px;font-size:10px">' + esc(String(r.peak_time)) + '</span>' : '') + '</div>';
@@ -10377,7 +10429,7 @@ function fkRender(){
           '<div>' + esc(bn)
           + ((r.hot_boards || []).includes(bn) ? ' <span class="badge" style="background:#dc2626;color:#fff;padding:0 4px;font-size:10px">热</span>' : '')
           + '</div>').join('')
-      : '<span class="kpl-sub" title="上游未带精选板块（不猜不补）">--</span>';
+      : '<span class="kpl-sub" title="无精选板块数据">--</span>';
     html += `<tr><td class="kpl-uni">${i + 1}</td><td>${nameHtml}${codeHtml}</td>`
       + `<td class="kpl-uni">${r.strengthN != null ? kfmtNum(r.strengthN) : '--'}</td>`
       + `<td class="kpl-uni ${kcls(r.pctN)}">${fkPct(r.pctN)}</td>`
