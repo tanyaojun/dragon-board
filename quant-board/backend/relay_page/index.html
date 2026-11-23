@@ -5908,7 +5908,7 @@ function setView(key){
   if (main === DABAN_PAGE) kplFitHeight('#tab-kplstock .kpl-layout');   // 表格高度与浏览器页面底对齐（板块行情同款）
   if (main === 'kpllhb') kplLhbEnter(); else kplLhbLeave();   // 龙虎榜页签：进页即取双快照+开轮询
   if (main === 'kplreg') kplRegEnter();   // 监管风险页：进页取日档（2026-11-15 预登记）
-  if (main === 'kpltrial') atEnter(); else atLeave();   // 竞价试盘页签：进页即取日档+韭研打标链分组，60s 轮询
+  if (main === 'kpltrial') atEnter(); else atLeave();   // 竞价试盘页签：进页即取日档+韭研打标链分组，轮询间隔自适应（竞价窗口 3s / 窗口外 60s）
   if (main === 'kplfk') fkEnter(); else fkLeave();   // 最强风口页签：进页即取实时档，60s 轮询（历史选日=单发）
   if (main !== 'lianban' && SC.pollTimer){ clearInterval(SC.pollTimer); SC.pollTimer = null; }   // 对比页签轮询只在连板行情页内活
   if (main !== 'lianban' && WL.pollTimer){ clearInterval(WL.pollTimer); WL.pollTimer = null; }   // 盯盘页签轮询只在连板行情页内活
@@ -9843,12 +9843,25 @@ function atCanonical(n){ const m = (AT.rootMeta && AT.rootMeta.aliasMap) || {}; 
 function atIsEventBucket(n){ const b = (AT.rootMeta && AT.rootMeta.eventBuckets) || []; return b.includes(String(n || '').trim()); }
 function atEnter(){
   atLoad();
-  if (!AT.pollTimer) AT.pollTimer = setInterval(() => {
-    if (STATE.view !== 'kpltrial'){ clearInterval(AT.pollTimer); AT.pollTimer = null; return; }
-    if (!AT.loading) atLoad();
-  }, 60000);
+  if (!AT.pollTimer) AT.pollTimer = setInterval(atPollTick, 3000);   // 3s 心跳，实际间隔自适应（atPollInterval）
   atLiveEnter();   // 竞价实时过程区（socket 直采 pid=8，5s 本机轮询，零 KPL 外呼）
   kplFitHeight('#tab-kpltrial .kpl-layout');
+}
+// 轮询间隔自适应（2026-11-23 用户需求：60s 太慢，09:25 落库要 09:26 才能看到）：
+// 竞价窗口内（live 09:10-09:25 / frozen 09:25-09:35，当日）3s——撮合终值秒级可见；
+// 窗口外 60s（读口每次请求全量重派生，秒级耗时，固定 3s 会空转打满后端）。
+// 在途跳过（AT.loading）防慢派生堆积；心跳复用实时过程窗口判定。
+let atPollLast = 0;
+function atPollInterval(){
+  const phase = atLiveWindow();
+  return ((phase === 'live' || phase === 'frozen') && atLiveIsToday()) ? 3000 : 60000;
+}
+function atPollTick(){
+  if (STATE.view !== 'kpltrial'){ clearInterval(AT.pollTimer); AT.pollTimer = null; return; }
+  const now = Date.now();
+  if (now - atPollLast < atPollInterval()) return;   // 未到自适应间隔
+  atPollLast = now;
+  if (!AT.loading) atLoad();
 }
 function atLeave(){ if (AT.pollTimer){ clearInterval(AT.pollTimer); AT.pollTimer = null; } atLiveLeave(); }
 
