@@ -149,6 +149,8 @@ async def daban_list(pid_type: int = 8) -> JSONResponse:
     6=风向标 / 1=涨停池 / 2=炸板池 / 3=跌停池。
 
     数据源=socket 2103 订阅推送的最近快照（collector 缓存），非历史回看——历史走 /daban-list-history。
+    收场/collector 重启后快照缺席 → 回放本进程内最近好快照（cached 标记留痕；不入库，
+    8000 重启即失，历史回看仍走序列日档；2026-11-23 用户需求：9:30 后仍可看竞价过程）。
     pid_type=8 返回后合并竞价三字段投影（auction_bidding_facts，2026-11-19 用户裁决：
     净额/成交额/换手状态门，掉池股未公布不烘 0）；其余 pid 不碰。投影纯库读，
     入线程池不阻塞事件循环；失败降级留痕不阻断快照透传（§4.0）。
@@ -157,16 +159,54 @@ async def daban_list(pid_type: int = 8) -> JSONResponse:
         r = await _get_client().get(_UPSTREAM_HTTP + f"/api/kpl/daban-list?pid_type={pid_type}",
                                     timeout=10)
         payload = r.json()
+        replayed = False
+        if isinstance(payload, dict) and payload.get("ok") and payload.get("items"):
+            # 深拷贝 items（review P2-1）：后续 trio merge 原地覆写条目顶层字段，
+            # 浅拷贝会让缓存与响应共享 items 半烘状态且回放丢 census 披露
+            _DABAN_LIST_CACHE[pid_type] = {**payload,
+                                           "items": [dict(i) for i in payload["items"]]}
+        elif not (isinstance(payload, dict) and payload.get("ok")) and pid_type == 8:
+            # 回放仅限 pid8（review P2-3）：其余池页消费方无 cached 标记，
+            # 回放会静默抢占其存档回退披露
+            replay = _daban_list_replay(pid_type)
+            if replay is not None:
+                payload = replay
+                replayed = True
         if pid_type == 8 and isinstance(payload, dict) and payload.get("ok"):
+            # 回放载荷也走 merge（review P2-1）：纯库读幂等覆写，恢复 trioCensus/trioState 披露
             import time as _time
             date = str(payload.get("date") or _time.strftime("%Y-%m-%d"))
             payload = await asyncio.to_thread(_merge_trio_into_payload, payload, date)
-        return JSONResponse(content=payload, status_code=r.status_code)
+        # 回放替换 payload 时忽略上游错误码（review P2-2）：合法缓存数据不背上游状态码
+        return JSONResponse(content=payload, status_code=200 if replayed else r.status_code)
     except Exception as exc:
+        replay = _daban_list_replay(pid_type) if pid_type == 8 else None
+        if replay is not None:
+            return JSONResponse(content=replay, status_code=200)
         return JSONResponse(
             content={"ok": False, "degraded": True, "reason": f"kpl_upstream_unavailable: {exc}"},
             status_code=502,
         )
+
+
+# 2103 快照回放缓存（2026-11-23 用户需求）：pidType → 最近好快照（进程内存，不入库；
+# 8000 重启即失，历史回看仍走 /daban-list-history 与竞价序列日档）。
+# 日期守卫：缓存日期≠今日不回放（防隔日清晨昨日快照冒充实时）。
+_DABAN_LIST_CACHE: dict = {}
+
+
+def _shanghai_today() -> str:
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo
+    return _dt.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d")
+
+
+def _daban_list_replay(pid_type: int) -> dict | None:
+    cached = _DABAN_LIST_CACHE.get(pid_type)
+    if not cached or str(cached.get("date") or "") != _shanghai_today():
+        return None
+    return {**cached, "ok": True, "cached": True,
+            "cacheNote": "collector 内存快照缺席（采集重启/收场），回放 8000 进程内最近快照（不入库）"}
 
 
 def _merge_trio_into_payload(payload: dict, date: str) -> dict:

@@ -167,3 +167,67 @@ GET http://wzslinker.top/companys/api-auction.php?page=limit_up_bidding&date=YYY
 | 11-15 | api-auction.php ×3 | 扩窗深度探针（05-18→400 ×2、06-29 缓存读 dates[]；用户授权 120 日扩窗） |
 | 11-15 | api-auction.php ×48 | 107 日扩窗回填（1 发 dates[] 探针 + 47 新档，单发/日 ×2s 间隔，全 fetched:false 缓存读零 refresh；用户裁决授权。目标 120 日不可达→最大可得 100 交易日落库 9464 行。**事故与清理**：代理 dates[] 含 7 个假期冒充档（06-19 端午=06-18 数据、09-25 中秋=09-24、10-01..07 国庆=09-30，TDX 指数日历无棒 + 逐值/价格交叉证实），已全量归档 `data/backups/auction_trial_fake_holiday_docs_20261115.json` 后逐 _id 删除；教训：回填窗口必须取**交易日历 ∩ 代理 dates[]**，不得裸用 dates[]（官方脚本韭研轴天然免疫，tmp 变体裸用 dates[] 才暴露） |
 | 之后 | 盘中 ≤1 发/日（TTL ≥60s）+ 盘后历史补拉宽预算 | 与页面轮询节奏一致，不高于正常用户 |
+## 7. tick 级历史竞价探针定案（2026-11-21，用户授权「探针扫一下」）
+
+> 触发：11-19 八只 T+1 验证负超额（-7.82%，胜率 2/8）→ 判据体系全面重审
+> （纯方案讨论）→ 用户指示探 WzsLinker 是否有 tick 级历史全量。
+
+### 7.1 结论
+
+**tick 级历史竞价数据可得，路径=KPL 直连 `StockL2History/GetStockBid`（非
+WzsLinker）**。WzsLinker 仅缓存 limit_up_bidding/auction_analysis 两个日档页
+（api-proxy.php 通用代理不透传 L2 族，实测 400 Invalid endpoint）。
+
+### 7.2 合同（App 源码定案 + 探针实证，红线 9 流程）
+
+- 源码：`main_src/sources/defpackage/j00.java:1025 t1()` =
+  `D1("StockL2History","GetStockBid","StockID",code,"Day",date)`（实时=
+  StockL2Data 无 Day）；回调 `px0.java:2069`（「历史集合竞价数据获取成功」）
+  → 解析 `sa.java:1095 l()`。同族历史接口：GetStockDaDanTrend（大单趋势）/
+  GetStockDuiDaoTrend（对倒趋势）/GetStockBsvolume（买卖量）。
+- 探针：POST apphis `a=GetStockBid&c=StockL2History&StockID&Day` + 五件套
+  （apiv=w48/VerSion=6.3.20.2/PhoneOSNew=1/Red=0）+ 凭据，errcode=0。
+- 载荷：`{bid:[[HH:MM,价格,涨跌flag,量(手)],…], preclose_px, hprice, lprice,
+  openpx, flag, time}`；bid 数组序=时序，**时间串分钟级无秒**；
+  量×100×价格=撮合金额（sa.l 第三曲线）。
+
+### 7.3 实测三发（证据归档 data/backups/probe/wz_tick_probe_20261121/）
+
+| 探针 | 结果 |
+|---|---|
+| 603687@2026-11-13 | 200 点（20 点/分=3s 级密度），09:15→09:24 |
+| 002579@2026-11-20 | 68 点（~7 点/分，变密度）；价格与 socket 逐点吻合（首点 pct 10.025 vs socket 10.0247；09:24 谷 1.068 vs socket 1.0682）|
+| 603687@2026-07-06 | 141 点——**历史深度至少 4.5 个月**（WzsLinker dates[] 最早日），更深未探 |
+
+### 7.4 语义差异（关键，接线前必读）
+
+1. **bid=撮合侧（虚拟撮合价+撮合量），非 socket 委买侧**：002579 首点
+   9226 手×100×13.39=1235 万 ≠ socket 委买额 14175 万；末点 09:24 撮合额
+   3319 万 ≈ socket 09:25 竞价额 3764 万（同维度差 1 分钟）。**dd（委买撤幅）
+   不可从 HTTP 重建**；pct 时间线/撮合额加速度（amtAccel 原料）可完整重建。
+2. **止于 09:24，无 09:25 终撮合帧**——pct0925 终值仍需 MBL 日档。
+3. **补洞价值实锤**：002579 socket 档案 09:20-09:23 缺 4 分钟（采集断流），
+   HTTP 该段完整（7/7/6/7 点）——历史回填可修复 socket 缺口。
+4. openpx=preclose_px（002579 实测 12.17=昨收，非开盘 12.48）——字段语义
+   存疑不消费（红线：不猜语义）；flag/time 为数据生成态元信息。
+5. 密度可变（20 点/分 vs 7 点/分）：疑似变化帧采样，非固定 3s 全量；
+   分钟级时间串+数组序足够形态重建（openTs 精度降为分钟）。
+
+### 7.5 对判据重审的含义（方案讨论输入）
+
+- **金额派判据历史全量可验证**：撮合额时间线（HTTP）+ jj_amount/板块
+  （MBL 日档 100 日）→ amtAccel/板块相对强度可回填任意历史日。
+- **形态派核心原料 dd 仅 socket 有**（委买侧），但 lock 塌方守卫的全窗撤幅
+  =(max_amount−last_amount)/max_amount **可用 MBL 日档六字段近似重建**；
+  absorb 主门 dd（打开后回落）需 openZl 时点值，日档不可精确重建。
+- 回填预算量级：每股每日 1 发；全宇宙×100 日≈1.8 万发（QPS≤1 约 5 小时）
+  ——须按策略裁剪（池内股/候选股/锚点股），预算另登记裁决。
+
+### 7.6 预算台账（本轮探针）
+
+| 目标 | 发数 | 性质 |
+|---|---|---|
+| WzsLinker 静态 JS×2 + 页面 HTML×2（404）+ root×1 | 5 | 合同逆向，零上游 |
+| WzsLinker api-auction.php auction_analysis@11-13 | 1 | 缓存读 fetched:false |
+| WzsLinker api-proxy.php GetStockBid | 1 | 400 拒（白名单不透传 L2） |
+| KPL apphis GetStockBid | 3 | 603687@11-13 / 002579@11-20 / 603687@07-06，≥2s 间隔单发无重试 |

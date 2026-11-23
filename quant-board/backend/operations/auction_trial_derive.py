@@ -40,6 +40,8 @@
   09:23 后无帧→None）。三项均帧缺→None 不硬判（历史日 zt_buy_amount/
   bidding_pct 在场即可算，bidding_amount 缺只影响 amtAccel/amtTail）
 - price/percent     = 末帧 price/pct（竞价观测值）
+- amt0920          = 09:20 撤单截止后首个观测帧的委买额（观测值；09:20 前无帧→
+  None，不补 0；实时过程表「20分后委买额」列原料，2026-11-23 用户需求）
 - circulated_value  = 末帧 real_float（bid 口径实际流通，≠Wzs 历史口径，披露）
 - pre_percent       = None（昨涨幅无零外呼本地源：日线需外呼，读侧红线 9 禁；
   如需补齐走采集路径预登记，docs §7.15）
@@ -158,6 +160,15 @@ def _pct_tail_delta(pct_seq: dict) -> float | None:
     if start is None:
         return None
     return pct_seq[keys[-1]] - start
+
+
+def _amt0920(zl_seq: dict) -> float | None:
+    """09:20 撤单截止后首个观测帧的委买额（观测值，缺帧如实 None，不补 0）。
+    实时过程表「20分后委买额」列原料（2026-11-23 用户需求）。"""
+    for hm in sorted(zl_seq):
+        if hm >= "09:20:00":
+            return zl_seq[hm]
+    return None
 
 
 def _peak_frame_features(zb_seq: list, amt_seq: dict) -> dict:
@@ -549,6 +560,7 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             "first_add": first_add,
             "max_amount": _f(mx.get("zt_buy_amount")) if mx else None,
             "last_amount": last_amount,
+            "amt0920": _amt0920(zl_tl.get(code) or {}),
             "maxBidPct": maxp,
             "amtAccel": acc,
             "amtTail": amt_tail,

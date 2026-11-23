@@ -355,6 +355,31 @@ def test_derive_equivalence_row_basis_math():
     assert wzs["limit"] == drv["limit"] == 10.0
 
 
+def test_derive_amt0920():
+    """amt0920（2026-11-23 用户需求：实时过程表「20分后委买额」列原料）＝09:20 撤单
+    截止后首个观测帧委买额（观测值）；09:20 前无帧→None 不补 0。"""
+    import datetime as dt
+    TZ = dt.timezone(dt.timedelta(hours=8))
+    def _doc_at(stamps):   # stamps=[(时,分,秒, zt_buy_amount)]
+        return {"_id": "2026-11-23", "ticks": [
+            _tick(dt.datetime(2026, 11, 23, h, m, s, tzinfo=TZ).timestamp(),
+                  [{"s": "605255", "bidding_pct": 4.0, "bidding_amount": 1.0e6,
+                    "bidding_turnover": 0.1, "zt_buy_amount": zb}])
+            for (h, m, s, zb) in stamps]}
+    # 常规：09:19:59 可撤期不取，09:20:03 首帧取值，后续帧不覆盖
+    doc = _doc_at([(9, 19, 59, 5.0e6), (9, 20, 3, 6.5e6), (9, 21, 0, 7.0e6)])
+    rows, _ = M.derive_trial_rows_from_series(FakeSeriesDb(doc, _mbl_rows()), "2026-11-23")
+    assert rows["605255"]["amt0920"] == 6.5e6
+    # 恰好 09:20:00 整点帧即取（>= 截止）
+    doc = _doc_at([(9, 19, 30, 4.0e6), (9, 20, 0, 5.5e6)])
+    rows, _ = M.derive_trial_rows_from_series(FakeSeriesDb(doc, _mbl_rows()), "2026-11-23")
+    assert rows["605255"]["amt0920"] == 5.5e6
+    # 全帧在 09:20 前 → None（不补 0）
+    doc = _doc_at([(9, 16, 0, 3.0e6), (9, 19, 59, 4.0e6)])
+    rows, _ = M.derive_trial_rows_from_series(FakeSeriesDb(doc, _mbl_rows()), "2026-11-23")
+    assert rows["605255"]["amt0920"] is None
+
+
 def test_derive_filters_late_ticks():
     """迟到 tick 防御：09:27 后 tick（冻结后/连续竞价 regime）不进派生，计数留痕。
 

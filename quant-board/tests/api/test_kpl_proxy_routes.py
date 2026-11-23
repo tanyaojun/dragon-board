@@ -58,6 +58,7 @@ def client(monkeypatch):
     _FakeAsyncClient.fail_with = None
     monkeypatch.setattr(kpl_proxy_routes.httpx, "AsyncClient", _FakeAsyncClient)
     kpl_proxy_routes._SHARED_CLIENT = None  # 共享客户端重建（否则跨测试复用真客户端）
+    kpl_proxy_routes._DABAN_LIST_CACHE.clear()  # 快照回放缓存隔离（跨测试不漏）
     app = FastAPI()
     app.include_router(kpl_proxy_routes.router)
     return TestClient(app)
@@ -304,6 +305,76 @@ def test_zt_reasons_upstream_unavailable_structured_502(client):
     assert r.status_code == 502
     body = r.json()
     assert body["ok"] is False and "kpl_upstream_unavailable" in body["reason"]
+
+
+def test_daban_list_snapshot_replay_after_collector_restart(client):
+    """2103 快照回放（2026-11-23 用户需求）：collector 快照缺席（收场/重启）→
+    回放 8000 进程内最近好快照（cached 标记留痕，不入库）；当日多拉一次后快照更新。"""
+    _FakeAsyncClient.responses = [
+        _FakeResponse({"ok": True, "pid_type": 8, "date": kpl_proxy_routes._shanghai_today(),
+                       "max_size": 1, "items": [{"stock_id": "002771", "name": "真视通"}]})]
+    r1 = client.get("/api/kpl/daban-list", params={"pid_type": 8})
+    assert r1.json()["ok"] is True and "cached" not in r1.json()
+    _FakeAsyncClient.responses = [
+        _FakeResponse({"ok": False, "degraded": True, "reason": "no_daban_list_snapshot"})]
+    r2 = client.get("/api/kpl/daban-list", params={"pid_type": 8})
+    body = r2.json()
+    assert r2.status_code == 200 and body["ok"] is True and body["cached"] is True
+    assert body["items"][0]["stock_id"] == "002771" and "回放" in body["cacheNote"]
+    # 回放也走 trio merge（review P2-1）：census/State 披露不因回放丢失（纯库读幂等）
+    assert "trioState" in body
+
+
+def test_daban_list_replay_status_200_on_upstream_error(client):
+    """回放忽略上游错误码（review P2-2）：上游非 200 + ok:false JSON →
+    合法缓存数据以 200 回放，不被消费方当 HTTP 错误丢弃。"""
+    kpl_proxy_routes._DABAN_LIST_CACHE[8] = {
+        "ok": True, "pid_type": 8, "date": kpl_proxy_routes._shanghai_today(),
+        "max_size": 1, "items": [{"stock_id": "603030"}]}
+    _FakeAsyncClient.responses = [
+        _FakeResponse({"ok": False, "degraded": True, "reason": "boom"}, status_code=500)]
+    r = client.get("/api/kpl/daban-list", params={"pid_type": 8})
+    body = r.json()
+    assert r.status_code == 200 and body["ok"] is True and body["cached"] is True
+
+
+def test_daban_list_replay_pid8_only(client):
+    """回放门控仅 pid8（review P2-3）：其余池页消费方无 cached 标记且有自己的
+    存档回退披露，回放抢占会静默窄化披露面 → 其余 pid 降级原样透传。"""
+    kpl_proxy_routes._DABAN_LIST_CACHE[1] = {
+        "ok": True, "pid_type": 1, "date": kpl_proxy_routes._shanghai_today(),
+        "max_size": 1, "items": [{"stock_id": "000525"}]}
+    _FakeAsyncClient.responses = [
+        _FakeResponse({"ok": False, "degraded": True, "reason": "no_daban_list_snapshot"})]
+    r = client.get("/api/kpl/daban-list", params={"pid_type": 1})
+    body = r.json()
+    assert body["ok"] is False and body["reason"] == "no_daban_list_snapshot"
+    assert "cached" not in body
+
+
+def test_daban_list_replay_date_guard(client):
+    """回放日期守卫：缓存日期≠今日不回放（防隔日清晨昨日快照冒充实时）→ 降级原样透传。"""
+    kpl_proxy_routes._DABAN_LIST_CACHE[8] = {
+        "ok": True, "pid_type": 8, "date": "2000-01-01", "max_size": 1,
+        "items": [{"stock_id": "000001"}]}
+    _FakeAsyncClient.responses = [
+        _FakeResponse({"ok": False, "degraded": True, "reason": "no_daban_list_snapshot"})]
+    r = client.get("/api/kpl/daban-list", params={"pid_type": 8})
+    body = r.json()
+    assert body["ok"] is False and body["reason"] == "no_daban_list_snapshot"
+    assert "cached" not in body
+
+
+def test_daban_list_upstream_down_replay(client):
+    """collector 不可达（连接拒绝）但当日缓存在场 → 回放而非 502（收场后 9:30+ 可看）。"""
+    kpl_proxy_routes._DABAN_LIST_CACHE[8] = {
+        "ok": True, "pid_type": 8, "date": kpl_proxy_routes._shanghai_today(),
+        "max_size": 1, "items": [{"stock_id": "603030"}]}
+    _FakeAsyncClient.fail_with = OSError("connection refused")
+    r = client.get("/api/kpl/daban-list", params={"pid_type": 8})
+    body = r.json()
+    assert r.status_code == 200 and body["ok"] is True and body["cached"] is True
+    assert body["items"][0]["stock_id"] == "603030"
 
 
 def test_daban_list_upstream_unavailable_structured_502(client):

@@ -389,7 +389,7 @@
   .kpl-up{color:var(--red)}
   .kpl-down{color:var(--green)}
   /* 承接度色档（2026-11-21 用户需求；同日二次：掉池绿取消；同日四次：红加额门槛）：
-     10-30 且竞价成交额>3000万 红(kpl-up)/MBL 全程在池黄/其他默认黑 */
+     10-30 且竞价成交额>2000万 红(kpl-up)/全程在池黄/其他默认黑 */
   .at-accept-inpool{color:var(--amber)}
   /* 个股行情页模式按钮（2026-11-08 用户需求：集合竞价/即将涨停/风向标/涨停池/炸板池/跌停池六页合并，
      右个股列表左上方按钮切换；选中态=当前模式 KPL.dabanView） */
@@ -795,15 +795,6 @@
         <input type="date" id="atDate" onchange="atDateChange()">
         <button onclick="atBackToLatest()">回最新</button>
       </div>
-      <div class="card" id="atLiveCard" style="padding:10px 12px;margin-bottom:10px;display:none">
-        <h3 style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
-          <span class="kpl-sub">竞价实时过程（socket 直采 · 2103 pid=8 集合竞价）</span>
-          <span class="kpl-sub" id="atLivePhase" style="font-weight:400"></span>
-          <span style="flex:1"></span>
-          <span class="kpl-sub" id="atLiveMeta" style="font-weight:400"></span>
-        </h3>
-        <div class="kpl-wrap" style="max-height:260px"><table id="atLiveTable"></table></div>
-      </div>
       <div class="kpl-layout">
         <div class="card" style="padding:10px 12px">
           <input class="lg-filter" id="atPlateSearch" style="margin:0 0 8px" placeholder="过滤板块…" oninput="atRender()">
@@ -811,12 +802,22 @@
         </div>
         <div class="card" style="padding:10px 12px">
           <h3 style="margin-bottom:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <span class="kpl-sub" id="atStockTitle" style="font-weight:400">个股列表</span>
-            <label class="kpl-sub" style="margin-left:12px;display:inline-flex;gap:4px;align-items:center;font-weight:400;cursor:pointer" title="只显示竞价全程在池至 09:25 撮合的个股；掉池与榜外个股不显示"><input type="checkbox" id="atPoolOnly" checked onchange="AT.poolOnly=this.checked;AT.stockPage=0;atRender()">只看MBL在池</label>
-            <input class="lg-filter" id="atStockSearch" style="margin-left:auto;width:180px" placeholder="搜索名称/代码…" oninput="AT.stockPage=0;atRender()">
-            <span id="atStockPager" style="display:inline-flex;gap:8px;align-items:center;font-weight:400"></span>
+            <span class="kpl-modebtns">
+              <button class="kpl-modebtn on" id="atViewTrial" onclick="atSetView('trial')">试盘个股</button>
+              <button class="kpl-modebtn" id="atViewLive" onclick="atSetView('live')">实时过程</button>
+            </span>
+            <span id="atStockCtrls" style="display:inline-flex;align-items:center;gap:8px;flex:1;flex-wrap:wrap;min-width:0">
+              <span class="kpl-sub" id="atStockTitle" style="font-weight:400">个股列表</span>
+              <label class="kpl-sub" style="display:inline-flex;gap:4px;align-items:center;font-weight:400;cursor:pointer" title="只显示竞价全程在池至 09:25 撮合的个股；掉池与榜外个股不显示"><input type="checkbox" id="atPoolOnly" checked onchange="AT.poolOnly=this.checked;AT.stockPage=0;atRender()">MBL在池</label>
+              <input class="lg-filter" id="atStockSearch" style="margin-left:auto;width:180px" placeholder="搜索名称/代码…" oninput="AT.stockPage=0;atRender()">
+              <span id="atStockPager" style="display:inline-flex;gap:8px;align-items:center;font-weight:400"></span>
+            </span>
           </h3>
-          <div class="kpl-wrap"><table id="atStockTable"></table></div>
+          <div id="atLiveHead" style="display:none;align-items:center;gap:8px;margin-bottom:6px">
+            <span class="kpl-sub" id="atLivePhase" style="font-weight:400"></span>
+            <span class="kpl-sub" id="atLiveMeta" style="font-weight:400;margin-left:auto"></span>
+          </div>
+          <div class="kpl-wrap"><table id="atStockTable"></table><table id="atLiveTable" style="display:none"></table></div>
         </div>
       </div>
     </div>
@@ -9824,8 +9825,8 @@ async function kplFetchBreadthHist(date){
 //   承接度＝竞价成交额÷峰值额（前端派生百分比，2026-11-21 用户需求；分子/分母任一缺失
 //   或峰值额为 0 → '--'，不补零不封顶）；原「涨幅」列（percent）同日删除。
 //   承接度色档（2026-11-21 二次需求；同日三次掉池绿取消；四次红加额门槛）：
-//   10≤v≤30 且竞价成交额>3000万 红；其余 MBL
-//   全程在池（jjSource=mbl_terminal 且 end_time=09:25:00 在池至撮合）黄；其他默认黑。
+//   10≤v≤30 且竞价成交额>2000万 红；其余全程
+//   在池（end_time=09:25:00 在池至撮合，终值来源不限）黄；其他默认黑。
 //   「只看MBL在池」过滤（同日三次需求，默认开）：仅保留 atMblInPool 行，掉池与
 //   MBL 榜外补源不显示；取消勾选恢复全量（掉池行字体不再绿）。
 // 默认序与分页（2026-11-21 用户需求）：右表默认峰值额降序 + 每页 20 行客户端分页
@@ -9833,7 +9834,7 @@ async function kplFetchBreadthHist(date){
 const AT = {doc: null, dates: [], nameMiss: 0, boardMiss: 0, boardMeta: null, unmapped: [], rootMeta: null,
             prevPctMiss: 0, priceMiss: 0, trialState: null,
             loading: false, error: null, fb: null, seq: 0, pollTimer: null,
-            sel: '', stockPage: 0, poolOnly: true, boardSort: {key: 'amt', dir: -1}, stockSort: {key: 'maxN', dir: -1},
+            sel: '', stockPage: 0, poolOnly: true, listView: 'trial', boardSort: {key: 'amt', dir: -1}, stockSort: {key: 'maxN', dir: -1},
             codeBoards: {}, jy: {doc: null, error: null, fb: null}};
 function atCode6(c){ const m = String(c || '').match(/(\d{6})\s*$/); return m ? m[1] : ''; }
 // 粗桶口径统一（2026-11-14 用户确认）：当日打标分组名同义归一（aliasMap 由读口
@@ -9881,15 +9882,10 @@ function atLiveIsToday(){
   return sel === today;
 }
 async function atLiveTick(){
-  const card = $('atLiveCard');
   const phase = atLiveWindow();
-  if (phase === 'ended' || !atLiveIsToday() || STATE.view !== 'kpltrial'){
-    if (phase === 'ended' && AT.live.data){ atLiveRender(); }   // 收场后最后帧定格展示到 09:35
-    else { card.style.display = 'none'; }
-    if (phase === 'ended'){ atLiveLeave(); }
-    return;
-  }
-  card.style.display = '';
+  if (STATE.view !== 'kpltrial') return;
+  if (phase === 'ended'){ atLiveLeave(); }   // 收场：本轮单次拉取定格，停轮询
+  if (!atLiveIsToday()){ atLiveRender(); return; }   // 历史日：占位提示，不拉取
   if (AT.live.fetching) return;
   AT.live.fetching = true;
   const seq = ++AT.live.seq;
@@ -9902,51 +9898,94 @@ async function atLiveTick(){
   AT.live.err = (r && (r.ok === false || r.degraded)) ? (r.reason || r.error || '读口降级') : null;
   atLiveRender();
 }
+// 列表视图切换（2026-11-23 用户需求）：实时过程与试盘个股合并同一容器，按钮切换；
+// 控件随视图互斥显隐（poolOnly/搜索/分页仅属试盘个股视图）
+function atSetView(v){
+  AT.listView = v;
+  const trial = v === 'trial';
+  $('atViewTrial').classList.toggle('on', trial);
+  $('atViewLive').classList.toggle('on', !trial);
+  // display 用显式值（review P2-4）：赋 '' 会摧毁行内 display 声明，
+  // atStockCtrls 退化为 inline 丢 gap/flex:1 右对齐、atLiveHead 丢 flex 布局
+  $('atStockCtrls').style.display = trial ? 'inline-flex' : 'none';
+  $('atStockTable').style.display = trial ? '' : 'none';
+  $('atLiveTable').style.display = trial ? 'none' : '';
+  $('atLiveHead').style.display = trial ? 'none' : 'flex';
+  if (!trial) atLiveTick();
+}
 function atLiveRender(){
-  const card = $('atLiveCard');
-  if (!card || card.style.display === 'none') return;
+  if (AT.listView !== 'live' || STATE.view !== 'kpltrial') return;
   const phase = atLiveWindow();
   const r = AT.live.data;
+  const tbl = $('atLiveTable');
+  const emptyRow = msg => { tbl.innerHTML = '<tbody><tr><td class="empty">' + msg + '</td></tr></tbody>'; };
+  if (!atLiveIsToday()){
+    $('atLivePhase').textContent = '';
+    $('atLiveMeta').textContent = '';
+    emptyRow('实时过程仅当日有效（当前查看历史日档）');
+    return;
+  }
   const phaseCn = {pre: '等待 09:15 集合竞价', live: '● 竞价进行中（09:25 冻结）',
                    frozen: '已冻结（09:25）· 最终竞价态', ended: '已收场'}[phase] || '';
   $('atLivePhase').textContent = phaseCn;
-  const tbl = $('atLiveTable');
   if (!r || r.ok === false || r.degraded){
     $('atLiveMeta').textContent = '读口降级：' + (AT.live.err || '未知');
-    tbl.innerHTML = '';
+    emptyRow('读口降级：' + (AT.live.err || '未知'));
     return;
   }
   const items = (r.items || []).slice();
   // bidding_pct 降序（竞价涨幅）；缺值后置
   items.sort((a, b) => (atNum(b.bidding_pct) ?? -Infinity) - (atNum(a.bidding_pct) ?? -Infinity));
-  const trialCodes = new Set(atRows().map(x => x.code6));
-  const fmtYi = v => { const n = atNum(v); return n == null ? '--' : (n / 1e8).toFixed(2) + '亿'; };
+  // 20分后委买额原料 = 试盘行 amt0920（09:20 撤单截止后首观测帧委买额，
+  // auction_trial_derive 单源派生）；仅当日试盘档在场时启用（跨日回退档
+  // 不得冒充当日实时值，fail-visible）；试盘档✔列已删（2026-11-23 用户需求）
+  const todayKey = (() => { const n = new Date(); return n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0') + '-' + String(n.getDate()).padStart(2, '0'); })();
+  const amt0920Map = {};
+  if (AT.doc && AT.doc.tradingDate === todayKey){
+    for (const [k, v] of Object.entries((AT.doc && AT.doc.rows) || {})) amt0920Map[atCode6(k)] = v.amt0920;
+  }
+  // 金额单位（2026-11-23 用户需求）：≥1亿 显 x.xx亿；<1亿 显万（整万不带小数，
+  // 否则一位小数；负值同式）
+  const fmtYi = v => { const n = atNum(v); if (n == null) return '--';
+    if (Math.abs(n) >= 1e8) return (n / 1e8).toFixed(2) + '亿';
+    const w = n / 1e4;
+    return (Math.abs(w - Math.round(w)) < 1e-9 ? String(Math.round(w)) : w.toFixed(1)) + '万'; };
   const fmtNum = v => { const n = atNum(v); return n == null ? '--' : String(n); };
   const fmtPct = v => { const n = atNum(v); return n == null ? '--' : n.toFixed(2) + '%'; };
   const cls = v => { const n = atNum(v); return n == null ? '' : (n > 0 ? 'kpl-up' : (n < 0 ? 'kpl-down' : '')); };
+  // 列头 tooltip 只显业务语义（工程口径沉本注释）
+  const HS = [
+    ['代码', ''], ['名称', ''], ['竞价涨幅', ''], ['竞价成交额', ''],
+    ['竞价换手', '竞价期间累计换手率（%）（竞价页披露值）'],
+    ['竞价净额', ''], ['委买额', ''],
+    ['20分后委买额', '09:20 撤单截止后首个观测帧的委买额（申报不可撤后的承接读数；09:20 前或序列缺席显 --）'],
+    ['板块', ''], ['实际流通', '实际流通市值（竞价页披露口径，≠总流通市值）'],
+  ];
   let html = '<thead><tr>'
-    + ['代码', '名称', '竞价涨幅', '竞价成交额', '竞价净额', '委买额', '板块', '流通市值', '试盘档'].map(h => `<th>${h}</th>`).join('')
+    + HS.map(([h, tip]) => `<th${tip ? ` title="${tip}"` : ''}>${h}</th>`).join('')
     + '</tr></thead><tbody>';
   for (const it of items){
     const c6 = String(it.stock_id || '').slice(-6);
-    const inTrial = trialCodes.has(c6);
     html += `<tr>`
       + `<td>${esc(c6)}</td>`
       + `<td>${esc(it.name || '')}</td>`
       + `<td class="${cls(it.bidding_pct)}">${fmtPct(it.bidding_pct)}</td>`
       + `<td>${fmtYi(it.bidding_amount)}</td>`
+      + `<td>${fmtPct(it.bidding_turnover)}</td>`
       + `<td>${fmtYi(it.bidding_net)}</td>`
       + `<td>${fmtYi(it.zt_buy_amount)}</td>`
+      + `<td>${fmtYi(amt0920Map[c6])}</td>`
       + `<td>${esc(it.plate || '--')}</td>`
       + `<td>${fmtYi(it.real_float)}</td>`
-      + `<td>${inTrial ? '<span style="color:var(--ok,#4ade80)">✔</span>' : ''}</td>`
       + `</tr>`;
   }
-  html += '</tbody>';
+  html += items.length ? '</tbody>'
+    : '<tr><td class="empty" colspan="10">暂无个股试盘单（竞价未开始或推送缺席）</td></tr></tbody>';
   tbl.innerHTML = html;
   const now = new Date();
   const mm = String(now.getMinutes()).padStart(2, '0'), ss = String(now.getSeconds()).padStart(2, '0');
   $('atLiveMeta').textContent = `${items.length} 只 · 本机快照 ${now.getHours()}:${mm}:${ss}`
+    + (r.cached ? ' · 盘后缓存回放（collector 快照缺席）' : '')
     + (phase === 'live' ? ' · 距冻结 ' + Math.max(0, (9 * 60 + 25) - (now.getHours() * 60 + now.getMinutes())) + ' 分' : '');
 }
 function atDateChange(){ AT.sel = ''; atLoad(); kplRenderMarketKpi(); }   // KPI 卡跟随选日（历史分支内部拉指数/涨跌家数历史帧）
@@ -10013,14 +10052,18 @@ function atBoardModel(){
   return {boards, unboarded};
 }
 function atNum(v){ const n = typeof v === 'number' ? v : parseFloat(v); return Number.isFinite(n) ? n : null; }
-// MBL 在池判定（「只看MBL在池」过滤与黄色档共用单源）：撮合终值在场 + 末帧=09:25:00（在池至撮合）
-function atMblInPool(r){ return r.jjSource === 'mbl_terminal' && String(r.end_time || '') === '09:25:00'; }
-// 承接度色档：红=10-30 区间且竞价成交额>3000万（2026-11-21 四次需求加额门槛，
-// 额缺失不满足红条件→落黄/黑）；黄=MBL 全程在池；掉池绿已取消（三次需求）；
+// 在池判定（「只看MBL在池」过滤与黄色档共用单源）：池态判别只看 end_time
+// （序列末帧 capped：≥09:25 归一 09:25:00＝在池至撮合；早于＝掉池早退时刻披露）——
+// 终值来源（mbl_terminal／tencent_open 兑底）不影响池态。2026-11-23 BUG 修复：
+// 旧判别式绑死 jjSource==='mbl_terminal'，当日权威源走腾讯兑底时全滤空（勾选后无数据）。
+function atMblInPool(r){ return String(r.end_time || '') === '09:25:00'; }
+// 承接度色档：红=10-30 区间且竞价成交额>2000万（2026-11-21 四次需求加额门槛，
+// 2026-11-23 五次需求下调至 2000万；额缺失不满足红条件→落黄/黑）；黄=全程在池；
+// 掉池绿已取消（三次需求）；
 // 时点缺失不猜池态→默认黑（fail-visible）
 function atAcceptCls(v, r){
   if (v == null) return '';
-  if (v >= 10 && v <= 30 && r.jjAmtN != null && r.jjAmtN > 30000000) return 'kpl-up';
+  if (v >= 10 && v <= 30 && r.jjAmtN != null && r.jjAmtN > 20000000) return 'kpl-up';
   if (atMblInPool(r)) return 'at-accept-inpool';
   return '';
 }
@@ -10148,8 +10191,8 @@ function atRender(){
   if (sq) rightRows = rightRows.filter(r =>
     (String(r.code || '') + String(r.name || '') + String(((AT.codeBoards[r.code6] || []).join('·')) || '')).toLowerCase().includes(sq));
   if (AT.poolOnly) rightRows = rightRows.filter(atMblInPool);   // 只看MBL在池（2026-11-21 用户需求，默认开）
-  $('atStockTitle').textContent = sel === '__noboard__' ? '未分板块 · 试盘个股'
-    : sel ? sel + ' · 试盘个股' : '全部 · 试盘个股（点左侧板块筛选）';
+  $('atStockTitle').textContent = sel === '__noboard__' ? '未分板块'
+    : sel ? sel + '板块' : '全部';
   const decorated = rightRows.map(r => {
     return {...r, jjPctN: atNum(r.jj_percent), jjTurN: atNum(r.jj_turnover),
             jjAmtN: atNum(r.jj_amount), priceN: atNum(r.price),
@@ -10204,7 +10247,7 @@ function atRender(){
     + lbThSort('开盘涨幅', 'openPctN', AT.stockSort, 'atStockSortBy')
     + lbThSort('竞价换手', 'jjTurN', AT.stockSort, 'atStockSortBy')
     + lbThSort('竞价成交额', 'jjAmtN', AT.stockSort, 'atStockSortBy')
-    + lbThSort('承接度', 'acceptN', AT.stockSort, 'atStockSortBy', '承接度＝竞价成交额÷峰值额×100%；无数据显 --。色档：10-30 且竞价成交额>3000万 红／全程在池至 09:25 撮合黄／其他黑。')
+    + lbThSort('承接度', 'acceptN', AT.stockSort, 'atStockSortBy', '承接度＝竞价成交额÷峰值额×100%；无数据显 --。色档：10-30 且竞价成交额>2000万 红／全程在池至 09:25 撮合黄／其他黑。')
     + lbThSort('试盘开始', 'start', AT.stockSort, 'atStockSortBy')
     + lbThSort('试盘结束', 'end', AT.stockSort, 'atStockSortBy')
     + lbThSort('首开额', 'firstN', AT.stockSort, 'atStockSortBy')
@@ -10226,7 +10269,7 @@ function atRender(){
       + `<td class="kpl-uni ${kcls(r.openPctN)}" title="开盘涨幅＝09:25 撮合开盘价相对昨收；无撮合数据时按当日开盘价推算${r.openPrN != null ? '（开盘价 ' + r.openPrN + '）' : ''}">${atPct(r.openPctN)}</td>`
       + `<td class="kpl-uni" title="${atDerived ? '竞价换手＝09:25 撮合成交量占流通股本比例；无撮合公布时按成交额÷流通市值估算' : '竞价换手＝试盘结束时点的撮合换手率'}">${atPct(r.jjTurN)}</td>`
       + `<td class="kpl-uni" title="${atDerived ? '竞价成交额＝09:25 撮合成交金额；掉池股为掉池前最后观测值' : '竞价成交额＝试盘结束时点的撮合成交金额'}">${r.jjAmtN != null ? kfmtAmt(r.jjAmtN) : '--'}</td>`
-      + `<td class="kpl-uni ${r.acceptCls}" title="承接度＝竞价成交额÷峰值额×100%（峰值额＝竞价期间委买金额最高值）；无数据显 --，可超 100%。色档：10-30 且竞价成交额>3000万 红；全程在池至 09:25 撮合黄；其他黑。">${atPct(r.acceptN)}</td>`
+      + `<td class="kpl-uni ${r.acceptCls}" title="承接度＝竞价成交额÷峰值额×100%（峰值额＝竞价期间委买金额最高值）；无数据显 --，可超 100%。色档：10-30 且竞价成交额>2000万 红；全程在池至 09:25 撮合黄；其他黑。">${atPct(r.acceptN)}</td>`
       + `<td class="kpl-uni"${atDerived ? ' title="试盘开始＝首次观测到试盘单的时间"' : ''}>${esc(String(r.start_time || '--'))}</td>`
       + `<td class="kpl-uni"${atDerived ? ' title="试盘结束＝最后观测到试盘单的时间（09:25 为在池至撮合）"' : ''}>${esc(String(r.end_time || '--'))}</td>`
       + `<td class="kpl-uni" title="${esc(amtTip('firstN'))}">${r.firstN != null ? kfmtAmt(r.firstN) : '--'}</td>`
