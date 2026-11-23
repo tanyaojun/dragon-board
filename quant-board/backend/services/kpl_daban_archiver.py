@@ -1608,6 +1608,9 @@ def derive_stock_series_facts(ticks: list[dict]) -> dict[str, dict]:
     return out
 
 
+from backend.services.kpl_series_compaction import load_series_ticks_from_archive
+
+
 def load_bidding_series(db: Any, date: str, *, codes_only: bool = False) -> dict[str, Any] | None:
     """竞价序列日档读（纯库读；2026-11-19 逐 tick 文档化后唯一读口）。
 
@@ -1636,6 +1639,11 @@ def load_bidding_series(db: Any, date: str, *, codes_only: bool = False) -> dict
             return out_meta
         return meta
     q = {"date": date, "it": {"$exists": True}}   # 排除日 meta（meta 无 it 字段）
+    # 分层读穿（2026-11-23）：tick 文档缺席（已压缩/R2 冷归档）→
+    # 压缩档解压回放（kpl_series_compaction，进程 LRU+TTL），消费合同同形；
+    # provenance=meta["storage"]（hot/compressed/r2）；解压/sha 失败抛
+    # RuntimeError（fail-visible，由派生层结构化留痕，不伪装空档）
+    storage = "hot"
     if codes_only:
         codes: set[str] = set()
         for t in col.find(q, {"it.s": 1, "_id": 0}):
@@ -1643,14 +1651,29 @@ def load_bidding_series(db: Any, date: str, *, codes_only: bool = False) -> dict
                 c = str(it.get("s") or "")[-6:]
                 if c:
                     codes.add(c)
+        if not codes:
+            arc = load_series_ticks_from_archive(db, date)
+            if arc:
+                for t in arc["ticks"]:
+                    for it in t.get("it") or []:
+                        c = str(it.get("s") or "")[-6:]
+                        if c:
+                            codes.add(c)
+                storage = arc["storage"]
         if not meta and not codes:
             return None
-        return {**meta, "codes": sorted(codes)}
+        return {**meta, "codes": sorted(codes), "storage": storage}
     ticks = list(col.find(q, {"ts": 1, "n": 1, "it": 1, "_id": 0})
                  .sort([("ts", 1), ("_id", 1)]))
+    if not ticks:
+        arc = load_series_ticks_from_archive(db, date)
+        if arc:
+            ticks = [{"ts": t.get("ts"), "n": t.get("n"), "it": t.get("it")}
+                     for t in arc["ticks"]]
+            storage = arc["storage"]
     if not meta and not ticks:
         return None
-    return {**meta, "ticks": ticks}
+    return {**meta, "ticks": ticks, "storage": storage}
 
 
 # 逐 tick 日档集合名（新形态写路径唯一集合；读走 load_bidding_series）

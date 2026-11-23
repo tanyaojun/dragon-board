@@ -1,0 +1,226 @@
+# -*- coding: utf-8 -*-
+"""tick 日档分层存储测试：压缩（安全序=先建 blob 回读验证再删源）、
+R2 offload（sha 复核+manifest+stub）、读穿透明回放（合同同形）。
+pytest 纪律：全假库/假 store，不触真实 Mongo/R2（红线 7 同源）。"""
+from __future__ import annotations
+
+import copy
+import datetime as dt
+import io
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from backend.services import kpl_series_compaction as M
+from backend.services.kpl_daban_archiver import load_bidding_series
+from tests.series_fake import FakeSeriesCol, _match, seed_series
+
+_TZ = dt.timezone(dt.timedelta(hours=8))
+
+
+class _GenCol:
+    """通用假集合（archive/manifest）：find/find_one/replace_one/update_one/delete/count。"""
+
+    def __init__(self):
+        self.docs = []
+
+    def find(self, q=None, projection=None):
+        return [copy.deepcopy(d) for d in self.docs if _match(d, q)]
+
+    def find_one(self, q=None, projection=None):
+        for d in self.docs:
+            if _match(d, q):
+                return copy.deepcopy(d)
+        return None
+
+    def replace_one(self, q, doc, upsert=False):
+        for i, d in enumerate(self.docs):
+            if _match(d, q):
+                self.docs[i] = copy.deepcopy(doc)
+                return
+        if upsert:
+            self.docs.append(copy.deepcopy(doc))
+
+    def update_one(self, q, update, upsert=False):
+        for d in self.docs:
+            if _match(d, q):
+                for k, v in (update.get("$set") or {}).items():
+                    d[k] = copy.deepcopy(v)
+                for k in (update.get("$unset") or {}):
+                    d.pop(k, None)
+                return
+        if upsert:
+            self.docs.append({})
+
+    def delete_one(self, q):
+        for i, d in enumerate(self.docs):
+            if _match(d, q):
+                del self.docs[i]
+                return
+
+    def delete_many(self, q=None):
+        self.docs = [d for d in self.docs if not _match(d, q)]
+
+    def count_documents(self, q=None):
+        return sum(1 for d in self.docs if _match(d, q))
+
+
+class _FakeArchiveDb:
+    """series=FakeSeriesCol（真种子），archive/manifest=通用假集合。"""
+
+    def __init__(self, date: str, ticks: list[dict]):
+        self.series = FakeSeriesCol()
+        seed_series(self.series, date, ticks)
+        self.archive = _GenCol()
+        self.manifest = _GenCol()
+
+    def __getitem__(self, name):
+        return {"kpl_bidding_series": self.series,
+                "kpl_bidding_series_archive": self.archive,
+                "archive_manifests": self.manifest}[name]
+
+
+class _FakeStore:
+    bucket = "test-bucket"
+    prefix = ""
+
+    def __init__(self):
+        self.objects = {}
+        self.put_n = 0
+        self.get_n = 0
+
+    def full_key(self, key):
+        return key
+
+    @property
+    def client(self):
+        outer = self
+
+        class _Client:
+            def put_object(_s, Bucket, Key, Body):
+                outer.put_n += 1
+                outer.objects[Key] = bytes(Body)
+
+            def get_object(_s, Bucket, Key):
+                outer.get_n += 1
+                return {"Body": io.BytesIO(outer.objects[Key])}
+
+        return _Client()
+
+
+def _ticks():
+    return [{"ts": 1795400000.0, "it": [{"s": "605255", "zt_buy_amount": 5.0e6,
+                                          "bidding_pct": 4.0}]},
+            {"ts": 1795400030.0, "it": [{"s": "605255", "zt_buy_amount": 6.5e6,
+                                          "bidding_pct": 4.2}]}]
+
+
+@pytest.fixture(autouse=True)
+def _clear_cache():
+    M._BLOB_CACHE.clear()
+    yield
+    M._BLOB_CACHE.clear()
+
+
+def test_compress_day_and_readthrough_contract():
+    """压缩：blob 建档+回读验证+删 tick 文档留 meta；读穿合同同形
+    （ticks ts/n/it 与热读逐字段相等），provenance storage=compressed。"""
+    db = _FakeArchiveDb("2026-11-20", _ticks())
+    hot = load_bidding_series(db, "2026-11-20")
+    assert hot["storage"] == "hot" and len(hot["ticks"]) == 2
+    r = M.compress_series_day(db, "2026-11-20")
+    assert r["ok"] is True and r["tick_n"] == 2 and r["ticks_deleted"] is True
+    assert r["compression_ratio"] > 1
+    # tick 文档已删、日 meta 保留（日期索引/last_ts 供口径）
+    assert db["kpl_bidding_series"].count_documents(
+        {"date": "2026-11-20", "it": {"$exists": True}}) == 0
+    assert db["kpl_bidding_series"].find_one({"_id": "2026-11-20"}) is not None
+    # 读穿：合同同形 + provenance
+    cold = load_bidding_series(db, "2026-11-20")
+    assert cold["storage"] == "compressed"
+    assert [(t["ts"], t["n"], t["it"]) for t in cold["ticks"]] == \
+           [(t["ts"], t["n"], t["it"]) for t in hot["ticks"]]
+    # codes_only 路径同样读穿
+    codes = load_bidding_series(db, "2026-11-20", codes_only=True)
+    assert codes["codes"] == ["605255"] and codes["storage"] == "compressed"
+    # 幂等：已压缩 skip
+    r2 = M.compress_series_day(db, "2026-11-20")
+    assert r2.get("skipped") is True
+
+
+def test_compress_verify_mismatch_keeps_source(monkeypatch):
+    """回读验证失败：删档不删源（红线 4 安全序），结构化返回 verify_mismatch。"""
+    db = _FakeArchiveDb("2026-11-20", _ticks())
+    monkeypatch.setattr(M, "bson_docs_equal", lambda a, b: False)
+    r = M.compress_series_day(db, "2026-11-20")
+    assert r["ok"] is False and r["reason"] == "verify_mismatch"
+    assert db["kpl_bidding_series"].count_documents(
+        {"date": "2026-11-20", "it": {"$exists": True}}) == 2   # 源数据未动
+    assert db["kpl_bidding_series_archive"].find_one({"_id": "2026-11-20"}) is None
+
+
+def test_r2_offload_after_retention(monkeypatch):
+    """压缩档超 7 天 → R2 上传+sha 回读复核+manifest 台账+stub；读穿走 R2
+    下载路径（storage=r2）；7 天内 skip；R2 关闭 skip。"""
+    db = _FakeArchiveDb("2026-11-16", _ticks())
+    assert M.compress_series_day(db, "2026-11-16")["ok"] is True
+    fake_store = _FakeStore()
+    monkeypatch.setattr("backend.core.settings.get_settings",
+                        lambda: types.SimpleNamespace(object_backup_enabled=True))
+    monkeypatch.setattr("backend.data.archive.object_store.get_object_backup_store",
+                        lambda: fake_store)
+    # 7 天内 skip
+    r0 = M.offload_series_day_to_r2(db, "2026-11-16", max_age_days=7, store=fake_store)
+    assert r0.get("skipped") is True and r0["reason"] == "within_retention"
+    # 回拨 compressed_at 8 天 → offload
+    old = (dt.datetime.now(_TZ) - dt.timedelta(days=8)).isoformat()
+    db["kpl_bidding_series_archive"].update_one(
+        {"_id": "2026-11-16"}, {"$set": {"compressed_at": old}})
+    r = M.offload_series_day_to_r2(db, "2026-11-16", max_age_days=7, store=fake_store)
+    assert r["ok"] is True and fake_store.put_n == 1 and fake_store.get_n == 1
+    stub = db["kpl_bidding_series_archive"].find_one({"_id": "2026-11-16"})
+    assert "blob" not in stub and stub["storage"] == "r2" and stub["r2_key"]
+    assert db["archive_manifests"].find_one({"archiveId": "kpl_series_2026-11-16"})["status"] == "uploaded"
+    # 读穿走 R2 下载：合同同形 + storage=r2
+    cold = load_bidding_series(db, "2026-11-16")
+    assert cold["storage"] == "r2" and len(cold["ticks"]) == 2
+    # 已 offload 幂等 skip
+    r2 = M.offload_series_day_to_r2(db, "2026-11-16", max_age_days=7, store=fake_store)
+    assert r2.get("skipped") is True and r2["reason"] == "already_offloaded"
+
+
+def test_r2_disabled_skip(monkeypatch):
+    """object_backup 关闭：offload 结构化 skip，blob 保留。"""
+    db = _FakeArchiveDb("2026-11-16", _ticks())
+    M.compress_series_day(db, "2026-11-16")
+    monkeypatch.setattr("backend.core.settings.get_settings",
+                        lambda: types.SimpleNamespace(object_backup_enabled=False))
+    r = M.offload_series_day_to_r2(db, "2026-11-16", max_age_days=0,
+                                   store=_FakeStore())
+    assert r.get("skipped") is True and r["reason"] == "object_backup_disabled"
+    assert db["kpl_bidding_series_archive"].find_one({"_id": "2026-11-16"}).get("blob") is not None
+
+
+def test_run_series_maintenance_two_layers(monkeypatch):
+    """维护入口：date<today 才扫描（今日热档不动）；压缩+offload 两层贯通。"""
+    db = _FakeArchiveDb("2026-11-16", _ticks())
+    seed_series(db.series, "2026-11-23", _ticks())   # 今日热档
+    fake_store = _FakeStore()
+    monkeypatch.setattr("backend.core.settings.get_settings",
+                        lambda: types.SimpleNamespace(object_backup_enabled=True))
+    monkeypatch.setattr("backend.data.archive.object_store.get_object_backup_store",
+                        lambda: fake_store)
+    # 11-16 压缩 + 回拨 8 天后：单轮维护完成两日分层
+    old = (dt.datetime.now(_TZ) - dt.timedelta(days=8)).isoformat()
+    r = M.run_series_maintenance(db, store=fake_store)
+    assert r["scanned"] == 1 and r["compressed"][0]["date"] == "2026-11-16"
+    assert "2026-11-23" not in [d.get("date") for d in r["compressed"]]
+    assert r["ok"] is True
+    db["kpl_bidding_series_archive"].update_one(
+        {"_id": "2026-11-16"}, {"$set": {"compressed_at": old}})
+    r2 = M.run_series_maintenance(db, store=fake_store)
+    assert "2026-11-16" in r2["offloaded"] and fake_store.put_n == 1

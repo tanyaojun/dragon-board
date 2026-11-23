@@ -35,6 +35,33 @@ from backend.services.kpl_pcemu import PCEmulatorCodec
 
 app = FastAPI(title="KPL Quotes Relay", docs_url=None, redoc_url=None)
 
+
+@app.on_event("startup")
+async def _start_series_maintenance() -> None:
+    """tick 日档分层存储维护循环（2026-11-23 用户裁决：冻结后压缩，超一周 R2 归档）。
+    数据属主服务承载（本进程写侧单链）；门控 KPL_SERIES_COMPACTION（默认开）。
+    启动 5min 首跑（避采集稳态期）、30min 周期；逐日独立 try，结构化日志
+    （fail-visible），失败不影响下一轮。 pytest 不走 startup（测试纪律）。"""
+    if not _env_flag("KPL_SERIES_COMPACTION"):
+        return
+    from backend.data.repositories.repository_factory import get_runtime_mongodb_database
+    from backend.services.kpl_series_compaction import run_series_maintenance
+
+    async def _loop() -> None:
+        await asyncio.sleep(300)
+        while True:
+            try:
+                db = get_runtime_mongodb_database()
+                r = await asyncio.to_thread(run_series_maintenance, db)
+                if r.get("compressed") or r.get("offloaded") or r.get("compress_failed") or r.get("offload_failed"):
+                    logging.getLogger("uvicorn").warning("[series-maintenance] %s", r)
+            except Exception as exc:  # noqa: BLE001 — 周期任务单轮失败不退出
+                logging.getLogger("uvicorn").warning(
+                    "[series-maintenance] failed: %s: %s", type(exc).__name__, exc)
+            await asyncio.sleep(1800)
+
+    asyncio.create_task(_loop())
+
 _PAGE = Path(__file__).parent / "kpl_page" / "index.html"
 
 _ADB_PATH = os.environ.get("KPL_ADB_PATH", r"D:/Android/Sdk/platform-tools/adb.exe")
