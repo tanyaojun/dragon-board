@@ -34,6 +34,10 @@ class _Coll:
         import copy
         if self.name == "kpl_bidding_series":
             return self.owner.series.find_one(q, projection)
+        if self.name == "kpl_auction_trial_frozen":
+            # 冻结派生档（2026-11-23 读穿缓存）：按 _id 直取
+            d = self.owner.frozen.get(str(q.get("_id")))
+            return copy.deepcopy(d) if d else None
         if self.name == "kpl_morning_bidding_raw":
             # 2026-11-19 裁决 1+2：_id<date 倒序查询=前日回退源
             if isinstance(q.get("_id"), dict) and "$lt" in q["_id"]:
@@ -44,6 +48,18 @@ class _Coll:
         if self.name == "kpl_daban_pool":
             return {"bid_items": copy.deepcopy(self.owner.bid_items or [])}
         return None
+
+    def replace_one(self, q, doc, upsert=False):
+        import copy
+        if self.name == "kpl_auction_trial_frozen":
+            self.owner.frozen[str(q["_id"])] = copy.deepcopy(doc)
+            return
+        raise AssertionError(f"unexpected replace_one on {self.name}")
+
+    def count_documents(self, q=None):
+        if self.name == "kpl_bidding_series":
+            return self.owner.series.count_documents(q or {})
+        return 0
 
 
 class FakeSeriesDb:
@@ -56,6 +72,7 @@ class FakeSeriesDb:
         self.series = FakeSeriesCol()
         if doc:
             seed_series_legacy(self.series, doc)
+        self.frozen = {}
         self.mbl = {"rows": mbl_rows} if mbl_rows is not None else None
         self.matched = ({"rows": matched, "supplement_rows": supplement}
                         if (matched is not None or supplement is not None) else None)
@@ -905,3 +922,64 @@ def test_peak_frame_features_20261121():
     r = rows["605255"]
     assert set(r["peakFrame"]) == {"f1", "f2", "f3", "f4", "f5"}
     assert r["peakFrame"]["f1"] == pytest.approx(7.0e6 / 9.0e6 * 100)
+
+
+# ── 日终冻结派生档读穿缓存（2026-11-23 用户裁决：9:25 后刷新读冻结档，
+#    免逐 tick 拼接现算；派生算法单源不动，frozen=缓存投影非第二事实源）──
+
+class _BrokenFrozenColl(_Coll):
+    """冻结档写故障注入（fail-visible 验证）。"""
+    def replace_one(self, q, doc, upsert=False):
+        raise RuntimeError("mongo down")
+
+
+class _BrokenFrozenDb(FakeSeriesDb):
+    def __getitem__(self, name):
+        if name == "kpl_auction_trial_frozen":
+            return _BrokenFrozenColl(self, name)
+        return super().__getitem__(name)
+
+
+def test_load_trial_rows_freeze_readthrough(monkeypatch):
+    """历史日首读派生+冻结，再读直取冻结档不再派生（tick 压缩后读不受影响）。"""
+    monkeypatch.setattr(M, "_shanghai_now",
+                        lambda: _dt.datetime(2026, 11, 23, 10, 0, tzinfo=_TZ))
+    db = FakeSeriesDb(_doc(), _mbl_rows())
+    rows, meta = M.load_trial_rows(db, "2026-11-17")
+    assert rows and meta.get("frozen") is True          # 派生照旧 + 冻结成功披露
+    fdoc = db["kpl_auction_trial_frozen"].find_one({"_id": "2026-11-17"})
+    assert fdoc and fdoc["tick_n_at_freeze"] == 3 and fdoc["schema"] == 1
+    calls = []
+    orig = M.derive_trial_rows_from_series
+    monkeypatch.setattr(M, "derive_trial_rows_from_series",
+                        lambda d, dt: calls.append(1) or ({}, {}))
+    rows2, meta2 = M.load_trial_rows(db, "2026-11-17")
+    assert not calls                                    # 不再触碰 tick 派生
+    assert rows2 == rows
+    assert meta2["state"] == "frozen" and meta2["source"] == "kpl_auction_trial_frozen"
+    assert meta2["tickNAtFreeze"] == 3 and "open0925N" in meta2   # provenance + leaders 消费字段保留
+
+
+def test_load_trial_rows_live_window_no_freeze(monkeypatch):
+    """当日窗口未闭合（09:35 前）不冻结：每次读实时派生（09:25-09:35 定格期值仍新鲜）。"""
+    monkeypatch.setattr(M, "_shanghai_now",
+                        lambda: _dt.datetime(2026, 11, 17, 9, 20, tzinfo=_TZ))
+    db = FakeSeriesDb(_doc(), _mbl_rows())
+    rows, meta = M.load_trial_rows(db, "2026-11-17")
+    assert rows and "frozen" not in meta and "freezeError" not in meta
+    assert db["kpl_auction_trial_frozen"].find_one({"_id": "2026-11-17"}) is None
+    # 09:35 后同日再读 → 冻结
+    monkeypatch.setattr(M, "_shanghai_now",
+                        lambda: _dt.datetime(2026, 11, 17, 9, 36, tzinfo=_TZ))
+    rows2, meta2 = M.load_trial_rows(db, "2026-11-17")
+    assert rows2 and meta2.get("frozen") is True
+
+
+def test_load_trial_rows_freeze_write_failure_fail_visible(monkeypatch):
+    """冻结写失败：派生结果照常返回，freezeError 结构化留痕（fail-visible，
+    不阻断不伪装）；下次读重试派生。"""
+    monkeypatch.setattr(M, "_shanghai_now",
+                        lambda: _dt.datetime(2026, 11, 23, 10, 0, tzinfo=_TZ))
+    db = _BrokenFrozenDb(_doc(), _mbl_rows())
+    rows, meta = M.load_trial_rows(db, "2026-11-17")
+    assert rows and meta.get("freezeError") == "RuntimeError"

@@ -162,6 +162,43 @@ def _pct_tail_delta(pct_seq: dict) -> float | None:
     return pct_seq[keys[-1]] - start
 
 
+_FROZEN_COLLECTION = "kpl_auction_trial_frozen"
+
+
+def _shanghai_now():
+    from datetime import datetime, timedelta, timezone
+    return datetime.now(timezone(timedelta(hours=8)))
+
+
+def _freeze_due(date: str) -> bool:
+    """冻结写入门：历史日（<今日）首读即冻结；当日须窗口闭合（09:35 后，
+    实时过程 'ended' 同刻）——窗口外 tick 不参与派生、补充源已落档，
+    冻结不引入陈旧化；未来日不冻结。"""
+    now = _shanghai_now()
+    today = now.strftime("%Y-%m-%d")
+    if date < today:
+        return True
+    if date == today:
+        return (now.hour, now.minute) >= (9, 35)
+    return False
+
+
+def _save_frozen_trial(db: Any, date: str, rows: dict, meta: dict) -> None:
+    """冻结写（replace 幂等，upsert）：provenance 齐备；tick 计数 best-effort
+    （计数失败不阻断冻结，None 留痕）。"""
+    tick_n = None
+    try:
+        tick_n = db[COLLECTION_SERIES].count_documents(
+            {"date": date, "it": {"$exists": True}})
+    except Exception:  # noqa: BLE001 — provenance best-effort
+        pass
+    db[_FROZEN_COLLECTION].replace_one({"_id": date}, {
+        "_id": date, "date": date, "rows": rows, "meta": meta,
+        "frozen_at": _shanghai_now().timestamp(),
+        "frozen_phase": "ended_or_hist", "tick_n_at_freeze": tick_n,
+        "schema": 1}, upsert=True)
+
+
 def _amt0920(zl_seq: dict) -> float | None:
     """09:20 撤单截止后首个观测帧的委买额（观测值，缺帧如实 None，不补 0）。
     实时过程表「20分后委买额」列原料（2026-11-23 用户需求）。"""
@@ -628,9 +665,43 @@ def normalize_trial_time(val: object) -> object | None:
 
 def load_trial_rows(db: Any, date: str) -> tuple[dict[str, dict], dict]:
     """试盘行单实现（读口/leaders 共用）：官方序列派生单主链（2026-11-18
-    auction_trial_raw 整集合退役，docs §7.17；无历史档回退）。异常结构化留痕不抛。"""
+    auction_trial_raw 整集合退役，docs §7.17；无历史档回退）+ 日终冻结派生档
+    读穿缓存（2026-11-23 用户裁决：9:25 后刷新读冻结档，免逐 tick 拼接现算）。
+
+    冻结档定位：**派生输出的缓存投影，非第二事实源**（派生算法单源不动）。
+    冻结门=_freeze_due：竞价窗口闭合（消费窗 [09:15,09:27) 之外 tick 不参与
+    派生，输出此后稳定，冻结不引入陈旧化）+ 补充源（MBL 撮合档/腾讯兑底）
+    已落档（09:35 后）。冻结后该日读口直取，tick 压缩/清理不再影响试盘读；
+    补录/重算属显式运维：删除对应 frozen 文档后下次读自动重建。
+    provenance（frozenAt/frozenPhase/tickNAtFreeze + 原派生 meta）随 trialState
+    逐次披露；缓存读/写失败透明降级实时派生并结构化留痕（fail-visible，
+    不阻断不伪装）。异常结构化留痕不抛。"""
+    fdoc = None
+    frozen_err = None
     try:
-        return derive_trial_rows_from_series(db, date)
+        fdoc = db[_FROZEN_COLLECTION].find_one({"_id": date})
+    except Exception as exc:  # noqa: BLE001 — 缓存读失败降级实时派生
+        frozen_err = type(exc).__name__
+    if fdoc and fdoc.get("rows") is not None:
+        return fdoc["rows"], {**(fdoc.get("meta") or {}),
+                              "state": "frozen", "source": _FROZEN_COLLECTION,
+                              "frozenAt": fdoc.get("frozen_at"),
+                              "frozenPhase": fdoc.get("frozen_phase"),
+                              "tickNAtFreeze": fdoc.get("tick_n_at_freeze")}
+    try:
+        rows, meta = derive_trial_rows_from_series(db, date)
     except Exception as exc:  # noqa: BLE001 — 派生失败不阻断（fail-visible）
-        return {}, {"state": f"derive_failed:{type(exc).__name__}",
-                    "source": "kpl_bidding_series_derived"}
+        out = {"state": f"derive_failed:{type(exc).__name__}",
+               "source": "kpl_bidding_series_derived"}
+        if frozen_err:
+            out["frozenReadError"] = frozen_err
+        return {}, out
+    if _freeze_due(date) and rows:
+        try:
+            _save_frozen_trial(db, date, rows, meta)
+            meta = {**meta, "frozen": True}
+        except Exception as exc:  # noqa: BLE001 — 冻结写失败不丢派生结果
+            meta = {**meta, "freezeError": type(exc).__name__}
+    if frozen_err:
+        meta = {**meta, "frozenReadError": frozen_err}
+    return rows, meta
