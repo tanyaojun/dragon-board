@@ -49,6 +49,11 @@ class _Coll:
             return {"bid_items": copy.deepcopy(self.owner.bid_items or [])}
         return None
 
+    def update_one(self, q, update, upsert=False):
+        if self.name == "kpl_bidding_series":
+            return self.owner.series.update_one(q, update, upsert)
+        raise AssertionError(f"unexpected update_one on {self.name}")
+
     def replace_one(self, q, doc, upsert=False):
         import copy
         if self.name == "kpl_auction_trial_frozen":
@@ -983,3 +988,28 @@ def test_load_trial_rows_freeze_write_failure_fail_visible(monkeypatch):
     db = _BrokenFrozenDb(_doc(), _mbl_rows())
     rows, meta = M.load_trial_rows(db, "2026-11-17")
     assert rows and meta.get("freezeError") == "RuntimeError"
+
+
+def test_load_trial_rows_freeze_after_stream_quiet(monkeypatch):
+    """当日冻结门=推送流静默（2026-11-23 用户裁决：9:25 后即冻结，不等 09:35）：
+    09:25:30 地板前/流活跃不冻结；静默 ≥15s 秒级冻结。"""
+    now = _dt.datetime(2026, 11, 17, 9, 25, 45, tzinfo=_TZ)
+    monkeypatch.setattr(M, "_shanghai_now", lambda: now)
+    db = FakeSeriesDb(_doc(), _mbl_rows())
+    # 09:25:45 且流活跃（末帧 5s 前）→ 不冻结（等终值帧落档窗口）
+    db["kpl_bidding_series"].update_one(
+        {"_id": "2026-11-17"}, {"$set": {"last_ts": now.timestamp() - 5}})
+    rows, meta = M.load_trial_rows(db, "2026-11-17")
+    assert rows and "frozen" not in meta
+    assert db["kpl_auction_trial_frozen"].find_one({"_id": "2026-11-17"}) is None
+    # 地板前（09:25:20）即使静默也不冻结
+    monkeypatch.setattr(M, "_shanghai_now",
+                        lambda: _dt.datetime(2026, 11, 17, 9, 25, 20, tzinfo=_TZ))
+    db["kpl_bidding_series"].update_one(
+        {"_id": "2026-11-17"}, {"$set": {"last_ts": now.timestamp() - 20}})
+    _, meta_early = M.load_trial_rows(db, "2026-11-17")
+    assert "frozen" not in meta_early
+    # 静默 ≥15s（末帧 20s 前）→ 冻结（09:25 后秒级）
+    monkeypatch.setattr(M, "_shanghai_now", lambda: now)
+    rows2, meta2 = M.load_trial_rows(db, "2026-11-17")
+    assert rows2 and meta2.get("frozen") is True

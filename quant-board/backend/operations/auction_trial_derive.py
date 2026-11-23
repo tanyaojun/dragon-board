@@ -165,22 +165,45 @@ def _pct_tail_delta(pct_seq: dict) -> float | None:
 _FROZEN_COLLECTION = "kpl_auction_trial_frozen"
 
 
+_FREEZE_QUIET_SECONDS = 15.0   # 推送流静默判定窗（App 3s 节奏 × 5）
+
+
 def _shanghai_now():
     from datetime import datetime, timedelta, timezone
     return datetime.now(timezone(timedelta(hours=8)))
 
 
-def _freeze_due(date: str) -> bool:
-    """冻结写入门：历史日（<今日）首读即冻结；当日须窗口闭合（09:35 后，
-    实时过程 'ended' 同刻）——窗口外 tick 不参与派生、补充源已落档，
-    冻结不引入陈旧化；未来日不冻结。"""
+def _series_last_ts(db: Any, date: str) -> float | None:
+    """series 日 meta last_ts（best-effort：不可读按已静默，空行日本就不冻结）。"""
+    try:
+        meta = db[COLLECTION_SERIES].find_one({"_id": date}, {"last_ts": 1}) or {}
+        ts = meta.get("last_ts")
+        return float(ts) if isinstance(ts, (int, float)) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _freeze_due(db: Any, date: str) -> bool:
+    """冻结写入门：历史日（<今日）首读即冻结；当日=竞价结束后推送流静默
+    （2026-11-23 用户裁决：9:25 后即冻结，不等 09:35）：
+    ① 09:25:30 地板——卡 09:25:00 整点会把 MBL 撮合档/公布值帧（09:25 后
+       随流落档）缺席状态固化，故地板 30s 给终值帧落档窗口；
+    ② 软门=series 推送流静默 ≥15s（末次推送后 MBL 撮合档/公布值帧均已
+       落档，同源同流，静默⇒输入闭合）→ 实测 09:25~09:26 间冻结；
+    ③ 09:28 硬兜底（消费窗 09:27 闭合后必冻结，防采集早停后永不冻结）。
+    未来日不冻结。"""
     now = _shanghai_now()
     today = now.strftime("%Y-%m-%d")
     if date < today:
         return True
-    if date == today:
-        return (now.hour, now.minute) >= (9, 35)
-    return False
+    if date != today:
+        return False
+    if (now.hour, now.minute, now.second) < (9, 25, 30):
+        return False
+    if (now.hour, now.minute) >= (9, 28):
+        return True
+    last = _series_last_ts(db, date)
+    return last is None or (now.timestamp() - last) >= _FREEZE_QUIET_SECONDS
 
 
 def _save_frozen_trial(db: Any, date: str, rows: dict, meta: dict) -> None:
@@ -669,9 +692,9 @@ def load_trial_rows(db: Any, date: str) -> tuple[dict[str, dict], dict]:
     读穿缓存（2026-11-23 用户裁决：9:25 后刷新读冻结档，免逐 tick 拼接现算）。
 
     冻结档定位：**派生输出的缓存投影，非第二事实源**（派生算法单源不动）。
-    冻结门=_freeze_due：竞价窗口闭合（消费窗 [09:15,09:27) 之外 tick 不参与
-    派生，输出此后稳定，冻结不引入陈旧化）+ 补充源（MBL 撮合档/腾讯兑底）
-    已落档（09:35 后）。冻结后该日读口直取，tick 压缩/清理不再影响试盘读；
+    冻结门=_freeze_due：竞价结束后推送流静默（用户裁决 2026-11-23：9:25 后
+    即冻结，不等 09:35——静默时窗内 tick/MBL 撮合档/公布值帧均已随流落档，
+    冻结不引入陈旧化）。冻结后该日读口直取，tick 压缩/清理不再影响试盘读；
     补录/重算属显式运维：删除对应 frozen 文档后下次读自动重建。
     provenance（frozenAt/frozenPhase/tickNAtFreeze + 原派生 meta）随 trialState
     逐次披露；缓存读/写失败透明降级实时派生并结构化留痕（fail-visible，
@@ -696,7 +719,7 @@ def load_trial_rows(db: Any, date: str) -> tuple[dict[str, dict], dict]:
         if frozen_err:
             out["frozenReadError"] = frozen_err
         return {}, out
-    if _freeze_due(date) and rows:
+    if _freeze_due(db, date) and rows:
         try:
             _save_frozen_trial(db, date, rows, meta)
             meta = {**meta, "frozen": True}
