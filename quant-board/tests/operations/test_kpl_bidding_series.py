@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """竞价过程事实序列（kpl_bidding_series）测试——纯假库，零网络零真实 collector。
 
-锁定口径（2026-11-16 事实采集裁决；2026-11-18 拆窗门控+节流；
-2026-11-19 逐 tick 文档化，density-storage-fix-plan §2/§6）：
-1. 单写者=collector 推送即全量落库（§4.0 数据链禁硬门禁），无窗门控无节流；
-   竞价语义窗 [09:15,09:27) 过滤由消费层 derive 承担（计数留痕）；
+锁定口径（2026-11-16 事实采集裁决；2026-11-18 拆窗门控 → 2026-11-23 用户裁决
+反转：仅竞价时段落库；2026-11-19 逐 tick 文档化，density-storage-fix-plan §2/§6）：
+1. 单写者=collector 推送即落库；落库窗 [09:15,09:27)（连续竞价时段 pid=8 推送
+   无派生价值，11-20 实测全天 tick 97% 在窗外纯占库）；窗外推送照收零节流，
+   结构化跳过 + meta out_window_n 计数留痕；窗口内双重防御仍由消费层 derive 承担；
 2. 逐 tick 文档：append=insert_one，无读改写、无 $slice、无 SERIES_MAX_TICKS
    （旧形态 1200×26KB≈31MB 超 16MB BSON 上限致 code 10334 拒写，常量同轮删除）；
 3. tick=压缩行（具名竞价字段短键），不冒充 WzsLinker 试盘字段语义；
@@ -38,10 +39,14 @@ BSON_LIMIT = 16 * 1024 * 1024
 class FakeDb:
     def __init__(self):
         self.col = FakeSeriesCol()
+        self.archive = FakeSeriesCol()   # 压缩档探测（2026-11-23 分层读穿；空档=未压缩）
 
     def __getitem__(self, name):
-        assert name == "kpl_bidding_series"
-        return self.col
+        if name == "kpl_bidding_series":
+            return self.col
+        if name == "kpl_bidding_series_archive":
+            return self.archive
+        raise AssertionError(f"unexpected collection: {name}")
 
 
 def _snap(ts: float, date: str = "2026-11-17", n_stocks: int = 2,
@@ -60,26 +65,39 @@ def _in_window(dt: datetime) -> datetime:
     return dt.replace(tzinfo=TZ_SHANGHAI)
 
 
-def test_out_of_window_now_appended():
-    """2026-11-18 拆窗门控：窗外 tick 同样入档（全量保存，消费层过滤）。"""
+# 落库窗内基准 ts（2026-11-23 落库窗门后，tick ts 必须落在 [09:15,09:27)）
+_TS0915 = _in_window(datetime(2026, 11, 17, 9, 15, 0)).timestamp()
+_TS0920 = _in_window(datetime(2026, 11, 17, 9, 20, 0)).timestamp()
+
+
+def test_out_of_window_skipped_with_counter():
+    """2026-11-23 用户裁决反转：落库窗 [09:15,09:27) 外推送照收、不落库；
+    meta 已在场才累计 out_window_n（fail-visible 计数留痕，纯窗外日不凭空建 meta）。"""
     db = FakeDb()
-    r = archive_bidding_series(db, _snap(1000.0),
+    out_ts = _in_window(datetime(2026, 11, 17, 10, 0)).timestamp()
+    r = archive_bidding_series(db, {**_snap(out_ts)},
                                now=_in_window(datetime(2026, 11, 17, 10, 0)))
-    assert r["ok"] is True and r["tick_n"] == 1
-    meta = db.col.find_one({"_id": "2026-11-17"})
-    assert meta and "ticks" not in meta, "日 meta 不再含 ticks（逐 tick 文档化）"
+    assert r["ok"] is True and r["skipped"] is True and r["reason"] == "out_of_window"
+    assert db.col.count_documents({"date": "2026-11-17", "it": {"$exists": True}}) == 0
+    assert db.col.find_one({"_id": "2026-11-17"}) is None, "纯窗外日不建 meta（不冒日期索引空档）"
+    # meta 在场（先落一条窗内 tick）→ 窗外推送计数
+    archive_bidding_series(db, _snap(_TS0920), now=_in_window(datetime(2026, 11, 17, 9, 20)))
+    r2 = archive_bidding_series(db, {**_snap(out_ts + 1)}, now=_in_window(datetime(2026, 11, 17, 10, 0)))
+    assert r2["skipped"] is True
+    assert db.col.count_documents({"date": "2026-11-17", "it": {"$exists": True}}) == 1
+    assert db.col.find_one({"_id": "2026-11-17"})["out_window_n"] == 1
 
 
 def test_in_window_append_and_compact():
     db = FakeDb()
-    r = archive_bidding_series(db, _snap(1000.0),
+    r = archive_bidding_series(db, _snap(_TS0920),
                                now=_in_window(datetime(2026, 11, 17, 9, 20)))
     assert r["ok"] is True and r["tick_n"] == 1 and r["item_n"] == 2
     meta = db.col.find_one({"_id": "2026-11-17"})
     assert meta["date"] == "2026-11-17" and meta["last_n"] == 2
-    assert meta["tick_n"] == 1 and meta["last_ts"] == 1000.0
+    assert meta["tick_n"] == 1 and meta["last_ts"] == _TS0920
     tick = db.col.find_one({"date": "2026-11-17", "it": {"$exists": True}})
-    assert tick["ts"] == 1000.0 and tick["n"] == 2
+    assert tick["ts"] == _TS0920 and tick["n"] == 2
     it = tick["it"][0]
     assert set(it.keys()) == {"s", "bidding_pct", "bidding_amount", "bidding_net",
                               "bidding_turnover", "zt_buy_amount", "price", "pct",
@@ -91,12 +109,12 @@ def test_no_throttle_consecutive_ticks_all_appended():
     """2026-11-18 拆节流：相邻 tick（<5s）全部入档——tick 密度=服务器推送密度。"""
     db = FakeDb()
     t0 = _in_window(datetime(2026, 11, 17, 9, 20))
-    archive_bidding_series(db, _snap(1000.0), now=t0)
-    r2 = archive_bidding_series(db, _snap(1002.0), now=t0)
+    archive_bidding_series(db, _snap(_TS0920), now=t0)
+    r2 = archive_bidding_series(db, _snap(_TS0920 + 2), now=t0)
     assert r2["ok"] is True and r2.get("skipped") is None
     assert db.col.count_documents({"date": "2026-11-17",
                                    "it": {"$exists": True}}) == 2
-    r3 = archive_bidding_series(db, _snap(1006.0), now=t0)
+    r3 = archive_bidding_series(db, _snap(_TS0920 + 6), now=t0)
     assert r3["ok"] is True and r3["tick_n"] == 3
 
 
@@ -110,14 +128,14 @@ def test_16mb_regression_700_ticks_26kb_all_ok():
     """
     db = FakeDb()
     t0 = _in_window(datetime(2026, 11, 17, 9, 20))
-    snap = _snap(1000.0, n_stocks=110, price_pad=180)
+    snap = _snap(_TS0915, n_stocks=110, price_pad=180)
     tick_size = len(bson.BSON.encode(
-        {"date": "2026-11-17", "ts": 1000.0, "n": 110,
+        {"date": "2026-11-17", "ts": _TS0915, "n": 110,
          "it": [{"s": str(it["stock_id"])[-6:], "price": it["price"]}
                 for it in snap["items"]]}))
     assert tick_size > 20 * 1024, "夹具 tick 应达 ~26KB 量级"
     for i in range(700):
-        r = archive_bidding_series(db, {**snap, "ts": 1000.0 + i}, now=t0)
+        r = archive_bidding_series(db, {**snap, "ts": _TS0915 + i}, now=t0)
         assert r["ok"] is True, f"tick#{i} 拒写：{r}"
         assert r["tick_n"] == i + 1
     meta = db.col.find_one({"_id": "2026-11-17"})
@@ -131,7 +149,7 @@ def test_16mb_regression_700_ticks_26kb_all_ok():
 def test_single_oversize_tick_n210_ok():
     """单 tick 超大（n=210）仍 ok（单文档 « 16MB，无上限门控）。"""
     db = FakeDb()
-    r = archive_bidding_series(db, _snap(1000.0, n_stocks=210),
+    r = archive_bidding_series(db, _snap(_TS0920, n_stocks=210),
                                now=_in_window(datetime(2026, 11, 17, 9, 20)))
     assert r["ok"] is True and r["item_n"] == 210 and r["tick_n"] == 1
 
@@ -143,7 +161,7 @@ def test_insert_failure_stats_not_blocking():
     def boom(doc):
         raise RuntimeError("simulated write failure")
     db.col.insert_one = boom
-    r = archive_bidding_series(db, _snap(1000.0),
+    r = archive_bidding_series(db, _snap(_TS0920),
                                now=_in_window(datetime(2026, 11, 17, 9, 20)))
     assert r["ok"] is False and r["reason"].startswith("write_failed:")
     assert "simulated" in r["error"]
@@ -152,9 +170,9 @@ def test_insert_failure_stats_not_blocking():
 def test_empty_snapshot_and_no_date_rejected():
     db = FakeDb()
     t = _in_window(datetime(2026, 11, 17, 9, 20))
-    r1 = archive_bidding_series(db, _snap(1000.0, n_stocks=0), now=t)
+    r1 = archive_bidding_series(db, _snap(_TS0920, n_stocks=0), now=t)
     assert r1["ok"] is False and r1["reason"] == "empty_snapshot"
-    snap = _snap(1000.0)
+    snap = _snap(_TS0920)
     snap.pop("date")
     r2 = archive_bidding_series(db, snap, now=t)
     assert r2["ok"] is False and r2["reason"] == "no_date"
@@ -165,12 +183,12 @@ def test_meta_supplement_fields_preserved():
     """supplement/backfill 的 meta `$set` 加字段写口零改动：archive 不覆盖。"""
     db = FakeDb()
     t = _in_window(datetime(2026, 11, 17, 9, 20))
-    archive_bidding_series(db, _snap(1000.0), now=t)
+    archive_bidding_series(db, _snap(_TS0920), now=t)
     db.col.update_one({"_id": "2026-11-17"},
                       {"$set": {"prev_pct": {"600000": {"pct": 1.2}},
                                 "open_pct": {"600000": {"pct": 2.0}}}},
                       upsert=True)
-    r = archive_bidding_series(db, _snap(1006.0), now=t)
+    r = archive_bidding_series(db, _snap(_TS0920 + 6), now=t)
     assert r["ok"] is True
     meta = db.col.find_one({"_id": "2026-11-17"})
     assert meta["prev_pct"] == {"600000": {"pct": 1.2}}
@@ -239,12 +257,12 @@ def test_read_route_absent_and_present(monkeypatch):
     assert r["ok"] is True and r["absent"] is True and r["ticks"] == []
     # 在档路径：先落两个 tick 再读
     t = _in_window(datetime(2026, 11, 17, 9, 20))
-    archive_bidding_series(db, _snap(1000.0), now=t)
-    archive_bidding_series(db, _snap(1006.0), now=t)
+    archive_bidding_series(db, _snap(_TS0920), now=t)
+    archive_bidding_series(db, _snap(_TS0920 + 6), now=t)
     r2 = get_auction_bidding_series("2026-11-17")
     assert r2["absent"] is False and r2["tickN"] == 2
     assert set(r2["stockFacts"].keys()) == {"600000", "600001"}
-    assert r2["stockFacts"]["600000"]["first"]["ts"] == 1000.0
+    assert r2["stockFacts"]["600000"]["first"]["ts"] == _TS0920
 
 
 def test_loader_legacy_shape_passthrough():
@@ -279,7 +297,7 @@ def test_meta_update_failure_retry_then_visible():
             raise OSError("conn reset")
         return real_upd(q, upd, upsert=upsert)
     db.col.update_one = flaky
-    r = archive_bidding_series(db, _snap(1000.0), now=t)
+    r = archive_bidding_series(db, _snap(_TS0920), now=t)
     assert r["ok"] is True and calls["n"] == 2, "首败重试成功，不误报"
     assert r["tick_n"] == 1
     # 两连败：结构化留痕，tick 文档仍在（不静默吞数据）
@@ -289,7 +307,7 @@ def test_meta_update_failure_retry_then_visible():
         calls["n"] += 1
         raise OSError("conn reset")
     db.col.update_one = always_fail
-    r2 = archive_bidding_series(db, _snap(1006.0), now=t)
+    r2 = archive_bidding_series(db, _snap(_TS0920 + 6), now=t)
     assert r2["ok"] is False and r2["reason"] == "write_failed:meta_update:OSError"
     assert calls["n"] == 2, "单次重试（无循环）"
     assert db.col.count_documents({"it": {"$exists": True}}) == 2
@@ -299,10 +317,10 @@ def test_series_index_ensured_on_write():
     """review S3：写路径幂等建 {date:1,ts:1}（全新库/重建测试库不走迁移也有索引）。"""
     db = FakeDb()
     t = _in_window(datetime(2026, 11, 17, 9, 20))
-    archive_bidding_series(db, _snap(1000.0), now=t)
+    archive_bidding_series(db, _snap(_TS0920), now=t)
     assert [("date", 1), ("ts", 1)] in db.col.indexes
     n_idx = len(db.col.indexes)
-    archive_bidding_series(db, _snap(1006.0), now=t)
+    archive_bidding_series(db, _snap(_TS0920 + 6), now=t)
     assert len(db.col.indexes) == n_idx, "同库幂等（进程级缓存不重复建）"
 
 
@@ -323,9 +341,9 @@ def test_trial_route_dates_excludes_tick_docs(monkeypatch):
     mdb = MixedDb()
     monkeypatch.setattr(rf, "get_runtime_mongodb_database", lambda: mdb)
     t = _in_window(datetime(2026, 11, 17, 9, 20))
-    archive_bidding_series(mdb, _snap(1000.0, date="2026-11-17"), now=t)
-    archive_bidding_series(mdb, _snap(1006.0, date="2026-11-17"), now=t)
-    archive_bidding_series(mdb, _snap(1000.0, date="2026-11-18"), now=t)
+    archive_bidding_series(mdb, _snap(_TS0920, date="2026-11-17"), now=t)
+    archive_bidding_series(mdb, _snap(_TS0920 + 6, date="2026-11-17"), now=t)
+    archive_bidding_series(mdb, _snap(_TS0920, date="2026-11-18"), now=t)
     r = get_auction_trial("2026-11-17")
     assert r["ok"] is True
     assert "2026-11-17" in r["dates"] and "2026-11-18" in r["dates"]

@@ -303,10 +303,11 @@ def archive_dt_snapshot(db: Any, snapshot: dict[str, Any], *, now: Optional[date
 # 单写者=collector（:8002）推送即落库先例（2013/2203 同款）；独立集合（与
 # kpl_daban_pool bid_ 通道的「终态覆盖」单一事实源并存，序列=过程事实、bid_=终态）。
 _SERIES_COLLECTION = "kpl_bidding_series"
-SERIES_WINDOW = (dtime(9, 15), dtime(9, 27))   # 竞价语义窗（元数据）：09:15 集合竞价起点 → 09:25 冻结+2min
-#   2026-11-18 用户裁决拆采集窗门控：本常量仅作日档 window 元数据与消费层语义
-#   参照（derive_trial_rows_from_series 自带同窗 tick 过滤+计数）；采集层全量
-#   落库不再以此为门（§4.0 数据链禁硬门禁）。
+SERIES_WINDOW = (dtime(9, 15), dtime(9, 27))   # 竞价落库窗：09:15 集合竞价起点 → 09:25 冻结+2min
+#   2026-11-18 用户裁决拆采集窗门控 → **2026-11-23 用户裁决反转：仅竞价时段落库**
+#   （连续竞价时段 pid=8 推送无派生价值，11-20 实测全天 tick 97% 在窗外纯占库；
+#   窗外推送照收零节流 + out_window_n 计数留痕）；本常量为落库窗与消费层语义
+#   参照（derive_trial_rows_from_series 自带同窗 tick 过滤+计数）。
 # 2026-11-19 存储重构（auction-trial-density-storage-fix-plan §2）：逐 tick 文档化。
 # 旧形态=单日单文档嵌入 ticks + $slice 预算（SERIES_MAX_TICKS=1200）——tick 中位
 # 26KB，1200×25.8KB≈31MB 远超 16MB BSON 上限（旧注释「~10KB」估算错），11-19 午后
@@ -320,9 +321,12 @@ _SERIES_FIELDS = ("bidding_pct", "bidding_amount", "bidding_net", "bidding_turno
 def archive_bidding_series(db: Any, snapshot: dict[str, Any], *, now: Optional[datetime] = None) -> dict[str, Any]:
     """竞价过程事实序列追加（collector 推送即落库，单写者；append-only tick）。
 
-    2026-11-18 用户裁决拆门控：无窗门控、无节流——pid=8 推送全量入档（§4.0
-    数据链禁硬门禁）；竞价语义窗 [09:15,09:27) 过滤由消费层
-    derive_trial_rows_from_series 承担（early/lateTicksFiltered 计数留痕）。
+    2026-11-18 用户裁决拆门控 → **2026-11-23 用户裁决反转：仅竞价时段落库**
+    （连续竞价时段 pid=8 推送无派生价值——11-20 实测全天 tick 的 97% 在
+    窗口外纯占库）：**落库窗 [09:15,09:27)**，窗口外推送照收（接收零节流
+    不变）、结构化跳过不落库 + meta out_window_n 计数留痕（fail-visible，
+    不是丢弃原始事件而是持久化策略，用户裁决）；窗口内语义仍由消费层
+    derive_trial_rows_from_series 双重防御（early/lateTicksFiltered 计数）。
     - tick 内容 = 合并快照压缩行（仅具名竞价字段短键，不全量 quotas）；
     - 2026-11-19 逐 tick 文档化：insert_one(tick 文档) + update_one(日 meta
       `$set` last_* / `$inc` tick_n, upsert)；无读改写、无 $slice、无上限；
@@ -334,8 +338,22 @@ def archive_bidding_series(db: Any, snapshot: dict[str, Any], *, now: Optional[d
     if not date or not items:
         return {"ok": False, "reason": "empty_snapshot" if not items else "no_date",
                 "date": date or None}
+    ts = float(snapshot.get("ts") or time.time())
+    local = datetime.fromtimestamp(ts, TZ_SHANGHAI).time()
+    if not (SERIES_WINDOW[0] <= local < SERIES_WINDOW[1]):
+        # 落库窗门外（2026-11-23 用户裁决）：推送照收、不落库；仅当该日
+        # meta 已在场才累计 out_window_n（不为纯窗口外日凭空建 meta，
+        # 免得周末/停市日在日期索引里冒出空档）
+        try:
+            if db[_SERIES_COLLECTION].find_one({"_id": date}, {"_id": 1}):
+                db[_SERIES_COLLECTION].update_one(
+                    {"_id": date}, {"$inc": {"out_window_n": 1}})
+        except Exception:   # noqa: BLE001 — 计数失败不影响跳过决策
+            pass
+        return {"ok": True, "skipped": True, "reason": "out_of_window",
+                "date": date, "window": [str(SERIES_WINDOW[0]), str(SERIES_WINDOW[1])]}
     tick = {"date": date,
-            "ts": float(snapshot.get("ts") or time.time()),
+            "ts": ts,
             "n": len(items),
             "it": [{"s": str(it.get("stock_id") or "")[-6:],
                     **{f: it.get(f) for f in _SERIES_FIELDS}}

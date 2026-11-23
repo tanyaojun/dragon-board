@@ -2929,11 +2929,11 @@ class KplCollectorService:
                 except (TypeError, ValueError):
                     pass
                 if int(data.get("pid_type", 0) or 0) == 8 and new_items:
-                    # 竞价过程事实序列（2026-11-16 事实采集裁决；2026-11-18 用户裁决
-                    # 拆窗门控+节流）：pid=8 推送即全量落库，无 09:15-09:27 粗门、无
-                    # ≥5s 节流（§4.0 数据链禁硬门禁：全量保存；竞价语义窗过滤由消费层
-                    # derive_trial_rows_from_series 自带 [09:15,09:27) tick 过滤 +
-                    # early/lateTicksFiltered 计数承担）。失败不阻断收流。
+                    # 竞价过程事实序列（2026-11-16 事实采集裁决；2026-11-18 拆窗门控
+                    # → **2026-11-23 用户裁决反转：仅竞价时段落库**——连续竞价时段
+                    # pid=8 推送无派生价值（11-20 实测全天 tick 97% 在窗外纯占库），
+                    # 落库窗 [09:15,09:27) 门在 archive_bidding_series（窗外推送
+                    # 照收零节流 + out_window_n 计数留痕）。失败不阻断收流。
                     try:
                         self._persist_corpus("bid_series", self.get_daban_list(8))
                     except Exception as exc:   # noqa: BLE001 — 落库失败不阻断收流
