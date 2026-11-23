@@ -10305,6 +10305,9 @@ function atRender(){
     : `竞价试盘 · ${d.tradingDate || '--'} · ${d.nRows != null ? d.nRows : atRows().length} 只`
       + (d.savedAt ? ' · 档龄 ' + esc(String(d.savedAt)) : '')
       + (d.source === 'kpl_bidding_series_derived' ? ' · 源=官方序列派生(观测值口径)' : '')
+      + (AT.trialState && AT.trialState.state === 'frozen'
+        ? ' · 冻结派生档' + (AT.trialState.frozenAt ? ' ' + new Date(AT.trialState.frozenAt * 1000).toTimeString().slice(0, 5) : '')
+          + (AT.trialState.tickNAtFreeze != null ? `（冻结时 tick ${AT.trialState.tickNAtFreeze}）` : '') : '')
       + (AT.prevPctMiss ? ` · 昨涨幅缺 ${AT.prevPctMiss}` : '')
       + (AT.priceMiss ? ` · 现价缺 ${AT.priceMiss}` : '')
       + (AT.nameMiss ? ` · 名称缺失 ${AT.nameMiss} 只` : '')
