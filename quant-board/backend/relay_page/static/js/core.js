@@ -114,3 +114,38 @@ const STATE = { series: [], day: null, slots: [], rawSlots: [], eod: null, label
   diebanSort: { key: 'pctChange', dir: 1 },
   riseSort: { key: 'pctChange', dir: -1 } };
 
+// 个股搜索首字母匹配：代码→拼音首字母映射惰性拉取 ：8000 /api/stocks/initials
+// （单一源 stock_names.pinyinInitials，名称派生字段）；取数失败 60s 内不重试。
+// 映射缺席该股/未就绪 → 退回名称/代码匹配，不伪装命中；映射就绪后重绘当前视图。
+const STK_INI = { map: null, loading: false, failedAt: 0 };
+function stkIniEnsure(){
+  if (STK_INI.map || STK_INI.loading) return;
+  if (Date.now() - STK_INI.failedAt < 60000) return;
+  STK_INI.loading = true;
+  fetch('http://127.0.0.1:8000/api/stocks/initials')
+    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(j => {
+      STK_INI.map = (j && j.map) || {}; STK_INI.loading = false;
+      stkIniRepaint();
+    })
+    .catch(() => { STK_INI.loading = false; STK_INI.failedAt = Date.now(); });
+}
+function stkIniRepaint(){
+  if (typeof STATE === 'undefined') return;
+  if (STATE.view === 'kplstock') kplDabanRender(KPL.dabanView);
+  else if (STATE.view === 'kpl') kplRenderStocks();
+  else if (STATE.view === 'kpltrial') atRender();
+  else if (STATE.view === 'kplfk') fkRender();
+  else if (STATE.view === 'kpllive') kplLiveRender();
+}
+// 个股行搜索统一出口：名称/代码包含外，拉丁字母词命中拼音首字母（含子串）
+function kplStockHit(name, code, q){
+  if (!q) return true;
+  const cd = String(code || '');
+  if (String(name || '').toLowerCase().includes(q) || cd.toLowerCase().includes(q)) return true;
+  if (!/[a-z]/.test(q)) return false;
+  stkIniEnsure();
+  const ini = STK_INI.map ? STK_INI.map[cd.slice(-6)] : null;
+  return !!(ini && ini.includes(q));
+}
+

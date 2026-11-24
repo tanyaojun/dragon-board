@@ -32,6 +32,7 @@ def refresh_stock_names(
     }
     operations: list[UpdateOne] = []
     inserted = renamed = unchanged = skipped_temporary_names = 0
+    pinyin_backfilled = 0
 
     for stock in stocks:
         if _is_temporary_name(stock['name']):
@@ -53,6 +54,16 @@ def refresh_stock_names(
             continue
 
         if _names_match(current.get('name'), stock['name']):
+            ini, full = _pinyin_fields(stock['name'])
+            if (str(current.get('pinyinInitials') or '') != ini
+                    or str(current.get('pinyinFull') or '') != full):
+                operations.append(
+                    UpdateOne(
+                        {'code': stock['code']},
+                        {'$set': {'pinyinInitials': ini, 'pinyinFull': full}},
+                    )
+                )
+                pinyin_backfilled += 1
             unchanged += 1
             continue
 
@@ -63,6 +74,8 @@ def refresh_stock_names(
                     '$set': {
                         'name': stock['name'],
                         'nameNormalized': _normalized_name(stock['name']),
+                        'pinyinInitials': _pinyin_fields(stock['name'])[0],
+                        'pinyinFull': _pinyin_fields(stock['name'])[1],
                         'searchText': _search_text(stock),
                         'source': STOCK_NAME_SOURCE,
                     }
@@ -81,6 +94,7 @@ def refresh_stock_names(
         inserted=inserted,
         renamed=renamed,
         unchanged=unchanged,
+        pinyin_backfilled=pinyin_backfilled,
         skipped_temporary_names=skipped_temporary_names,
     )
 
@@ -128,7 +142,21 @@ def _eligible_stocks(rows: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
     return list(stocks.values())
 
 
+def _pinyin_fields(name: str) -> tuple[str, str]:
+    """股票名 → （拼音首字母串，全拼串）；非汉字字符（ST/*ST/数字）按原样保留
+    （仅保留字母数字小写）。搜索用派生字段，单一源=名称本身。"""
+    from pypinyin import lazy_pinyin, Style
+
+    def _pass(chars: str) -> list[str]:
+        return [c.lower() for c in chars if c.isalnum()]
+
+    initials = ''.join(lazy_pinyin(name, style=Style.FIRST_LETTER, errors=_pass))
+    full = ''.join(lazy_pinyin(name, style=Style.NORMAL, errors=_pass))
+    return initials, full
+
+
 def _new_stock_document(stock: dict[str, str]) -> dict[str, Any]:
+    initials, full = _pinyin_fields(stock['name'])
     return {
         'code': stock['code'],
         'name': stock['name'],
@@ -136,8 +164,8 @@ def _new_stock_document(stock: dict[str, str]) -> dict[str, Any]:
         'type': 'stock',
         'active': True,
         'nameNormalized': _normalized_name(stock['name']),
-        'pinyinInitials': '',
-        'pinyinFull': '',
+        'pinyinInitials': initials,
+        'pinyinFull': full,
         'searchText': _search_text(stock),
         'source': STOCK_NAME_SOURCE,
     }
@@ -167,6 +195,7 @@ def _result(
     inserted: int = 0,
     renamed: int = 0,
     unchanged: int = 0,
+    pinyin_backfilled: int = 0,
     skipped_temporary_names: int = 0,
     error: str | None = None,
 ) -> dict[str, Any]:
@@ -178,6 +207,7 @@ def _result(
         'inserted': inserted,
         'renamed': renamed,
         'unchanged': unchanged,
+        'pinyinBackfilled': pinyin_backfilled,
         'skippedTemporaryNames': skipped_temporary_names,
         'error': error,
     }

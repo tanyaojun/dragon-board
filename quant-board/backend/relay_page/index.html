@@ -285,7 +285,8 @@
         </div>
         <div class="card" style="padding:10px 12px">
           <h3 style="margin-bottom:8px;display:flex;align-items:center"><span id="kplStockTitle">个股列表</span>
-            <span id="kplStockPager" style="margin-left:auto;display:inline-flex;gap:8px;align-items:center;font-weight:400"></span></h3>
+            <span id="kplStockPager" style="margin-left:auto;display:inline-flex;gap:8px;align-items:center;font-weight:400"></span>
+            <input class="lg-filter" id="kplSecStockSearch" style="width:180px;margin-left:8px" placeholder="搜索名称/代码/首字母…" oninput="kplRenderStocks()"></h3>
           <div class="kpl-wrap"><table id="kplStockTable"></table></div>
         </div>
       </div>
@@ -304,7 +305,7 @@
           <button id="kplLiveTabZb" class="on" onclick="kplLiveSetSrc('zb')">解说</button>
           <button id="kplLiveTabRadar" onclick="kplLiveSetSrc('radar')">雷达</button>
         </div>
-        <input class="lg-filter" id="kplLiveSearch" style="margin:0 0 8px" placeholder="搜索股名/代码/内容…" oninput="kplLiveRender()">
+        <input class="lg-filter" id="kplLiveSearch" style="margin:0 0 8px" placeholder="搜索股名/代码/首字母/内容…" oninput="kplLiveRender()">
         <div id="kplLiveStream" class="kpl-live-stream"></div>
       </div>
       <div class="card" style="padding:10px 12px">
@@ -334,7 +335,7 @@
           <h3 style="margin-bottom:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <span class="kpl-modebtns" id="kplStockModeBtns"></span>
             <span class="kpl-sub" id="kplStockStockTitle" style="font-weight:400">个股列表</span>
-            <input class="lg-filter" id="kplStockSearch" style="margin-left:auto;width:180px" placeholder="搜索名称/代码…" oninput="kplDabanRender(KPL.dabanView)">
+            <input class="lg-filter" id="kplStockSearch" style="margin-left:auto;width:180px" placeholder="搜索名称/代码/首字母…" oninput="kplDabanRender(KPL.dabanView)">
           </h3>
           <div class="kpl-wrap"><table id="kplStockStockTable"></table></div>
         </div>
@@ -365,7 +366,7 @@
             <span id="atStockCtrls" style="display:inline-flex;align-items:center;gap:8px;flex:1;flex-wrap:wrap;min-width:0">
               <span class="kpl-sub" id="atStockTitle" style="font-weight:400">个股列表</span>
               <label class="kpl-sub" style="display:inline-flex;gap:4px;align-items:center;font-weight:400;cursor:pointer" title="只显示竞价全程在池至 09:25 撮合的个股；掉池与榜外个股不显示"><input type="checkbox" id="atPoolOnly" checked onchange="AT.poolOnly=this.checked;AT.stockPage=0;atRender()">MBL在池</label>
-              <input class="lg-filter" id="atStockSearch" style="margin-left:auto;width:180px" placeholder="搜索名称/代码…" oninput="AT.stockPage=0;atRender()">
+              <input class="lg-filter" id="atStockSearch" style="margin-left:auto;width:180px" placeholder="搜索名称/代码/首字母…" oninput="AT.stockPage=0;atRender()">
               <span id="atStockPager" style="display:inline-flex;gap:8px;align-items:center;font-weight:400"></span>
             </span>
           </h3>
@@ -396,7 +397,7 @@
         <div class="card" style="padding:10px 12px">
           <h3 style="margin-bottom:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <span class="kpl-sub" id="fkStockTitle" style="font-weight:400">个股列表</span>
-            <input class="lg-filter" id="fkStockSearch" style="margin-left:auto;width:180px" placeholder="搜索名称/代码…" oninput="fkRender()">
+            <input class="lg-filter" id="fkStockSearch" style="margin-left:auto;width:180px" placeholder="搜索名称/代码/首字母…" oninput="fkRender()">
           </h3>
           <div class="kpl-wrap"><table id="fkStockTable"></table></div>
         </div>

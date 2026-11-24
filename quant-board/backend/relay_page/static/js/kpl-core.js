@@ -785,7 +785,8 @@ function kplSortStockBatch(batch){
 
 function kplRenderStocks(){
   kplEnsureLead();
-  const batch = kplSortStockBatch(KPL.stockBatch || []);
+  const sq = (($('kplSecStockSearch') || {}).value || '').trim().toLowerCase();
+  const batch = kplSortStockBatch((KPL.stockBatch || []).filter(r => kplStockHit(r.name, r.code, sq)));
   const totalViewPages = Math.max(1, Math.ceil(batch.length / KPL_STOCK_VIEW_SIZE));
   if (KPL.stockViewPage >= totalViewPages) KPL.stockViewPage = totalViewPages - 1;
   if (KPL.stockViewPage < 0) KPL.stockViewPage = 0;
@@ -800,7 +801,10 @@ function kplRenderStocks(){
     + `<button ${hasMore ? '' : 'disabled'} onclick="kplStockPage(${KPL.stockViewPage + 1})">下一页</button>`;
   if (!rows.length){
     $('kplStockTable').innerHTML = '<tbody><tr><td class="empty">'
-      + (KPL.selected ? '该板块暂无成分股返回（盘中可能尚未生成，稍后刷新或回看历史日）' : '左侧点选板块查看成分股') + '</td></tr></tbody>';
+      + (!KPL.selected ? '左侧点选板块查看成分股'
+        : sq ? '无匹配成分股（搜索词无命中）'
+        : '该板块暂无成分股返回（盘中可能尚未生成，稍后刷新或回看历史日）')
+      + '</td></tr></tbody>';
     return;
   }
   const s = KPL.stockSort;

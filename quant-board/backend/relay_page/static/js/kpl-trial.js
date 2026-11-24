@@ -636,7 +636,8 @@ function atRender(){
   else if (sel){ const b = model.boards.find(x => x.name === sel); rightRows = b ? b.members : []; }
   else rightRows = atRows();
   if (sq) rightRows = rightRows.filter(r =>
-    (String(r.code || '') + String(r.name || '') + String(((AT.codeBoards[r.code6] || []).join('·')) || '')).toLowerCase().includes(sq));
+    kplStockHit(r.name, r.code, sq)
+    || String(((AT.codeBoards[r.code6] || []).join('·')) || '').toLowerCase().includes(sq));
   if (AT.poolOnly) rightRows = rightRows.filter(atMblInPool);
   $('atStockTitle').textContent = sel === '__noboard__' ? '未分板块'
     : sel ? sel + '板块' : '全部';

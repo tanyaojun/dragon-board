@@ -492,6 +492,30 @@ def list_stock_names(
         raise HTTPException(status_code=503, detail=str(error)) from error
 
 
+@app.get("/api/stocks/initials")
+def list_stock_pinyin_initials() -> dict[str, Any]:
+    """全 A 代码→拼音首字母紧凑映射（前端个股搜索首字母匹配用）。
+
+    单一源=stock_names.pinyinInitials（名称派生字段，refresh 自愈回填）；
+    空首字母行不入映射（前端退回名称/代码匹配，不伪装）。"""
+    try:
+        stocks = get_stock_name_repository().list_names(type="stock", active=True)
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    mapping: dict[str, str] = {}
+    for stock in stocks:
+        code = str(stock.get("code") or "")[-6:]
+        initials = str(stock.get("pinyinInitials") or "").strip().lower()
+        if code and initials:
+            mapping.setdefault(code, initials)
+    return {
+        "ok": True,
+        "version": STOCK_NAMES_VERSION,
+        "count": len(mapping),
+        "map": mapping,
+    }
+
+
 @app.get("/api/stocks/names/{code}")
 def get_stock_name(code: str, active: bool | None = True) -> dict[str, Any]:
     try:

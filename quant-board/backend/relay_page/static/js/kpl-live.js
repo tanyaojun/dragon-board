@@ -96,7 +96,7 @@ function kplLiveRender(){
   if (LIVE.src === 'zb'){
     const hit = it => !q || (it.comment || '').toLowerCase().includes(q)
       || (it.plate_name || '').toLowerCase().includes(q)
-      || (it.stocks || []).some(s => (s.name || '').toLowerCase().includes(q) || (s.code || '').includes(q));
+      || (it.stocks || []).some(s => kplStockHit(s.name, s.code, q));
     const rows = LIVE.zb.filter(hit);
     host.innerHTML = rows.length ? rows.map(it => {
       const plate = it.plate_name
@@ -113,7 +113,7 @@ function kplLiveRender(){
       : '<div style="padding:14px" class="kpl-sub">' + (LIVE.zb.length ? '无匹配解说'
         : '暂无直播解说 — 等待轮询到流（盘后/非交易时段上游可能无新增）') + '</div>';
   } else {
-    const hit = it => !q || (it.name || '').toLowerCase().includes(q) || (it.code || '').includes(q)
+    const hit = it => !q || kplStockHit(it.name, it.code, q)
       || (it.status || '').toLowerCase().includes(q) || (it.content || '').toLowerCase().includes(q);
     const rows = LIVE.radar.filter(hit);
     host.innerHTML = rows.length ? rows.map(it => {

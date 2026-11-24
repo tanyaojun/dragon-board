@@ -37,3 +37,4 @@ torch==2.6.0
 # 开发工具
 pytest==8.3.4
 httpx==0.28.1
+pypinyin==0.55.0

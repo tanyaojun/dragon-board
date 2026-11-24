@@ -115,7 +115,8 @@ function fkRender(){
   let rightRows = items;
   if (sel){ const b = bsort.find(x => x.name === sel); rightRows = b ? b.members : []; }
   if (sq) rightRows = rightRows.filter(r =>
-    (String(r.stock_id || '') + String(r.name || '') + String((r.boards || []).join('·') || '')).toLowerCase().includes(sq));
+    kplStockHit(r.name, r.stock_id, sq)
+    || String((r.boards || []).join('·') || '').toLowerCase().includes(sq));
   $('fkStockTitle').textContent = sel ? sel + ' · 上榜个股' : '全部 · 上榜个股（点左侧板块筛选）';
   const decorated = rightRows.map(r => ({...r,
     strengthN: fkNum(r.strength), pctN: fkNum(r.change_pct),

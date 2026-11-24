@@ -529,7 +529,7 @@ function kplDabanRows(view, all){
   if (!all){
     const q = ($(conf.p + 'Search').value || '').trim().toLowerCase();
     const selKey = KPL.dabanPlate[view] || '';
-    if (q) rows = rows.filter(r => (r.name || '').toLowerCase().includes(q) || String(r.stock_id || '').includes(q));
+    if (q) rows = rows.filter(r => kplStockHit(r.name, r.stock_id, q));
     if (selKey){
       // 板块：选中名对原 plate 串 includes；原因：整串精确匹配
       // 空原因→「（无原因）」（左表可点选右表能命中）
