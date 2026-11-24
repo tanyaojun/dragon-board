@@ -51,8 +51,10 @@ class SignSvcError(RuntimeError):
 class SessionRebuildRequested(OSError):
     """§3.15 (i) 护栏重建：push union 超阈 → 主动断连复用既有重连路径
     （App 等价 session churn；第 0 步探针实锤 union 连接级、重建清除）。
-    OSError 子类 → _run_loop 同一 except 捕获；死因 'rebuild'（非
-    server-reject 无 +3s；冷却 90s > 健康会话 60s → 退避梯不爬）。"""
+    OSError 子类，但 _run_loop 独立分支捕获（先于通用 OSError，2026-11-24
+    漂移修复）：发 session_rebuild 事件供页面 info 级披露，不走 _err
+    （不计 errors、不污染 last_error）；死因 'rebuild'（非 server-reject
+    无 +3s；计划内轮转不爬退避梯）。"""
 
 
 class AntiCheatError(RuntimeError):
@@ -1772,6 +1774,17 @@ class KplCollectorService:
             death_exc: Optional[BaseException] = None   # 死因观测：捕获会话异常（不改退避）
             try:
                 self._session()
+            except SessionRebuildRequested as exc:
+                # §3.15 (i) 计划内轮转=非故障：独立 except（先于通用 OSError，
+                # 否则 OSError 子类落 network 分支被误报红色 error，2026-11-24
+                # 漂移修复）。发 session_rebuild 事件供页面 info 级披露；
+                # 死因分类/退避语义零变更（rebuild 同 eof_clean 计划内轮转）。
+                death_exc = exc
+                self._emit(KplEvent(type="session_rebuild", ts=time.time(),
+                                    session=self._session_no, msg=str(exc),
+                                    union=len(self._push_union),
+                                    face=len(self._stock_ids) or 1,
+                                    rate=len(self._union_new_ts)))
             except (ssl.SSLError, OSError, socket.timeout) as exc:
                 death_exc = exc
                 self._err(f"session#{self._session_no} network: {type(exc).__name__}: {exc}")
@@ -2385,9 +2398,16 @@ class KplCollectorService:
                     self._last_rebuild_ts = now
                     self._stats["session_rebuild_n"] = \
                         self._stats.get("session_rebuild_n", 0) + 1
-                    raise SessionRebuildRequested(
-                        f"push union {len(self._push_union)} > k*face "
-                        f"or rate {len(self._union_new_ts)}/min > budget")
+                    face = len(self._stock_ids) or 1
+                    union_n, rate_n = len(self._push_union), len(self._union_new_ts)
+                    # 措辞标明实际触发分支（旧 "or rate 0/min" 并列式误导，2026-11-24）
+                    if union_n > self._rebuild_union_k * face:
+                        why = (f"push union {union_n} > k*face="
+                               f"{self._rebuild_union_k}*{face}={self._rebuild_union_k * face}")
+                    else:
+                        why = (f"new-id rate {rate_n}/min > "
+                               f"budget {self._rebuild_rate_budget}")
+                    raise SessionRebuildRequested(why)
                 if fr == "timeout":
                     continue
                 self._dispatch(fr, sender=sock.sendall, next_seq=next_seq)

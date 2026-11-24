@@ -2996,6 +2996,77 @@ class TestRebuildGuardrails:
                   "group_face_size", "rebuild_inflight"):
             assert k in st
 
+    def test_rebuild_emits_session_rebuild_not_error(self, monkeypatch):
+        """2026-11-24 漂移修复：rebuild 独立 except 发 session_rebuild 事件
+        （页面 info 级披露），不走 _err（errors 不增、last_error 不污染、
+        无 error 事件）；死因 rebuild / 计划内轮转秒级重连语义不变。"""
+        import backend.services.kpl_collector_service as mod
+        svc = self._svc()   # face=20
+        monkeypatch.setattr(svc, "_in_trading_session", lambda ts=None: True)
+        monkeypatch.setattr(mod.random, "uniform", lambda a, b: 0.0)
+        svc._note_push_ids({"items": [{"stock_id": f"x{i}"} for i in range(61)]})
+
+        def _rebuild_session():
+            raise SessionRebuildRequested("push union 61 > k*face=3*20=60")
+
+        monkeypatch.setattr(svc, "_session", _rebuild_session)
+        waits = []
+        monkeypatch.setattr(svc, "_stop", type(svc._stop)())
+        monkeypatch.setattr(svc._stop, "wait", lambda s: waits.append(s) or svc._stop.set() or True)
+        q = svc.subscribe()
+        svc._run_loop()
+        evs = _drain_q(q)
+        rb = [e for e in evs if e.get("type") == "session_rebuild"]
+        assert rb, "rebuild 必须发 session_rebuild 事件（fail-visible 计划内轮转）"
+        assert rb[-1]["msg"] == "push union 61 > k*face=3*20=60"
+        assert rb[-1]["union"] == 61 and rb[-1]["face"] == 20 and rb[-1]["rate"] == 61
+        assert not [e for e in evs if e.get("type") == "error"], "非故障不得发 error"
+        assert svc._stats["errors"] == 0
+        assert svc._last_error == ""
+        assert svc._last_death_cause == "rebuild"
+        assert svc._death_cause_counts.get("rebuild") == 1
+        assert waits and waits[0] <= 0.3   # 计划内轮转不爬梯（同 eof_clean）
+
+    def _multi_quotes(self, ids):
+        body = b"\xaa" + proto.pb_varint_field(4, 1793033481)
+        for sid in ids:
+            body += proto.pb_bytes(10, proto.pb_bytes(1, sid.encode())
+                                   + proto.pb_bytes(2, b"n")
+                                   + proto.pb_bytes(100, b"1.0"))
+        return body
+
+    def test_rebuild_message_names_trigger_branch(self, monkeypatch):
+        """措辞标明实际触发分支（旧 'or rate 0/min' 并列式误导）：
+        union 超阈 / rate 超预算 两分支各自实跑 _session 触发。"""
+        auth_resp_payload = b"\xaa" + proto.pb_bytes(1, b"10.0.0.1:1234")
+        vr_payload = (b"\xaa" + proto.pb_varint_field(1, 1793033481)
+                      + proto.pb_bytes(7, b"https://x/1.data"))
+
+        def _run(ids, **kw):
+            responses = [
+                _make_260(),
+                _echo(1, 610, 0x11, auth_resp_payload),
+                _echo(2, 602, 0x01, b"\xaa\x02\x03"),
+                _echo(3, 2301, 0x09, vr_payload),
+                _echo(4, 2303, 0x01, b"\xaa\x08\x00"),
+                _echo(5, 2304, 0x01, b"\xaa\x08\x00"),
+                _echo(6, 3001, 0x01, b"\xaa" + proto.pb_varint_field(4, 1793033481)),
+                _push(3001, b"hqList|1:20030/3001-0/", self._multi_quotes(ids)),
+                # 空 quotes echo：下一 tick 兑现 rebuild check（不带 id 污染 union）
+                _echo(7, 3001, 0x01, b"\xaa" + proto.pb_varint_field(4, 1793033481)),
+            ]
+            svc = self._svc(**kw)
+            fake = FakeSocket(responses)
+            monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
+            with pytest.raises(SessionRebuildRequested) as ei:
+                svc._session()
+            return str(ei.value)
+
+        msg = _run([f"u{i}" for i in range(61)], rebuild_union_k=3)
+        assert msg == "push union 61 > k*face=3*20=60"
+        msg = _run([f"r{i}" for i in range(11)], rebuild_union_k=100, rebuild_rate_budget=10)
+        assert msg == "new-id rate 11/min > budget 10"
+
 
 class TestKaMode:
     """保活模式。2026-11-18 源码定案默认 none：App 无周期保活（610 仅 userAuth

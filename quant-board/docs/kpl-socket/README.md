@@ -1820,12 +1820,24 @@ App 面预算实际靠 TTL 自然过期 + 会话 churn ⇒ (i) = headless 等价
 `union > k×face`（k=3，`KPL_REBUILD_UNION_K`）或 新 id rate > 预算
 （300/min，`KPL_REBUILD_RATE_BUDGET`）；冷却 ≥90s（`KPL_REBUILD_COOLDOWN_S`）；
 单飞（in-flight 不重入）；重建期间面变更只更新目标面；**复用既有重连路径**
-（`SessionRebuildRequested(OSError)` → `_run_loop` 同一 except；死因
-`rebuild` 独立观测；计划内轮转分支同 eof_clean 不爬退避梯、无 +3s）；
+（`SessionRebuildRequested(OSError)` → `_run_loop` 独立 except，先于通用
+OSError，2026-11-24 起，见下「展示合同」；死因 `rebuild` 独立观测；
+计划内轮转分支同 eof_clean 不爬退避梯、无 +3s）；
 union 会话级（streaming 起点归零）。开关 `KPL_REBUILD_ENABLED` 默认 1。
 
 **status 观测**：`session_rebuild_n` / `push_union_size` / `push_distinct_rate`
 （60s 滑窗新 id 数）/ `group_face_size` / `rebuild_inflight`。
+
+**展示合同（2026-11-24 漂移修复）**：rebuild=计划内轮转·非故障——`_run_loop`
+独立 except 捕获（先于通用 OSError；旧实现 OSError 子类落 network 分支被
+relay 页误报红色 error，与本文「非故障」裁决漂移）。发 `session_rebuild`
+事件（session/union/face/rate/msg；msg 标明实际触发分支，旧 "or rate 0/min"
+并列式作废），不走 `_err`（errors 不计数、last_error 不污染）；relay 页/
+kpl 页 info 级披露（「护栏重建（计划内轮转，非故障）」），不进 error 红条/
+✖ 徽标/底栏闪烁。死因分类/退避语义零变更。守卫
+`test_rebuild_emits_session_rebuild_not_error` /
+`test_rebuild_message_names_trigger_branch`；浏览器验收（mock 事件注入，
+:8008/:8002）info 行/无 ✖/状态不置 error 留证。
 
 **代价披露**：重建空窗 ≈setup 1-6s（表体 HTTP 基线兕底=(d) 红利）；每次重建
 setup ≈35 帧；union 高企期间稳态 churn ≤1 次/90s（浏览停止即自止）；废弃 id
@@ -1833,9 +1845,10 @@ setup ≈35 帧；union 高企期间稳态 churn ≤1 次/90s（浏览停止即�
 
 **实弹留证**：强制 k=1 → rebuild_n=2（第二次恰在冷却期满）、
 death={'rebuild':2}、union 归零复长、inflight 复位；decay 探针 leak 20→0；
-默认 k=3 归还干净进程。守卫 5 用例（阈/迟滞/冷却/单飞/rate/重置+目标面/
-死因非 server-reject/status）。
+默认 k=3 归还干净进程。守卫 7 用例（阈/迟滞/冷却/单飞/rate/重置+目标面/
+死因非 server-reject/status + 非 error 事件合同/触发分支措辞）。
 
 **残留 (iii 继续)**：服务端 402 对组推无效的真因（ack 另一字段？专用清面
 帧？TTL 唯一缩面？）——若找到根因机制，(i) 阈值重建退化为兕底。
-实跑：KPL 五文件 231 passed；全量 2983 passed, 6 skipped。
+实跑：KPL 五文件 272 passed；全量 5502 passed, 6 skipped（12 failed 均预存：
+relay_page HTML 守卫 11 + series 压缩日期依赖 1，HEAD worktree 同复现，与本轮无关）。

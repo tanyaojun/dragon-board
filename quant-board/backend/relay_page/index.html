@@ -6674,6 +6674,10 @@ function kplHandleEvent(ev){
         kplBanner(KPL.status.lastError);
       }
       break;
+    case 'session_rebuild':   // §3.15 (i) 护栏重建=计划内轮转·非故障：info 级披露（不闪底栏/不计 ✖）
+      if (!stale && window.sbLog)
+        sbLog('info', '[板块行情] 护栏重建（计划内轮转，非故障）：' + (ev.msg || ''));
+      break;
     case 'market_overview':   // 2115：预测量能/强度/亏钱效应/空头气氛（大盘 KPI 条）
       if (!stale){ KPI_MKT.mo = ev; if (['kpl', 'kpltrial'].includes(STATE.view)) kplRenderMarketKpi(); }
       break;
