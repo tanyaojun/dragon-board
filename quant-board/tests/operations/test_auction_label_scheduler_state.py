@@ -485,3 +485,43 @@ def test_open_check_loop_task_wired_in_start_stop(monkeypatch):
         assert sched._jiuyan_task is None and sched._task is None
 
     asyncio.run(scenario())
+
+
+# ── 派发硬截止 + attempt 历史（2026-11-24 用户裁决/延迟优化）────────────────
+
+def test_dispatch_deadline_constants_contract():
+    """硬约束：09:30:00 后不开火打标（连续竞价开始前完成派发），早于窗上界。"""
+    from backend.operations import schedule as SCH
+    assert SCH._AUCTION_LEADER_DISPATCH_DEADLINE == "09:30:00"
+    assert S._AUCTION_LEADER_WINDOW_END == datetime.time(9, 35)
+
+
+def test_attempt_history_append_not_overwritten(state_db):
+    """run1 失败证据不再被 run2 成功覆写（11-24 实测归因丢失教训）：逐次追加。"""
+    S._label_state_mark_result(KEY, DATE, attempts=1, ok=False,
+                               result={"ok": False, "error": "boom1"}, now=_now(9, 26))
+    S._label_state_mark_result(KEY, DATE, attempts=2, ok=True,
+                               result={"ok": True, "leaders": 2}, now=_now(9, 31))
+    doc = state_db[RUN_STATE_COL].docs[f"{KEY}:{DATE}"]
+    hist = doc["attemptHistory"]
+    assert len(hist) == 2
+    assert hist[0]["ok"] is False and hist[0]["result"]["error"] == "boom1"
+    assert hist[1]["ok"] is True and doc["lastOk"] is True   # last 槽语义不变
+
+
+def test_attempt_history_abandoned_also_recorded(state_db):
+    """abandoned 终态也追加 history（窗外放弃条目可归因）。"""
+    S._label_state_mark_result(KEY, DATE, attempts=1, ok=False,
+                               result={"state": "abandoned_window"}, now=_now(9, 36),
+                               abandoned=True)
+    doc = state_db[RUN_STATE_COL].docs[f"{KEY}:{DATE}"]
+    assert doc["abandonedWindow"] is True
+    assert len(doc["attemptHistory"]) == 1
+    assert doc["attemptHistory"][0]["result"]["state"] == "abandoned_window"
+
+
+def test_dispatch_deadline_before_window_end_programmatic():
+    """程序化断言：派发硬截止严格早于窗上界（防两常量独立漂移）。"""
+    from backend.operations import schedule as SCH
+    hh, mm, ss = (int(x) for x in SCH._AUCTION_LEADER_DISPATCH_DEADLINE.split(":"))
+    assert datetime.time(hh, mm, ss) < S._AUCTION_LEADER_WINDOW_END

@@ -752,6 +752,16 @@ def _label_state_mark_result(key: str, date: str, *, attempts: int, ok: bool,
         "lastAt": iso, "updatedAt": iso}
     if abandoned:
         patch["abandonedWindow"] = True
+    # attempt 历史（2026-11-24）：lastResult 单槽会被下一次 attempt 覆写——
+    # 11-24 实测 run1 个股相异常退出后证据丢失无法归因，重启烧 6min。逐次
+    # 追加摘要（读改写 $set，不依赖 $push；过大结果截断，审计面可归因）。
+    history_entry = {"attempt": max(int(attempts or 0), 1), "ok": bool(ok),
+                     "at": iso,
+                     "result": last_result if isinstance(last_result, dict)
+                     else str(last_result)[:600]}
+    history = list(doc.get("attemptHistory") or [])
+    history.append(history_entry)
+    patch["attemptHistory"] = history
     try:
         _label_run_state_db()[_LABEL_RUN_STATE_COLLECTION].update_one(
             {"_id": f"{key}:{date}"}, {"$set": patch}, upsert=True)

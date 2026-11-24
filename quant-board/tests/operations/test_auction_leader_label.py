@@ -115,6 +115,9 @@ def env(monkeypatch):
     db = FakeDb()
     _push(db)
     monkeypatch.setattr(L, "_db", lambda: db)
+    # review P2-2（2026-11-24）：假库非线程安全，夹具默认串行派发防 flaky；
+    # 并发池专项用例自设覆盖
+    monkeypatch.setenv(L._LABEL_CONCURRENCY_ENV, "1")
     # 离线护栏（review 2026-11-13f finding-3/4）：非补源专项用例默认窗外+假 basis，
     # 防止墙钟落在 09:25–09:30 或未 mock 时真连腾讯（qt/ifzq）；补源专项用例自行覆盖
     monkeypatch.setattr(L, "_in_auction_window", lambda: False)
@@ -1437,3 +1440,96 @@ def test_freeze_empty_rows_roundtrip(env):
     assert fst["state"] == "frozen_hit"
     assert doc["rows"] == [] and doc["unionN"] == 0
     assert "marketRegime" not in doc["selection"]
+
+
+# ── 派发并发/硬截止/异常隔离（2026-11-24 延迟优化 + 用户裁决）──────────────
+
+def test_label_pool_bounded_concurrency(env, monkeypatch):
+    """_label_pool 有界并发派发：默认并发下多 doc 同窗执行（并发不增 token
+    只压墙钟）；env=1 退回串行。"""
+    import time as _t
+    db, calls = env
+    active = {"n": 0, "max": 0}
+
+    def fake_label(db_, col_, date_, b, **kw):
+        active["n"] += 1
+        active["max"] = max(active["max"], active["n"])
+        _t.sleep(0.05)
+        active["n"] -= 1
+        return True, 1
+
+    monkeypatch.setattr(L, "_label_one", fake_label)
+    monkeypatch.setenv(L._LABEL_CONCURRENCY_ENV, "4")   # 专项用例自设覆盖夹具默认串行
+    items = [{"row": {"code": f"60010{i}"}} for i in range(4)]
+    r = L._label_pool(db, None, DATE, items, "backfill", None, [])
+    assert all(ok for ok, _ in r) and active["max"] >= 2
+    monkeypatch.setenv(L._LABEL_CONCURRENCY_ENV, "1")
+    active2 = {"n": 0, "max": 0}
+
+    def fake_label_serial(db_, col_, date_, b, **kw):
+        active2["n"] += 1
+        active2["max"] = max(active2["max"], active2["n"])
+        active2["n"] -= 1
+        return True, 1
+
+    monkeypatch.setattr(L, "_label_one", fake_label_serial)
+    L._label_pool(db, None, DATE, items, "backfill", None, [])
+    assert active2["max"] == 1
+
+
+def test_label_pool_hard_deadline_blocks_all(env, monkeypatch):
+    """硬截止（09:30:00 后不开火，用户裁决）：越线 doc 全部不开火，计 skipped
+    （fail-visible 宁缺不拖，不烧 token）。"""
+    db, calls = env
+    monkeypatch.setattr(L, "_label_one", lambda *a, **k: (True, 1))
+    items = [{"row": {"code": f"60010{i}"}} for i in range(3)]
+    skipped: list[str] = []
+    r = L._label_pool(db, None, DATE, items, "live", 0.0, skipped)   # deadline=epoch0 已过
+    assert r == [None, None, None]   # 越线未开火（不计 degraded）
+    assert skipped == ["600100", "600101", "600102"]
+
+
+def test_label_pool_exception_isolated(env, monkeypatch, capsys):
+    """单 doc 派发异常不炸池（11-24 run1 崩溃教训）：该 doc degraded，其余照常。"""
+    db, calls = env
+
+    def fake_label(db_, col_, date_, b, **kw):
+        if (b.get("row") or {}).get("code") == "600101":
+            raise RuntimeError("boom")
+        return True, 1
+
+    monkeypatch.setattr(L, "_label_one", fake_label)
+    items = [{"row": {"code": c}} for c in ("600100", "600101", "600102")]
+    r = L._label_pool(db, None, DATE, items, "backfill", None, [])
+    assert r == [(True, 1), (False, 0), (True, 1)]
+    assert "boom" in capsys.readouterr().err   # traceback 留痕 fail-visible
+
+
+def test_run_dispatch_deadline_skips_all_dispatch(env):
+    """run 硬截止（仅 live）：全部 doc 越线→零 jev 调用 + skippedDeadline 披露，
+    okCount=0 degraded=0（不烧 token，宁缺不拖过连续竞价开始）。"""
+    db, calls = env
+    res = L.run(DATE, confirm_budget=True, sample_origin="live",
+                dispatch_deadline_hm="00:00:00")
+    assert res["ok"] and calls == []
+    assert res["okCount"] == 0 and res["degraded"] == 0
+    assert res["skippedDeadline"]["sectors"] and res["skippedDeadline"]["leaders"]
+    assert res["timings"]["sector_label_s"] is not None
+
+
+def test_label_concurrency_env_cap(env, monkeypatch):
+    """并发 env 超上限截断到 8（防误配打爆 jev endpoint）；非法值回退默认。"""
+    monkeypatch.setenv(L._LABEL_CONCURRENCY_ENV, "100")
+    assert L._label_concurrency() == 8
+    monkeypatch.setenv(L._LABEL_CONCURRENCY_ENV, "abc")
+    assert L._label_concurrency() == L._LABEL_CONCURRENCY_DEFAULT
+
+
+def test_run_backfill_ignores_dispatch_deadline(env):
+    """backfill（历史日补跑）不受墙钟硬截止限（仅当日 live 生效）：
+    传 deadline 照常派发。"""
+    db, calls = env
+    res = L.run(DATE, confirm_budget=True, sample_origin="backfill",
+                dispatch_deadline_hm="00:00:00")
+    assert res["ok"] and len(calls) > 0
+    assert res["skippedDeadline"] is None

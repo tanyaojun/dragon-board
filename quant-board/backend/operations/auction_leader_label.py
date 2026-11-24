@@ -25,10 +25,13 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 import threading
 import time
-from datetime import datetime
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -554,21 +557,21 @@ def _archive_overwritten_doc(old: dict, *, archive_dir: Path | None = None) -> s
     """覆写前旧档追加归档（每日 JSONL；单写者=label run，§1.2-1）。
 
     返回归档路径；失败 logger.exception 留痕返回 None（advisory，不阻塞打标）。
-    并发前提（评审 P2-2）：当前 _label_one 仅串行 for 循环调用（并行线程只在
-    取数相），同进程追加天然串行；跨进程靠调度防重入。若未来引入并行打标或
-    人工 CLI 与调度重叠，须改每 doc 一文件或加锁（Windows O_APPEND 大字符串
-    多次底层 write 非原子，可致 JSONL 行交错）。
-    """
+    并发前提（评审 P2-2，2026-11-24 更新）：并行打标已引入（_label_pool），
+    同进程追加用 _ARCHIVE_LOCK 串行保护（Windows O_APPEND 大字符串多次底层
+    write 非原子，可致 JSONL 行交错）；跨进程靠调度防重入。"""
     try:
         root = Path(archive_dir) if archive_dir is not None else OVERWRITE_ARCHIVE_DIR
         root.mkdir(parents=True, exist_ok=True)
         path = root / f"{old.get('tradingDate') or 'unknown'}.jsonl"
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"archivedAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                                "collection": COLLECTION, "doc": old},
-                               ensure_ascii=False,
-                               default=lambda o: o.isoformat()
-                               if isinstance(o, datetime) else str(o)) + "\n")
+        line = json.dumps({"archivedAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                           "collection": COLLECTION, "doc": old},
+                          ensure_ascii=False,
+                          default=lambda o: o.isoformat()
+                          if isinstance(o, datetime) else str(o)) + "\n"
+        with _ARCHIVE_LOCK:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line)
         return str(path)
     except Exception:  # noqa: BLE001 — 归档失败不得连带阻断打标链路
         logger.exception("auction label 覆盖归档失败：%s", old.get("_id"))
@@ -790,14 +793,85 @@ def _prev_context_bundle(db: Any, date: str, prev_dates: list,
         holder["error"] = f"prev_context_bundle_failed:{type(exc).__name__}: {exc}"
 
 
+# ── 派发并发与硬截止（2026-11-24 延迟优化 + 用户裁决）──────────────────
+# 背景：_with_retry 退避（2+5+15+30s 睡眠）+调用 ≈54-78s/doc，串行 22 doc
+# 在通道故障日拖过 09:35 窗上界（11-23 实测：6 板块×78s→整日 abandoned
+# 弃标、龙头 0 档）；健康日 22 发串行也 ≈1min。并发派发不增 token（按调用
+# 计费），有界默认 4。**硬约束（2026-11-24 用户裁决）：09:30:00 后不开火
+# 打标，必须赶在连续竞价开始前完成派发**——每 doc 开火前检查，越线 doc 宁
+# 缺不拖（skippedDeadline 披露，不烧 token）。单 doc 异常隔离（11-24 实测：run1 个股
+# 相一崩全 run 弃→run2 重启烧 6min，且失败证据被 run_state 单槽覆写）。
+_LABEL_CONCURRENCY_ENV = "AUCTION_LEADER_LABEL_CONCURRENCY"
+_LABEL_CONCURRENCY_DEFAULT = 4
+# 覆写归档 JSONL 追加锁（并行打标已引入；Windows O_APPEND 大 write 非原子，
+# review P1-1：无锁则重试日 4 线程并发追加同日 JSONL 行交错静默损坏审计档）
+_ARCHIVE_LOCK = threading.Lock()
+
+
+def _label_concurrency() -> int:
+    try:
+        n = int(os.environ.get(_LABEL_CONCURRENCY_ENV, "") or _LABEL_CONCURRENCY_DEFAULT)
+    except ValueError:
+        n = _LABEL_CONCURRENCY_DEFAULT
+    return max(1, min(n, 8))
+
+
+def _dispatch_deadline_ts(hm: str) -> float | None:
+    """CST "HH:MM[:SS]" → 当日该时刻 epoch；解析失败 None（不误伤全 run）。"""
+    try:
+        parts = [int(x) for x in str(hm).split(":")]
+        h, m = parts[0], parts[1]
+        s = parts[2] if len(parts) > 2 else 0
+    except Exception:
+        return None
+    now = datetime.now(timezone(timedelta(hours=8)))
+    return now.replace(hour=h, minute=m, second=s, microsecond=0).timestamp()
+
+
+def _label_pool(db, col, date: str, items: list[dict], sample_origin: str,
+                deadline_ts: float | None,
+                skipped: list[str]) -> list[tuple[bool, int] | None]:
+    """两相共用有界并发派发（单源）：deadline 前逐 doc 检查（防重试周期拖过
+    窗上界）；单 doc 异常隔离 traceback 留痕继续（degraded 计数，run 不弃）。
+    越线未开火 doc 返回 None（不计 degraded——未打标≠降级，skippedDeadline 披露）。"""
+    if not items:
+        return []
+    results: list[tuple[bool, int] | None] = [None] * len(items)
+
+    def _one(i: int) -> None:
+        if deadline_ts is not None and time.time() >= deadline_ts:
+            skipped.append(str((items[i].get("row") or {}).get("code")
+                               or items[i].get("board") or f"#{i}"))
+            return
+        try:
+            results[i] = _label_one(db, col, date, items[i], sample_origin=sample_origin)
+        except Exception:
+            traceback.print_exc()
+            results[i] = (False, 0)
+
+    n = max(1, min(_label_concurrency(), len(items)))
+    if n <= 1:
+        for i in range(len(items)):
+            _one(i)
+    else:
+        with ThreadPoolExecutor(max_workers=n) as ex:
+            list(ex.map(_one, range(len(items))))
+    return results
+
+
 def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         max_leaders: int | None = None, force: bool = False,
         codes: set[str] | None = None, dataset_id: str = DEFAULT_DATASET_ID,
-        sample_origin: str | None = None, trial_max: int | None = None) -> dict:
+        sample_origin: str | None = None, trial_max: int | None = None,
+        dispatch_deadline_hm: str | None = None) -> dict:
     """当日晨间投喂主流程。dry_run 全程零 jev 调用零写入（含不补拉直播/不写归档）。
 
     sample_origin 缺省自动裁决：当日=live、历史日=backfill（防事后补跑混入 live 锚人群）；
     显式传入（rerun 路由保留原 origin）优先。
+
+    dispatch_deadline_hm（2026-11-24 用户裁决硬约束，CST "HH:MM[:SS]"，仅 live 生效）：
+    派发硬截止 09:30:00——每 doc 开火前检查，越线 doc 不开火（skippedDeadline 披露），
+    必须赶在连续竞价开始前完成派发；重跑（codes/force）不经调度传参不受限。
     """
     db = _db()
     if sample_origin is None:
@@ -1245,10 +1319,21 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     if not confirm_budget:
         print(f"{date} 预计 {len(built_all)} 调用 ≈{est} tokens；真实开火需 --confirm-budget")
         raise SystemExit(2)
-    # 先板块后个股（板块判答注入个股叙事，v17 同款）
+    # 先板块后个股（板块判答注入个股叙事，v17 同款）。两相各自有界并发派发
+    # （_label_pool 单源）；板块相完成后个股相注入判答再派发（依赖序保留）。
     ok_n = degraded_n = tokens = 0
-    for b in built_sectors:
-        ok, tk = _label_one(db, col, date, b, sample_origin=sample_origin)
+    skipped_deadline: dict[str, list[str]] = {"sectors": [], "leaders": []}
+    deadline_ts = (_dispatch_deadline_ts(dispatch_deadline_hm)
+                   if (dispatch_deadline_hm and sample_origin == SAMPLE_ORIGIN_LIVE)
+                   else None)
+    _label_t0 = time.monotonic()
+    sector_results = _label_pool(db, col, date, built_sectors, sample_origin,
+                                 deadline_ts, skipped_deadline["sectors"])
+    timings["sector_label_s"] = round(time.monotonic() - _label_t0, 2)
+    for b, res in zip(built_sectors, sector_results):
+        if res is None:   # 硬截止越线未开火（skippedDeadline 披露，不计 degraded）
+            continue
+        ok, tk = res
         ok_n += 1 if ok else 0
         degraded_n += 0 if ok else 1
         tokens += tk
@@ -1268,10 +1353,21 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                 b["narrative"] = "\n".join(ln for ln in b["narrative"].split("\n")
                                            if not ln.startswith("板块判定："))
                 b["sectorJudgmentState"] = "sector_missing"
-        ok, tk = _label_one(db, col, date, b, sample_origin=sample_origin)
+    _label_t0 = time.monotonic()
+    leader_results = _label_pool(db, col, date, built_leaders, sample_origin,
+                                 deadline_ts, skipped_deadline["leaders"])
+    timings["leader_label_s"] = round(time.monotonic() - _label_t0, 2)
+    for res in leader_results:
+        if res is None:   # 硬截止越线未开火
+            continue
+        ok, tk = res
         ok_n += 1 if ok else 0
         degraded_n += 0 if ok else 1
         tokens += tk
+    if skipped_deadline["sectors"] or skipped_deadline["leaders"]:
+        print(f"{date} 硬截止 {dispatch_deadline_hm} 后未开火：板块 "
+              f"{len(skipped_deadline['sectors'])} + 个股 "
+              f"{len(skipped_deadline['leaders'])} doc（fail-visible，宁缺不拖过窗上界）")
     timings["total_s"] = round(time.monotonic() - _t0, 2)
     # C 冻结落档（首跑即冻结，2026-11-19 裁决 D3）：成功执行后写；冻结命中重试/
     # 单股重跑（codes）/force 均不覆写（单写者=label run 全日跑，§1.2-1）。
@@ -1287,7 +1383,11 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
               "selection": selection, "trialStrengthState": tstate,
               "questionSetVersion": QUESTION_SET_VERSION_AUCTION_LEADER,
               "selectionFrozen": selection_frozen, "freezeState": freeze_state,
-              "forcedOutsideSelection": forced_outside}
+              "forcedOutsideSelection": forced_outside,
+              # 硬截止越线披露（fail-visible：09:30 后不开火，宁缺不拖，2026-11-24）
+              "skippedDeadline": (skipped_deadline
+                                  if (skipped_deadline["sectors"] or skipped_deadline["leaders"])
+                                  else None)}
     return result
 
 
@@ -1304,13 +1404,16 @@ def main() -> None:
     ap.add_argument("--codes", default=None, help="逗号分隔单只重跑")
     ap.add_argument("--sample-origin", default=None, choices=["live", "backfill"],
                     help="缺省自动：当日 live / 历史日 backfill")
+    ap.add_argument("--dispatch-deadline", default=None,
+                    help="派发硬截止 CST HH:MM[:SS]（仅当日 live 生效；越线 doc 不开火，用户裁决 09:30:00）")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO)
     result = run(args.date, dry_run=args.dry_run or args.estimate,
                  confirm_budget=args.confirm_budget, force=args.force,
                  max_leaders=args.max_leaders,
                  codes=set(args.codes.split(",")) if args.codes else None,
-                 sample_origin=args.sample_origin, trial_max=args.trial_max)
+                 sample_origin=args.sample_origin, trial_max=args.trial_max,
+                 dispatch_deadline_hm=args.dispatch_deadline)
     # 标记行统一在 main 打（覆盖 skip/失败外全部返回路径；调度只认标记行）
     if not (args.dry_run or args.estimate):
         print(RESULT_MARKER + json.dumps(result, ensure_ascii=False))

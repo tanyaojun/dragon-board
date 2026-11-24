@@ -578,6 +578,9 @@ def _settle_recent_theme_leader_days(today: str, lookback: int = 5) -> list[dict
 
 # ── 竞价龙头晨间链（vA1，2026-11-13 预登记 auction-leader-vA1；09:26 挂链） ──
 _AUCTION_LEADER_TIMEOUT_SECONDS = 900
+# 派发硬截止（2026-11-24 用户裁决：09:30:00 后不开火打标，必须赶在
+# 连续竞价开始前完成派发；越线 doc 宁缺不拖，skippedDeadline 披露）
+_AUCTION_LEADER_DISPATCH_DEADLINE = "09:30:00"
 _AUCTION_LEADER_SETTLE_TIMEOUT_SECONDS = 300
 
 
@@ -610,7 +613,11 @@ def run_auction_leader_label_once(today: str | None = None, *,
     try:
         proc = subprocess.run(
             [sys.executable, "-m", "backend.operations.auction_leader_label",
-             "--date", today, "--confirm-budget"],
+             "--date", today, "--confirm-budget",
+             # 派发硬截止（2026-11-24 用户裁决）：09:30:00 后不开火打标，
+             # 必须赶在连续竞价开始前完成派发；越线 doc 宁缺不拖
+             # （skippedDeadline 披露，不烧 token）
+             "--dispatch-deadline", _AUCTION_LEADER_DISPATCH_DEADLINE],
             cwd=str(Path(__file__).resolve().parents[2]),
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=_AUCTION_LEADER_TIMEOUT_SECONDS,
@@ -634,6 +641,10 @@ def run_auction_leader_label_once(today: str | None = None, *,
             "estimatedTokensBudgetGuard": result.get("estimatedTokensBudgetGuard"),
             "skippedReason": result.get("skippedReason"),
             "questionSetVersion": result.get("questionSetVersion"),
+            # 分段耗时透传（2026-11-24 延迟优化：run_state 审计面可诊断选股相/
+            # 板块相/个股相耗时，不再只看 total）
+            "timings": result.get("timings"),
+            "skippedDeadline": result.get("skippedDeadline"),
             # C 冻结披露透传（review 2026-11-19）：不透则 run_state.lastResult
             # 看不到冻结态，save_failed 无从在调度审计面暴露（fail-visible）
             "selectionFrozen": result.get("selectionFrozen"),
