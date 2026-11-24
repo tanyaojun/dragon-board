@@ -258,6 +258,11 @@ DABAN_EVENT_NAMES: Dict[int, str] = {
 }
 
 
+# 2103 同 tick 各页响应的代一致性窗（秒）：页 ts 差超窗视为旧代，不参与合并。
+# 取 tick 间隔（3.0s）略小值——同代页在窗内拼接，旧代页待本代重推自然补齐。
+_DABAN_BURST_WINDOW_S = 2.8
+
+
 class KplCollectorService:
     """采集 + 广播服务。start() 后事件进入广播队列，WebSocket 消费者各持游标。"""
 
@@ -288,7 +293,11 @@ class KplCollectorService:
         # （派生源/序列 n≈78-114）直接依赖其页深——1 页会把 universe 砍到 ≤30
         # （§7.12 宇宙漂移恶化）。11-18 实测后若竞页面深可降（委买额排序头部
         # 覆盖足够）再收敛。回滚 KPL_DABAN_LIST_PAGES。
+        # 2026-11-24 用户裁决（推翻非竞价池 1 页预算）：其余页签页深按缓存 maxSize
+        # 动态扩展（ceil(maxSize/30)，cap 封顶）—— maxSize>30 的池在 1 页预算下
+        # 永远页缺口，burst 不完整 → current_ids 无从观察，池页展示退化为全日并集。
         daban_list_pages: int = 7,
+        daban_pool_pages_cap: int = 7,
         daban_lhb: bool = False,
         lhb_realtime: bool = False,
         lhb_realtime_count: int = 120,
@@ -406,6 +415,7 @@ class KplCollectorService:
         self._daban_list_pids = tuple(daban_list_pids or ())
         self._daban_list_page_size = daban_list_page_size
         self._daban_list_pages = daban_list_pages
+        self._daban_pool_pages_cap = max(int(daban_pool_pages_cap), 1)
         # 2112 会不会上龙虎榜预测订阅（2026-10-29 逆向 LhbWillStockModel 基线：count=30/
         # sortType=1/quotaType=0；0x40 通道同 daban 家族，默认关，开火验证后决定默认值）
         self._daban_lhb = bool(daban_lhb)
@@ -615,7 +625,13 @@ class KplCollectorService:
             key = int(pid_type)
         except (TypeError, ValueError):
             key = -1
-        pages = self._daban_lists.get(key) or {}
+        pages_all = self._daban_lists.get(key) or {}
+        # burst 一致性合并：同一 tick 的各页响应属同一池状态代；跨代页（ts 差超窗）
+        # 拼接会把旧代成员当当前池（股池收缩/切换窗口）。窗宽取 tick 间隔（3s）
+        # 略小值：窗内页∈当前代，窗外页待本代重推自然补齐（缺页照常 pages_missing 披霞）。
+        latest_ts = max((p.get("ts", 0.0) for p in pages_all.values()), default=0.0)
+        pages = {i: p for i, p in pages_all.items()
+                 if latest_ts - p.get("ts", 0.0) <= _DABAN_BURST_WINDOW_S}
         if not pages:
             return {"ok": False, "degraded": True,
                     "reason": "no_daban_list_snapshot",
@@ -745,6 +761,26 @@ class KplCollectorService:
 
     _PID8_REFRESH_INTERVAL_S = 3.0   # App BaseTimerTaskFragment 默认 3000ms 同款
 
+    def _daban_pid_pages(self, pid: int) -> int:
+        """页深：pid=8 固定 _daban_list_pages；其余页签按缓存 maxSize 动态覆盖全池。
+
+        页深=ceil(maxSize/30)，cap 封顶约束订阅面预算（红线 10：订多少随池规模，
+        面帽硬顶）；无缓存（首个会话）先 1 页，首帧 maxSize 到流后下一轮即扩展。
+        取缓存最大值（棘轮向上）：页缺口期部分页缺席不缩小覆盖面；收缩由淘汰
+        （按新帧 maxSize 裁掉越界页）承担。
+        """
+        if pid == 8:
+            return self._daban_list_pages
+        max_size = 0
+        for p in (self._daban_lists.get(pid) or {}).values():
+            ms = p.get("max_size")
+            if isinstance(ms, (int, float)) and ms > max_size:
+                max_size = int(ms)
+        if max_size <= 0:
+            return 1
+        page_size = max(self._daban_list_page_size, 1)
+        return min(-(-max_size // page_size), self._daban_pool_pages_cap)
+
     def _drain_daban_refresh(self, sock: Any, next_seq: Any,
                              now: Optional[float] = None) -> None:
         """App 同款订阅页签 3s 重请求（仅会话线程）。
@@ -774,7 +810,7 @@ class KplCollectorService:
         self._daban_last_refresh = now
         items = []
         for pid in self._daban_list_pids:
-            n_pages = self._daban_list_pages if pid == 8 else 1
+            n_pages = self._daban_pid_pages(pid)
             for page in range(n_pages):
                 req_pb = daban.build_daban_stock_list_req_pb(
                     pid, index=page * self._daban_list_page_size,
@@ -807,7 +843,9 @@ class KplCollectorService:
                 "frames_sent": self._daban_refresh_stats["frames_sent"],
                 "last_ts": self._daban_refresh_stats["last_ts"],
                 "send_drops": self._daban_refresh_stats["send_drops"],
-                "window_active": self._auction_window_active()}
+                "window_active": self._auction_window_active(),
+                "pages_by_pid": {str(pid): self._daban_pid_pages(pid)
+                                 for pid in self._daban_list_pids}}
 
     def _drain_group_frames(self, sock: Any, next_seq: Any) -> None:
         """订阅面变更入队的 3001/3006 chunk 帧续发（仅会话线程）。
@@ -2223,7 +2261,7 @@ class KplCollectorService:
                 #     count=200 实测无效——见 __init__ 注释）；Resp.pidType+index 回带区分页归属
                 for pid in self._daban_list_pids:
                     # P1 例外（见 __init__ 注）：仅 pid=8 竞价池保页深，其余池 1 页
-                    n_pages = self._daban_list_pages if pid == 8 else 1
+                    n_pages = self._daban_pid_pages(pid)
                     for page in range(n_pages):
                         req_pb = daban.build_daban_stock_list_req_pb(
                             pid, index=page * self._daban_list_page_size,
@@ -3016,6 +3054,17 @@ class KplCollectorService:
                 try:
                     pid = int(data.get("pid_type", 0))
                     idx = int(data.get("index", 0))
+                    # 越界页淘汰：池收缩（新帧 maxSize 变小）时，旧代高序页留在缓存
+                    # 会与当前代页拼成假完整 burst，把已掉出成员当在池（空帧抑制
+                    # 在淘汰之后判定，不阻断淘汰）。
+                    ms = data.get("max_size")
+                    if isinstance(ms, (int, float)) and ms > 0:
+                        page_size = max(self._daban_list_page_size, 1)
+                        evict_from = (-(-int(ms) // page_size)) * page_size
+                        pages_pid = self._daban_lists.get(pid) or {}
+                        for stale_idx in [i for i in pages_pid
+                                          if isinstance(i, int) and i >= evict_from]:
+                            pages_pid.pop(stale_idx, None)
                     new_items = data.get("items") or []
                     prev = self._daban_lists.get(pid, {}).get(idx)
                     if not new_items and prev and (prev.get("items") or []):

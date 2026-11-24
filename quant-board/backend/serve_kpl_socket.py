@@ -124,6 +124,9 @@ _SUB_STAGED = _env_flag("KPL_SUB_STAGED", default="0")
 # 2103 竞价池（pid=8）页数：竞价链 universe 依赖页深，默认保持 7；非竞价池
 # 恒 1 页（P1 收敛，README §3.6）。回滚口=本 env（仅作用于 pid=8）。
 _DABAN_LIST_PAGES = int(os.environ.get("KPL_DABAN_LIST_PAGES", "7"))
+# 非竞价池动态页深封顶（2026-11-24 用户裁决：页深随池规模 ceil(maxSize/30)，
+# 面帽约束订阅面预算；切换需重启进程）
+_DABAN_POOL_PAGES_CAP = int(os.environ.get("KPL_DABAN_POOL_PAGES_CAP", "7"))
 _SUB_BATCH_MODE = os.environ.get("KPL_SUB_BATCH", "direct").strip().lower()
 if _SUB_BATCH_MODE not in ("direct", "211"):
     raise RuntimeError(f"KPL_SUB_BATCH 非法值 {_SUB_BATCH_MODE!r}（仅支持 direct|211）")
@@ -198,6 +201,7 @@ _service = KplCollectorService(
     sub_unique_id=_SUB_UNIQUE_ID,
     sub_staged=_SUB_STAGED,
     daban_list_pages=_DABAN_LIST_PAGES,
+    daban_pool_pages_cap=_DABAN_POOL_PAGES_CAP,
     pid8_refresh=_PID8_REFRESH,
     # §3.15 (i) 护栏重建（2026-11-20 用户裁决：阈值触发+冷却+单飞+复用重连路径）
     rebuild_enabled=_env_flag("KPL_REBUILD_ENABLED"),

@@ -584,6 +584,52 @@ class TestDabanDispatch:
         assert [it["stock_id"] for it in snap3["items"]] == ["002708"]
         assert "last_empty_seen" not in svc._daban_lists[6][0]
 
+    def test_daban_pid_pages_dynamic_and_cap(self, svc):
+        """页深动态扩展：非竞价池按缓存 maxSize ceil(maxSize/30)，cap 封顶；
+        pid=8 保持固定页深；无缓存（首会话）先 1 页。"""
+        assert svc._daban_pid_pages(1) == 1            # 无缓存
+        svc._daban_lists[1] = {0: {"max_size": 64, "items": [], "ts": time.time()}}
+        assert svc._daban_pid_pages(1) == 3            # ceil(64/30)
+        svc._daban_lists[1][0]["max_size"] = 400
+        assert svc._daban_pid_pages(1) == 7            # cap=7 封顶
+        assert svc._daban_pid_pages(8) == 7            # 竞价池固定页深
+
+    def test_daban_stale_high_index_pages_evicted_on_shrink(self, svc):
+        """池收缩：新帧 maxSize 变小后，旧代高序页淘汰，不与新代页拼假完整 burst。"""
+        from backend.services import kpl_daban_protocol as daban
+        def _page(idx: int, rows: list, max_size: int) -> bytes:
+            body = proto.pb_varint_field(1, 1) + proto.pb_varint_field(4, idx) \
+                + proto.pb_varint_field(22, max_size)
+            for sid, name in rows:
+                body += proto.pb_bytes(20, proto.pb_bytes(1, sid.encode())
+                                       + proto.pb_bytes(2, name.encode()))
+            return body
+        svc.subscribe()
+        svc._dispatch(proto.parse_incoming(_push(daban.CMD_DABAN_STOCK_LIST, b"daban/", _page(0, [("000001", "甲")], 90))))
+        svc._dispatch(proto.parse_incoming(_push(daban.CMD_DABAN_STOCK_LIST, b"daban/", _page(30, [("000002", "乙")], 90))))
+        svc._dispatch(proto.parse_incoming(_push(daban.CMD_DABAN_STOCK_LIST, b"daban/", _page(60, [("000003", "丙")], 90))))
+        assert set(svc._daban_lists[1]) == {0, 30, 60}
+        # 池收缩到 40：新帧（页 0）到流 → idx>=ceil(40/30)=2 的旧页（60）淘汰
+        svc._dispatch(proto.parse_incoming(_push(daban.CMD_DABAN_STOCK_LIST, b"daban/", _page(0, [("000001", "甲")], 40))))
+        assert set(svc._daban_lists[1]) == {0, 30}
+        snap = svc.get_daban_list(1)
+        assert [it["stock_id"] for it in snap["items"]] == ["000001", "000002"]
+        assert snap["pages_expected"] == 2 and snap["pages_missing"] == []
+
+    def test_get_daban_list_burst_window_excludes_stale_generation(self, svc):
+        """burst 一致性合并：页 ts 差超窗（2.8s）的旧代页不参与合并，
+        避免股池收缩/切换窗口期把旧代成员当当前池。"""
+        now = time.time()
+        svc._daban_lists[1] = {
+            0: {"pid_type": 1, "index": 0, "max_size": 60, "date": "2026-11-24",
+                "items": [{"stock_id": "000001"}], "ts": now},
+            30: {"pid_type": 1, "index": 30, "max_size": 60, "date": "2026-11-24",
+                 "items": [{"stock_id": "000002"}], "ts": now - 10.0},
+        }
+        snap = svc.get_daban_list(1)
+        assert [it["stock_id"] for it in snap["items"]] == ["000001"]   # 旧代页不拼接
+        assert snap["pages"] == 1 and snap["pages_missing"] == [1]
+
 
 class TestForecastLHB2112:
     """2112 会不会上龙虎榜：订阅帧开关（默认关）+ 推送事件 lhb_forecast。"""

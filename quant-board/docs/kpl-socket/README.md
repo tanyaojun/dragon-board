@@ -1139,12 +1139,22 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.Co
   字段保留其最后封住时快照 + last_seen_ts；页缺口帧跳过掉出标注防误标）。
   **当前池成员（current_ids，2026-11-24 增补）**：完整 burst（pages_missing 空）的入池成员集
   =服务端当前池全集，随每次完整 burst 覆写（`{前缀}current_ids/current_ts`）；页缺口 burst
-  不可推断全集不覆写（保留上一次完整 burst 成员）。存档并集含全日曾入池成员，直接列示会
+  不可推断全集不覆写，但入池成员可证在池→增量合并进现有 current_ids（新入池成员即时可见，
+  已有成员可能含缺口期不可推断的已掉出，下一完整 burst 收敛）；无 current_ids（从未有过
+  完整 burst）不伪造。首写空档记 current_ids=[]；已有成员后空帧不清档口径不变，该情形
+  current_ids 亦不更新（保留上次完整 burst 成员）。存档并集含全日曾入池成员，直接列示会
   把已掉出成员冒充当前池（实例：11-24 跌停池收盘 4 只封住，并集 51 只含 47 只已打开）——
   前端个股行情页在非历史模式下按 current_ids 过滤只列当前在池成员（与 App 当前池同口径），
-  并集规模经状态栏「全日曾入池 N 只」披露；历史模式保持并集 + 状态列不变。页缺口主导的
-  通道（如涨停池 maxSize>30 时仅订 1 页，§3.6 P1 页深预算）无完整 burst → 无 current_ids
-  → 维持并集展示；存量档回填规则同（最后 burst 页全到时 sealed 成员集）。
+  并集规模经状态栏「全日曾入池 N 只」披露；历史模式保持并集 + 状态列不变。存量档回填规则
+  同（最后 burst 页全到时 sealed 成员集）。
+  **页深动态扩展（2026-11-24 用户裁决，推翻 §3.6 P1 非竞价池 1 页预算）**：非竞价池页深
+  =ceil(缓存 maxSize/30)，cap 封顶（env KPL_DABAN_POOL_PAGES_CAP 默认 7，面帽约束订阅面
+  预算；pid=8 竞价池保持固定页深例外不变）—— maxSize>30 的池在 1 页预算下永远页缺口，
+  burst 不完整 → current_ids 无从观察（实例：11-24 涨停池 maxSize 64/炸板池 73 仅订 1 页，
+  池页展示退化为全日并集）。配套：① 池收缩时新帧 maxSize 裁掉越界旧页（防旧代页与新代
+  页拼假完整 burst，空帧抑制在淘汰之后判定不阻断）；② 读口合并仅取页 ts 差 ≤2.8s（tick
+  间隔略小值）的同代页，旧代页待本代重推自然补齐（缺页照常 pages_missing 披露）；③ 页深
+  观测 status daban_refresh.pages_by_pid。
   读口 `GET /api/kpl/daban-zhaban?date=`（炸板池）、`GET /api/kpl/daban-dt?date=`（跌停池）
   （映射为 /daban-list 同构载荷，零转换渲染）。读口降级/空态分三态（fail-visible，评审 P2-1）：
   无档或该通道无任何记录 → `no_archive`（前端逐日回退）；**源可用但池本为空**（0 家跌停、

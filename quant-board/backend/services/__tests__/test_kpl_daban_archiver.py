@@ -547,22 +547,40 @@ def test_dt_pages_missing_then_full_frame_marks_broken():
 
 def test_current_ids_tracks_complete_burst_only():
     """当前池成员（current_ids）：完整 burst 的在池成员集，与 App 当前池同口径；
-    页缺口 burst 不可推断全集不覆写；读口透出 current_ids/current_ts/sealed_n/broken_n。"""
+    页缺口帧不可推断全集不覆写，但入池成员可证在池→增量合并（新入池即时可见，
+    下一完整 burst 收敛掉出成员）；读口透出 current_ids/current_ts/sealed_n/broken_n。"""
     db = _FakeDb()
     archive_dt_snapshot(db, _dt_snap(100.0, ["000001", "000002"]))
     row = load_day(db, "2026-11-08", lane="dt")
     assert row["current_ids"] == ["000001", "000002"] and row["current_ts"] == 100.0
     assert row["sealed_n"] == 2 and row["broken_n"] == 0
-    # 页缺口帧：并集照常合并，但 current_ids 保持上次完整 burst 成员
+    # 页缺口帧：并集照常合并；current_ids 增量并入新入池的 000003（缺口期不可
+    # 推断降出，旧成员保留，下一完整帧收敛）
     archive_dt_snapshot(db, _dt_snap(200.0, ["000001", "000003"], pages_missing=[1]))
     row2 = load_day(db, "2026-11-08", lane="dt")
-    assert row2["current_ids"] == ["000001", "000002"]
+    assert row2["current_ids"] == ["000001", "000002", "000003"]
     assert {m["stock_id"] for m in row2["items"]} == {"000001", "000002", "000003"}
     # 完整帧：000002 已打开（broken）、000003 新入池 → 当前池={000001,000003}
     archive_dt_snapshot(db, _dt_snap(300.0, ["000001", "000003"]))
     row3 = load_day(db, "2026-11-08", lane="dt")
     assert row3["current_ids"] == ["000001", "000003"] and row3["current_ts"] == 300.0
     assert row3["sealed_n"] == 2 and row3["broken_n"] == 1
+
+
+def test_current_ids_empty_start_then_gap_frame_lists_incoming():
+    """首写空档（current_ids=[]）后页缺口帧到流：入池成员可证在池，增量并入
+    current_ids（空池起步 + 页缺口期的成员不丢失；review minor 修复）。"""
+    db = _FakeDb()
+    r0 = archive_dt_snapshot(db, _dt_snap(100.0, []))
+    assert r0["ok"] and r0.get("empty")
+    archive_dt_snapshot(db, _dt_snap(200.0, ["000010"], pages_missing=[1]))
+    row = load_day(db, "2026-11-08", lane="dt")
+    assert row["current_ids"] == ["000010"]
+    # 无 current_ids（从未有过完整 burst）时页缺口帧不伪造
+    db2 = _FakeDb()
+    archive_dt_snapshot(db2, _dt_snap(100.0, ["000010"], pages_missing=[0]))
+    row2 = load_day(db2, "2026-11-08", lane="dt")
+    assert row2.get("current_ids") is None
 
 
 def test_current_ids_empty_pool_complete_frame():

@@ -522,7 +522,7 @@ async function kplLhbHisLoad(d){
     kplLhbRender();
   }
 }
-// 当前池过滤生效时的并集披露（页缺口通道无 current_ids → 不过滤也不披霞）
+// 当前池过滤生效时的并集披露（页缺口通道无 current_ids → 不过滤也不披露）
 function kplDabanPoolNote(view){
   const snap = KPL.daban[(DABAN_PAGES[view] || {}).pid] || {};
   if (!snap.current_ids || KPL.dabanMode[view] === 'history') return '';

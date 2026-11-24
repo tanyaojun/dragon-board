@@ -276,6 +276,13 @@ def archive_lane_snapshot(
         # 视图（与 App 当前池同口径）经 load_day current_ids 消费。
         lane_doc[p + "current_ids"] = sorted(incoming)
         lane_doc[p + "current_ts"] = ts
+    elif row.get(p + "current_ids") is not None:
+        # 页缺口帧：入池成员可证在池，合并进 current_ids（新入池成员即时可见，
+        # 不等下一完整 burst）；已有成员可能含已掉出（缺口期不可推断降出），
+        # 下一完整 burst 收敛。无 current_ids（从未有过完整 burst）不伪造。
+        prior = {str(x) for x in row[p + "current_ids"]}
+        lane_doc[p + "current_ids"] = sorted(prior | set(incoming))
+        lane_doc[p + "current_ts"] = ts
     result: dict[str, Any] = {"ok": True, "lane": lane, "date": date,
                               "item_n": len(members), "broken_marked": broken_marked}
     if cfg["mark_broken"]:
