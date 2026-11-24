@@ -306,6 +306,16 @@ async def _catchup_missing_slots(settings: Any) -> None:
 async def lifespan(app: FastAPI):
     from backend.core.settings import assert_production_storage_backend
 
+    # 2026-11-24 复盘：collector 未配 logging → app 层 INFO 全被丢弃（连
+    # 「auction leader label ...」结果行都不在 launcher 聚合日志里），标签链
+    # 事故只剩 run_state 单槽可查（还会被覆写）。uvicorn 只配自己的 logger、
+    # 不加 root handler，basicConfig 在此安全生效（INFO 起，落 stderr →
+    # launcher 捕获）；子进程失败证据另由 schedule.py 失败分支 logger.error 双落点。
+    if not logging.getLogger().handlers:
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
     # 2026-09-29 隔离裁决：生产入口 fail-fast——sqlite 后端未显式 opt-in 即拒绝启动
     assert_production_storage_backend()
     from backend.services.market.fund_scheduler import market_fund_scheduler

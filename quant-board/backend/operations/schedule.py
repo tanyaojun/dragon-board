@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -11,6 +12,13 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from backend.data.repositories import repository_factory
+
+# 子进程失败证据双落点（2026-11-24 复盘）：run1 个股相崩溃后，stderr 尾部只进
+# run_state lastResult，被下一次 attempt 成功覆写（当日事故无法归因）；且
+# collector 未配 logging，app 层 INFO 全丢——launcher 聚合日志零痕迹。修法：
+# ①失败分支 logger.error（8001 lifespan basicConfig(INFO) 后落 launcher 日志，
+# 事后归因不查库）；②attemptHistory（scheduler 层）永久留痕不再覆写。
+_LOG = logging.getLogger(__name__)
 from backend.data.archive.service import ArchiveService
 from backend.data.backup.mongodb_backup import get_mongodb_backup_service
 from backend.operations.hotlist_sentiment import run_hotlist_sentiment_for_latest_day
@@ -472,16 +480,22 @@ def run_theme_leader_label_once(today: str | None = None, *,
             timeout=_THEME_LEADER_TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired:
+        _LOG.error("theme leader label 子进程超时 %ss（%s）",
+                   _THEME_LEADER_TIMEOUT_SECONDS, today)
         return {"ok": False, "date": today,
                 "error": {"code": "theme_leader_timeout",
                           "message": f"timeout {_THEME_LEADER_TIMEOUT_SECONDS}s"}}
     if proc.returncode != 0:
+        _LOG.error("theme leader label 子进程退出码 %s（%s）：%.400s",
+                   proc.returncode, today, proc.stderr or proc.stdout or "")
         return {"ok": False, "date": today,
                 "error": {"code": "theme_leader_failed",
                           "message": (proc.stderr or proc.stdout or "")[-400:]}}
     # 结果 JSON 提取（2026-11-02 修复；2026-11-11 抽出 _parse_theme_leader_stdout 复用）
     result, parse_error = _parse_theme_leader_stdout(proc.stdout)
     if result is None:
+        _LOG.error("theme leader label stdout 无结果标记（%s）：%.400s",
+                   today, parse_error)
         return {"ok": False, "date": today,
                 "error": {"code": "theme_leader_parse_failed", "message": parse_error}}
     out: dict[str, Any] = {"ok": bool(result.get("ok")), "date": today,
@@ -623,16 +637,22 @@ def run_auction_leader_label_once(today: str | None = None, *,
             timeout=_AUCTION_LEADER_TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired:
+        _LOG.error("auction leader label 子进程超时 %ss（%s）",
+                   _AUCTION_LEADER_TIMEOUT_SECONDS, today)
         return {"ok": False, "date": today,
                 "error": {"code": "auction_leader_timeout",
                           "message": f"timeout {_AUCTION_LEADER_TIMEOUT_SECONDS}s"}}
     if proc.returncode != 0:
+        _LOG.error("auction leader label 子进程退出码 %s（%s）：%.400s",
+                   proc.returncode, today, proc.stderr or proc.stdout or "")
         return {"ok": False, "date": today,
                 "error": {"code": "auction_leader_failed",
                           "message": (proc.stderr or proc.stdout or "")[-400:]}}
     from backend.operations.auction_leader_label import RESULT_MARKER
     result, parse_error = _parse_theme_leader_stdout(proc.stdout, marker=RESULT_MARKER)
     if result is None:
+        _LOG.error("auction leader label stdout 无结果标记（%s）：%.400s",
+                   today, parse_error)
         return {"ok": False, "date": today,
                 "error": {"code": "auction_leader_parse_failed", "message": parse_error}}
     return {"ok": bool(result.get("ok")), "date": today,

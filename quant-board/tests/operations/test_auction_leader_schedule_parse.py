@@ -52,3 +52,67 @@ def test_parse_fetch_failed_ok_false():
     stdout = RESULT_MARKER + '{"ok": false, "errorCode": "auction_push_fetch_failed"}\n'
     result, err = S._parse_theme_leader_stdout(stdout, marker=RESULT_MARKER)
     assert result["ok"] is False
+
+
+# ── 子进程失败证据双落点（2026-11-24 复盘：run1 stderr 只进 run_state 被覆写）──
+
+class _FakeProc:
+    def __init__(self, returncode=0, stdout="", stderr=""):
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+def test_run_once_subprocess_failure_logs_stderr(monkeypatch, caplog):
+    """子进程崩溃：ok=False + stderr 尾部进 error.message，且 logger.error
+    留痕（launcher 日志可见，事后归因不查库）。"""
+    import subprocess as sp
+
+    def fake_run(*a, **kw):
+        return _FakeProc(returncode=1, stderr="Traceback ...\nKeyError: 'board'\n")
+
+    monkeypatch.setattr(sp, "run", fake_run)
+    monkeypatch.setattr(S, "is_trading_day_cached", lambda d: (True, "test"))
+    with caplog.at_level("ERROR", logger="backend.operations.schedule"):
+        out = S.run_auction_leader_label_once("2026-11-24")
+    assert out["ok"] is False
+    assert out["error"]["code"] == "auction_leader_failed"
+    assert "KeyError" in out["error"]["message"]
+    assert any("auction leader label 子进程退出码 1" in r.message for r in caplog.records)
+
+
+def test_run_once_subprocess_timeout_logs(monkeypatch, caplog):
+    import subprocess as sp
+
+    def fake_run(*a, **kw):
+        raise sp.TimeoutExpired(cmd="x", timeout=900)
+
+    monkeypatch.setattr(sp, "run", fake_run)
+    monkeypatch.setattr(S, "is_trading_day_cached", lambda d: (True, "test"))
+    with caplog.at_level("ERROR", logger="backend.operations.schedule"):
+        out = S.run_auction_leader_label_once("2026-11-24")
+    assert out["ok"] is False and out["error"]["code"] == "auction_leader_timeout"
+    assert any("子进程超时" in r.message for r in caplog.records)
+
+
+def test_run_once_parse_failure_logs(monkeypatch, caplog):
+    import subprocess as sp
+
+    monkeypatch.setattr(sp, "run", lambda *a, **kw: _FakeProc(stdout="no marker\n"))
+    monkeypatch.setattr(S, "is_trading_day_cached", lambda d: (True, "test"))
+    with caplog.at_level("ERROR", logger="backend.operations.schedule"):
+        out = S.run_auction_leader_label_once("2026-11-24")
+    assert out["ok"] is False and out["error"]["code"] == "auction_leader_parse_failed"
+    assert any("无结果标记" in r.message for r in caplog.records)
+
+
+def test_theme_run_once_subprocess_failure_logs(monkeypatch, caplog):
+    """theme 链同构（_label_state_mark_result 共用，失败证据语义一致）。"""
+    import subprocess as sp
+
+    monkeypatch.setattr(sp, "run", lambda *a, **kw: _FakeProc(returncode=2, stderr="boom"))
+    monkeypatch.setattr(S, "is_trading_day_cached", lambda d: (True, "test"))
+    with caplog.at_level("ERROR", logger="backend.operations.schedule"):
+        out = S.run_theme_leader_label_once("2026-11-24")
+    assert out["ok"] is False and out["error"]["code"] == "theme_leader_failed"
+    assert any("theme leader label 子进程退出码 2" in r.message for r in caplog.records)

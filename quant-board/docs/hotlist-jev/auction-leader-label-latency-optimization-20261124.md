@@ -60,3 +60,17 @@
 - review 后补：并发上限截断（env=100→8）、backfill+deadline 不受限（历史日补跑
   不碰墙钟截止）。
 - 全部零真实 jev / 零网络（红线 7，全 monkeypatch/假库）。
+
+## 5. 复盘补丁：run1 崩溃证据链缺口（2026-11-24 追认）
+
+run1 直接异常原因不可考——证据被三层吞掉：①子进程 stderr 尾部只进 run_state
+lastResult，被 run2 成功覆写（attemptHistory 当时不存在）；②调度层失败分支无
+任何日志落点；③collector 未配 logging，app 层 INFO 全丢，launcher 聚合日志
+09:25–09:34 零痕迹（连 run2 成功结果行都没有）。唯一确定的旁证：崩溃窗口
+09:28:06–09:31 个股相（叙事注入/派发前段），是通道失败护栏之外的非预期异常。
+
+补丁（本轮提交）：①schedule.py 两链（auction/theme）失败分支（超时/非零退出/
+解析失败）`logger.error` 留痕 stderr 尾部——launcher 日志事后归因不查库；
+②collector_main lifespan `basicConfig(INFO)`（uvicorn 不加 root handler，安全
+生效）——app 层观测不再盲；③attemptHistory（本轮主改动）永久留痕不再覆写。
+四条新测试断言双落点（error.message + caplog）。
