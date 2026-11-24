@@ -81,6 +81,28 @@ async def subscriptions(request: Request) -> JSONResponse:
     return JSONResponse(content=r.json(), status_code=r.status_code)
 
 
+@router.post("/trading-gate")
+async def trading_gate(request: Request) -> JSONResponse:
+    """交易时段门控运行时控制：透传 :8002。
+
+    body: {"enforce"?: bool, "windows"?: [["HH:MM","HH:MM"],...], "weekends_off"?: bool}；
+    上游不可用 fail-visible 502（同 _proxy_post 纪律）。"""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    try:
+        r = await _get_client().post(_UPSTREAM_HTTP + "/api/kpl/trading-gate",
+                                     json=body or {}, timeout=10)
+        return JSONResponse(content=r.json(), status_code=r.status_code)
+    except Exception as exc:
+        return JSONResponse(
+            content={"ok": False, "degraded": True,
+                     "reason": f"kpl_upstream_unavailable: {exc}"},
+            status_code=502,
+        )
+
+
 _DATE_LEN = 10
 
 

@@ -45,9 +45,20 @@
   <button id="btnStart">启动采集</button>
   <button id="btnStop">停止</button>
   <button id="btnClear">清空日志</button>
+  <span id="gate" class="status">时段门控 …</span>
+  <button id="btnGate" disabled>时段门控</button>
+  <button id="btnGateEdit">时段设置</button>
   <span id="stats">pushes: 0 · events: 0 · sessions: 0</span>
 </div>
 <div id="degraded" class="degraded"></div>
+<div id="gateEditor" class="degraded" style="display:none;border-color:#30363d;background:#161b22">
+  <div style="margin-bottom:6px">交易时段窗口（门控开启时仅窗口内建连；运行时生效，无需重启；重启恢复 env 默认）</div>
+  <div id="gateRows" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px"></div>
+  <button id="btnGateAdd">+ 添加时段</button>
+  <label style="margin:0 8px"><input type="checkbox" id="gateWeekend" checked> 周末不采集</label>
+  <button id="btnGateSave">保存</button>
+  <button id="btnGateCancel">取消</button>
+</div>
 <table id="tbl">
   <thead>
     <tr><th>代码</th><th>名称</th><th>quotas（紧凑编码序列 · 推断语义）</th><th>更新时间</th></tr>
@@ -136,6 +147,12 @@ function handleEvent(ev) {
     case 'status':
       setStatus(ev.status, ev.status === 'streaming' ? 'ok' : 'warn');
       if (ev.status === 'streaming') { hideDegraded(); log(`✔ session ${ev.session} streaming`, 'ok'); }
+      if (gate && (ev.status === 'idle_offhours' || ev.status === 'trading_session_start')) {
+        gate.in_session = ev.status === 'trading_session_start'; gateRender();
+      }
+      break;
+    case 'trading_gate':   // 门控运行时变更广播
+      if (ev.gate) { gate = ev.gate; gateRender(); log('ℹ 时段门控变更: ' + JSON.stringify(ev.gate), 'i'); }
       break;
     case 'anti_cheat':
       log('⚠ 261 反作弊轮到达（EXEC 未实现，仅监控）', 'w');
@@ -256,6 +273,63 @@ document.getElementById('btnStop').onclick = async () => {
   log('stop → ' + JSON.stringify(await r.json()));
 };
 document.getElementById('btnClear').onclick = () => { logEl.innerHTML = ''; };
+
+/* ===== 交易时段门控运行时控制（页面切换/改窗口，不硬编码重启）===== */
+let gate = null;   // {enforce, windows, weekends_off, in_session}（status/WS 事件同源）
+function gateRender() {
+  const el = document.getElementById('gate'), btn = document.getElementById('btnGate');
+  if (!gate) { el.textContent = '时段门控 未知'; el.className = 'status'; btn.disabled = true; return; }
+  btn.disabled = false;
+  btn.textContent = gate.enforce ? '关闭门控' : '开启门控';
+  el.textContent = '门控 ' + (!gate.enforce ? '关·全时段' : gate.in_session ? '开·盘中' : '开·盘外挂起');
+  el.className = 'status ' + (!gate.enforce || gate.in_session ? 'ok' : 'warn');
+  el.title = `窗口 ${(gate.windows || []).map(w => w.join('–')).join('、')}` + (gate.weekends_off ? '；周末不采集' : '');
+}
+async function gateRefresh() {
+  try {
+    const r = await fetch('/api/kpl/status'); const st = await r.json();
+    if (st.trading_gate) { gate = st.trading_gate; gateRender(); }
+  } catch (e) { log('门控状态取数失败: ' + e, 'w'); }
+}
+async function gatePost(body) {
+  const r = await fetch('/api/kpl/trading-gate', { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok || j.ok === false) throw new Error(j.reason || 'HTTP ' + r.status);
+  if (j.trading_gate) { gate = j.trading_gate; gateRender(); }
+  return j;
+}
+function gateRowHtml(s, e) {
+  return `<div class="gateRow" style="display:flex;gap:6px;align-items:center">`
+    + `<input type="time" class="gateS" value="${s}"> – <input type="time" class="gateE" value="${e}">`
+    + `<button onclick="this.parentNode.remove()">删除</button></div>`;
+}
+document.getElementById('btnGate').onclick = async () => {
+  if (!gate) return;
+  try { await gatePost({ enforce: !gate.enforce }); log('ℹ 门控切换 → ' + (gate.enforce ? '开' : '关'), 'i'); }
+  catch (e) { log('门控切换失败: ' + e, 'e'); }
+};
+document.getElementById('btnGateEdit').onclick = () => {
+  if (!gate) { log('门控状态未取到，请稍后重试', 'w'); return; }
+  document.getElementById('gateRows').innerHTML = (gate.windows || []).map(w => gateRowHtml(w[0], w[1])).join('');
+  document.getElementById('gateWeekend').checked = !!gate.weekends_off;
+  document.getElementById('gateEditor').style.display = 'block';
+};
+document.getElementById('btnGateAdd').onclick = () => {
+  document.getElementById('gateRows').insertAdjacentHTML('beforeend', gateRowHtml('09:00', '11:30'));
+};
+document.getElementById('btnGateCancel').onclick = () => { document.getElementById('gateEditor').style.display = 'none'; };
+document.getElementById('btnGateSave').onclick = async () => {
+  const rows = [...document.querySelectorAll('#gateRows .gateRow')];
+  const windows = rows.map(r => [r.querySelector('.gateS').value, r.querySelector('.gateE').value]);
+  if (!windows.length) { log('交易时段不能为空', 'w'); return; }
+  try {
+    await gatePost({ windows, weekends_off: document.getElementById('gateWeekend').checked });
+    document.getElementById('gateEditor').style.display = 'none';
+    log('✔ 交易时段已保存（运行时生效）', 'ok');
+  } catch (e) { log('时段保存失败: ' + e, 'e'); }
+};
+gateRefresh();
 
 connect();
 render();

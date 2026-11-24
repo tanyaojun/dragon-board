@@ -6,6 +6,7 @@
 - GET  /api/kpl/status → 采集服务状态（sessions/pushes/errors/last_error，fail-visible）
 - POST /api/kpl/start → 启动采集线程（幂等）
 - POST /api/kpl/stop  → 停止采集线程
+- POST /api/kpl/trading-gate → 交易时段门控运行时控制（开关/窗口/周末，无需重启）
 
 启动：.\\.venv\\Scripts\\python.exe -m uvicorn backend.serve_kpl_socket:app --host 127.0.0.1 --port 8002
 依赖（双轨，KPL_CODEC 切换）：pc（默认）= unicorn 本机模拟 libauthSign（kpl_pcemu/，
@@ -183,7 +184,8 @@ _service = KplCollectorService(
     # 2026-11-19 用户裁决 A：帧间停顿机制全拆（App SocketWriterThread 零节流同款），
     # KPL_DRAIN_PAUSE_MS 旋钮退役（.env.local 残留行无效，已同步删除）。
     # 交易时段门控（2026-11-11）：非交易时段不建连（防风控打标累积），默认开；
-    # 显式关闭 KPL_ENFORCE_TRADING_HOURS=0（切换需重启进程）
+    # env KPL_ENFORCE_TRADING_HOURS=0 仅作启动默认值；运行时切换走
+    # POST /api/kpl/trading-gate（前端页面控制，无需重启）
     enforce_trading_hours=_env_flag("KPL_ENFORCE_TRADING_HOURS"),
     # 订阅注册表化 + 211 批量 + 402 退订（2026-11-17，切换需重启进程）
     sub_registry_enabled=_SUB_REGISTRY,
@@ -244,6 +246,30 @@ async def stop() -> JSONResponse:
     svc = _get_service()
     async with _service_lock:
         svc.stop()
+    return JSONResponse(content={"ok": True, **svc.status()})
+
+
+@app.post("/api/kpl/trading-gate")
+async def trading_gate(request: Request) -> JSONResponse:
+    """交易时段门控运行时控制（前端页面切换，无需重启）。
+
+    body: {"enforce"?: bool, "windows"?: [["HH:MM","HH:MM"],...],
+           "weekends_off"?: bool}，缺省字段保持现值；非法值 400 fail-fast。
+    变更立即唤醒 offhours 复查并广播 trading_gate 事件（fail-visible）。"""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400,
+                            content={"ok": False, "reason": "body 须为 JSON 对象"})
+    svc = _get_service()
+    try:
+        svc.set_trading_gate(enforce=body.get("enforce"),
+                             windows=body.get("windows"),
+                             weekends_off=body.get("weekends_off"))
+    except (ValueError, TypeError) as exc:
+        return JSONResponse(status_code=400, content={"ok": False, "reason": str(exc)})
     return JSONResponse(content={"ok": True, **svc.status()})
 
 

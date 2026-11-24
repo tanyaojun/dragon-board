@@ -1760,11 +1760,9 @@ class TestTradingHoursGate:
             runtime_status.append(svc._status)
             if len(waits) >= 2:
                 svc._stop.set()
-                return True
             return False
 
-        monkeypatch.setattr(svc, "_stop", type(svc._stop)())
-        monkeypatch.setattr(svc._stop, "wait", _wait)
+        monkeypatch.setattr(svc._gate_wake, "wait", _wait)
         svc._run_loop()
         assert svc._stats["sessions"] == 0
         assert waits == [60.0, 60.0]                 # 每分钟复查，非空转重连
@@ -1781,15 +1779,17 @@ class TestTradingHoursGate:
 
         monkeypatch.setattr(svc, "_in_trading_session", _gate)
 
-        def _wait(s):
+        def _gate_wait(s):
             if s == 60.0:                            # off-hours 复查等待：唤醒后进时段
                 flags["in_session"] = True
-                return False
+            return False
+
+        def _stop_wait(s):
             svc._stop.set()                          # 会话后 backoff 等待：结束测试
             return True
 
-        monkeypatch.setattr(svc, "_stop", type(svc._stop)())
-        monkeypatch.setattr(svc._stop, "wait", _wait)
+        monkeypatch.setattr(svc._gate_wake, "wait", _gate_wait)
+        monkeypatch.setattr(svc._stop, "wait", _stop_wait)
 
         def _fail_connect(*a, **kw):
             raise RuntimeError("probe")
@@ -1799,6 +1799,109 @@ class TestTradingHoursGate:
         assert svc._stats["sessions"] == 1
         assert any(e.get("type") == "status" and e.get("status") == "trading_session_start"
                    for e in svc._history)
+
+    def test_gate_runtime_off_wakes_offhours(self, svc, monkeypatch):
+        """前端控制：盘外挂起中关闭门控 → 等待立即唤醒并恢复建连
+        （不等满 60s）；trading_gate 事件 fail-visible。"""
+        monkeypatch.setattr(svc, "_in_trading_session", lambda ts=None: False)
+        waits = []
+
+        def _gate_wait(s):
+            waits.append(s)
+            if len(waits) == 1:
+                svc.set_trading_gate(enforce=False)  # 第一次复查等待内前端关门控
+            else:
+                svc._stop.set()
+            return False
+
+        monkeypatch.setattr(svc._gate_wake, "wait", _gate_wait)
+        monkeypatch.setattr(svc._stop, "wait", lambda s: (svc._stop.set(), True)[1])
+
+        def _fail_connect(*a, **kw):
+            raise RuntimeError("probe")
+
+        monkeypatch.setattr(svc, "_tls_connect", _fail_connect)
+        svc._run_loop()
+        assert waits == [60.0]                       # 仅挂起一轮即唤醒恢复
+        assert svc._stats["sessions"] == 1
+        assert any(e.get("type") == "trading_gate" and e["gate"]["enforce"] is False
+                   for e in svc._history)
+
+    def test_gate_runtime_on_idles(self, svc, monkeypatch):
+        """运行时开门控且转入盘外 → 下一轮立即挂起不建连（idle_offhours + 事件）。"""
+        flags = {"in_session": True}
+        monkeypatch.setattr(svc, "_in_trading_session", lambda ts=None: flags["in_session"])
+        svc.set_trading_gate(enforce=False)
+        waits = []
+
+        def _gate_wait(s):
+            waits.append(s)
+            if len(waits) >= 2:
+                svc._stop.set()
+            return False
+
+        def _stop_wait(s):
+            # 会话后 backoff 等待内：前端开门控 + 转盘外 → 下一轮应挂起
+            svc.set_trading_gate(enforce=True)
+            flags["in_session"] = False
+            return False
+
+        monkeypatch.setattr(svc._gate_wake, "wait", _gate_wait)
+        monkeypatch.setattr(svc._stop, "wait", _stop_wait)
+
+        def _fail_connect(*a, **kw):
+            raise RuntimeError("probe")
+
+        monkeypatch.setattr(svc, "_tls_connect", _fail_connect)
+        svc._run_loop()
+        assert svc._stats["sessions"] == 1           # 门控开启后不再建连
+        assert waits == [60.0, 60.0]
+        assert any(e.get("type") == "status" and e.get("status") == "idle_offhours"
+                   for e in svc._history)
+
+    def test_windows_runtime_change(self, svc):
+        """窗口运行时可改：旧午休段进新窗口、旧窗口段出窗；周末开关可改。"""
+        svc.set_trading_gate(windows=[["10:00", "12:00"]])
+        f = svc._in_trading_session
+        assert not f(self._ts(hour=9, min=30))       # 旧默认窗口内，新窗口外
+        assert f(self._ts(hour=11, min=0))           # 旧午休，新窗口内
+        assert not f(self._ts(hour=12, min=0))
+        assert svc.trading_gate_status()["windows"] == [["10:00", "12:00"]]
+        assert not f(self._ts(year=2026, month=11, day=14, hour=10, min=30))  # 周六默认不采
+        svc.set_trading_gate(weekends_off=False)
+        assert f(self._ts(year=2026, month=11, day=14, hour=10, min=30))
+
+    @pytest.mark.parametrize("kw", [
+        {"windows": []},
+        {"windows": [["09:00"]]},
+        {"windows": [["09:00", "08:00"]]},
+        {"windows": [["09:00", "11:00"], ["10:00", "12:00"]]},
+        {"windows": [["25:00", "26:00"]]},
+        {"windows": [["aa", "bb"]]},
+        {"windows": "09:00-11:30"},
+        {"enforce": "yes"},
+        {"weekends_off": 1},
+    ])
+    def test_gate_validation_fail_fast(self, svc, kw):
+        with pytest.raises(ValueError):
+            svc.set_trading_gate(**kw)
+        # 非法配置不得污染现值
+        assert svc.trading_gate_status()["windows"] == [["09:00", "11:30"], ["13:00", "15:35"]]
+
+    def test_status_exposes_gate_single_source(self, svc):
+        st = svc.status()
+        g = st["trading_gate"]
+        assert g["enforce"] is True and g["weekends_off"] is True
+        assert g["windows"] == [["09:00", "11:30"], ["13:00", "15:35"]]
+        assert g["in_session"] == svc._in_trading_session()
+        assert st["enforce_trading_hours"] == g["enforce"]
+        svc.set_trading_gate(enforce=False)
+        assert svc.status()["trading_gate"]["enforce"] is False
+        assert svc.status()["enforce_trading_hours"] is False
+
+    def test_stop_wakes_offhours_wait(self, svc):
+        svc.stop()
+        assert svc._stop.is_set() and svc._gate_wake.is_set()
 
 
 class TestZeroPacing20261119:

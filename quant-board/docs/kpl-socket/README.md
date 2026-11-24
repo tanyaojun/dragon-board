@@ -164,8 +164,18 @@ QuantBoard 主后端 :8000
   ——交易所规则调整 2026-11-11 用户口径；收盘后 5min 缓冲），周末不采集；法定节假日不识别（空转重连与旧行为一致，需节假日静默由上层手动
   stop）。_run_loop 进入 `idle_offhours` 每分钟复查，时段开始自动恢复并发
   `trading_session_start` 事件；status() 暴露 `trading_session`/
-  `enforce_trading_hours`；env `KPL_ENFORCE_TRADING_HOURS=0` 可关（需重启）。
-  测试 `TestTradingHoursGate`（边界/挂起不建连/自动恢复，298 passed）。
+  `enforce_trading_hours`。
+  **2026-11-25 运行时控制（用户裁决：前端页面切换，硬编码需重启不行）**：
+  `POST /api/kpl/trading-gate`（body `{enforce?, windows?, weekends_off?}`；:8000
+  `kpl_proxy_routes` 同名透传，上游不可用 502 fail-visible）运行时切换开关/
+  改窗口/周末开关，无需重启进程；env `KPL_ENFORCE_TRADING_HOURS` 仅作启动默认值。
+  变更立即唤醒 offhours 复查等待（不等满 60s）并广播 `trading_gate` 事件；
+  status() 新增 `trading_gate` 单一出口（enforce/windows/weekends_off/in_session，
+  与旧键同源不双轨）。窗口默认值仍为历史裁决值（09:00-11:30、13:00-15:35、周末不采）。
+  前端：板块行情页（:8008 relay）控制条「时段门控」徽标+开关按钮+「时段设置」
+  窗口编辑器；:8002 `/kpl` 调试面板同款控制。非法配置 400 fail-fast 不污染现值。
+  测试 `TestTradingHoursGate`（边界/挂起不建连/自动恢复/运行时切换/校验）+
+  `test_kpl_trading_gate_api.py`（:8002 端点+:8000 透传合同）。
 - **生产实弹后续修正（2026-11-10 13:44 重启后观测）**：会话稳定 ~50s 被杀
   （不再是秒杀），但 zt/theme 快照恒 0——时序竞争：daban 页 42 帧排前导致
   2203/2013 实际发出已是会话 ~35-46s，服务器响应未回会话即死（C3 能到流是因

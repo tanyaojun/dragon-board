@@ -44,6 +44,19 @@ DEFAULT_PORT = 8080
 TLS_SNI = "socket.kaipan.com"
 
 
+def _parse_hhmm(s: Any) -> int:
+    """'HH:MM' → 当日分钟数；非法格式/越界 ValueError（配置校验 fail-fast）。"""
+    if not isinstance(s, str):
+        raise ValueError(f"时间须为 'HH:MM' 字符串，got {s!r}")
+    parts = s.strip().split(":")
+    if len(parts) != 2 or not all(p.isdigit() for p in parts):
+        raise ValueError(f"非法时间格式 {s!r}（应 HH:MM）")
+    h, m = int(parts[0]), int(parts[1])
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        raise ValueError(f"时间越界 {s!r}")
+    return h * 60 + m
+
+
 class SignSvcError(RuntimeError):
     """signsvc 调用失败（含设备离线 / READY 超时 / RES null）。"""
 
@@ -374,6 +387,13 @@ class KplCollectorService:
         # 约 2 会话轮完，单股 per-stock 刷新周期 ~3min
         self._staged_pool_cursor = 0
         self._enforce_trading_hours = bool(enforce_trading_hours)
+        # 交易时段窗口（分钟数，默认=历史裁决值：09:00 建连预热竞价、15:35 收盘缓冲；
+        # 运行时可改，set_trading_gate 单一出口）
+        self._trading_windows: List[Tuple[int, int]] = [(9 * 60, 11 * 60 + 30),
+                                                        (13 * 60, 15 * 60 + 35)]
+        self._trading_weekends_off = True
+        # offhours 复查等待唤醒事件：门控运行时切换/stop 立即唤醒（不等满 60s）
+        self._gate_wake = threading.Event()
         # 打板/情绪订阅（0x40 通道 21xx 号段）；market_type 对应 app MoodPresenterImpl 的 l（市场类型）
         self._daban_subs = daban_subs
         self._daban_market_type = daban_market_type
@@ -544,12 +564,14 @@ class KplCollectorService:
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
+        self._gate_wake.clear()
         self._stats["started_at"] = time.time()
         self._thread = threading.Thread(target=self._run_loop, name="kpl-collector", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
         self._stop.set()
+        self._gate_wake.set()   # offhours 挂起中的等待立即唤醒退出
 
     def get_plate_tree(self) -> Dict[str, Any]:
         """板块树读口（二级目录映射）：2301 快照懒下载+解析，version 变化才重新拉取。"""
@@ -1524,6 +1546,8 @@ class KplCollectorService:
             "trading_session": (self._in_trading_session()
                                 if self._enforce_trading_hours else True),
             "enforce_trading_hours": self._enforce_trading_hours,
+            # 门控运行时合同：开关/窗口/周末/盘中判定单一出口
+            "trading_gate": self.trading_gate_status(),
             "uptime_s": round(time.time() - self._stats["started_at"], 1)
             if self._stats["started_at"]
             else 0,
@@ -1741,16 +1765,69 @@ class KplCollectorService:
         ~1min，涨停开盘股拉升段被跳过（11-17 对拍 first比 2-3.5× 实证）；09:00
         建连给竞价池订阅留 15min 预热；下午收盘 15:30——交易所规则
         调整，用户口径 2026-11-11；收盘后 5min 缓冲收尾盘推送）。
-        周末不采集；法定节假日不识别（节假日会空转重连——与旧行为一致，不倒退；
+        周末默认不采集；法定节假日不识别（节假日会空转重连——与旧行为一致，不倒退；
         如需节假日静默由上层手动 stop）。ts 参数仅供测试注入（UTC epoch）。
+        窗口默认值=上述历史裁决值；窗口/周末开关运行时可改
+        （set_trading_gate，前端页面控制），本方法只读
+        self._trading_windows/_trading_weekends_off，不另存硬编码副本。
         时区用 Asia/Shanghai（评审 P1：不依赖宿主机 localtime，与
         trading_calendar.TZ_SHANGHAI 同源——:8002 宿主机非 CST 时窗口不错位）。"""
         dt = datetime.datetime.fromtimestamp(ts if ts is not None else time.time(),
                                              tz=TZ_SHANGHAI)
-        if dt.weekday() >= 5:   # 周六/周日
+        if self._trading_weekends_off and dt.weekday() >= 5:   # 周六/周日
             return False
         hm = dt.hour * 60 + dt.minute
-        return (9 * 60 <= hm < 11 * 60 + 30) or (13 * 60 <= hm < 15 * 60 + 35)
+        return any(s <= hm < e for s, e in self._trading_windows)
+
+    def trading_gate_status(self) -> Dict[str, Any]:
+        """门控观测单一出口（status()/trading_gate 事件/前端共用，不双源）。"""
+        return {
+            "enforce": self._enforce_trading_hours,
+            "windows": [[f"{s // 60:02d}:{s % 60:02d}", f"{e // 60:02d}:{e % 60:02d}"]
+                        for s, e in self._trading_windows],
+            "weekends_off": self._trading_weekends_off,
+            "in_session": self._in_trading_session(),
+        }
+
+    def set_trading_gate(self, enforce: Optional[bool] = None,
+                         windows: Optional[List[Any]] = None,
+                         weekends_off: Optional[bool] = None) -> Dict[str, Any]:
+        """交易时段门控运行时控制（前端页面切换，无需重启进程；
+        env KPL_ENFORCE_TRADING_HOURS 仅作启动默认值）。
+
+        enforce=门控开关；windows=[["HH:MM","HH:MM"],...] 交易窗口（start<end、
+        互不重叠，非法值 ValueError fail-fast）；weekends_off=周末是否不采集。
+        变更立即唤醒 offhours 复查等待（关门控即时恢复建连/开门控即时挂起），
+        并广播 trading_gate 事件（fail-visible，页面/日志可感知）。"""
+        if enforce is not None:
+            if not isinstance(enforce, bool):
+                raise ValueError(f"enforce 须为布尔值，got {enforce!r}")
+            self._enforce_trading_hours = enforce
+        if windows is not None:
+            if not isinstance(windows, (list, tuple)) or not windows:
+                raise ValueError("windows 须为非空列表")
+            parsed: List[Tuple[int, int]] = []
+            for w in windows:
+                if not isinstance(w, (list, tuple)) or len(w) != 2:
+                    raise ValueError(f"窗口须为 [start, end]，got {w!r}")
+                s, e = _parse_hhmm(w[0]), _parse_hhmm(w[1])
+                if s >= e:
+                    raise ValueError(f"窗口起点须早于终点：{w!r}")
+                parsed.append((s, e))
+            parsed.sort()
+            for (s1, e1), (s2, _e2) in zip(parsed, parsed[1:]):
+                if s2 < e1:
+                    raise ValueError("交易窗口不得重叠")
+            self._trading_windows = parsed
+        if weekends_off is not None:
+            if not isinstance(weekends_off, bool):
+                raise ValueError(f"weekends_off 须为布尔值，got {weekends_off!r}")
+            self._trading_weekends_off = weekends_off
+        gate = self.trading_gate_status()
+        self._emit(KplEvent(type="trading_gate", ts=time.time(), gate=gate,
+                            note="交易时段门控运行时变更（前端控制）"))
+        self._gate_wake.set()
+        return gate
 
     def _run_loop(self) -> None:
         while not self._stop.is_set():
@@ -1760,8 +1837,10 @@ class KplCollectorService:
                 if self._status != "idle_offhours":
                     self._status = "idle_offhours"
                     self._emit(KplEvent(type="status", ts=time.time(), status="idle_offhours",
-                                        note="非交易时段，采集挂起（不建连；09:00/13:00 自动恢复）"))
-                if self._stop.wait(60.0):
+                                        note="非交易时段，采集挂起（不建连；时段开始自动恢复）"))
+                self._gate_wake.clear()
+                self._gate_wake.wait(60.0)   # 每分钟复查；门控切换/stop 立即唤醒
+                if self._stop.is_set():
                     break
                 continue
             if self._status == "idle_offhours":
