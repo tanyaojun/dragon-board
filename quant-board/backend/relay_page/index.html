@@ -335,7 +335,8 @@
           <h3 style="margin-bottom:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <span class="kpl-modebtns" id="kplStockModeBtns"></span>
             <span class="kpl-sub" id="kplStockStockTitle" style="font-weight:400">个股列表</span>
-            <input class="lg-filter" id="kplStockSearch" style="margin-left:auto;width:180px" placeholder="搜索名称/代码/首字母…" oninput="kplDabanRender(KPL.dabanView)">
+            <span id="kplDabanStockPager" style="margin-left:auto;display:inline-flex;gap:8px;align-items:center;font-weight:400"></span>
+            <input class="lg-filter" id="kplStockSearch" style="width:180px" placeholder="搜索名称/代码/首字母…" oninput="KPL.dabanStockPage[KPL.dabanView]=0;kplDabanRender(KPL.dabanView)">
           </h3>
           <div class="kpl-wrap"><table id="kplStockStockTable"></table></div>
         </div>

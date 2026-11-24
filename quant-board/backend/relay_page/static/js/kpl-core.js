@@ -40,6 +40,7 @@ const KPL = {
   dabanView: null,
   dabanSort: {},        // view→{key,dir}（key=null 保持推送序）
   dabanPlate: {},       // view→左表板块过滤（空=全部）
+  dabanStockPage: {},   // view→个股列表分页页序（切模式/筛选/排序回 0）
   dabanMode: {},        // view→live|history
   dabanDate: {},
   dabanFallback: {},

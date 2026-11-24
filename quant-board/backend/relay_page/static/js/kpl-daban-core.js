@@ -53,6 +53,27 @@ const DABAN_PAGES = {
 };
 let kplDabanPoll = null;
 
+// 个股列表分页：六模式共用一张表，页态按 view 记忆（切模式/筛选/选板/排序/回实时回 0）
+const KPL_DABAN_STOCK_PAGE_SIZE = 20;
+function kplDabanPaginate(view, rows){
+  const totalPages = Math.max(1, Math.ceil(rows.length / KPL_DABAN_STOCK_PAGE_SIZE));
+  let page = KPL.dabanStockPage[view] || 0;
+  if (page >= totalPages) page = totalPages - 1;
+  if (page < 0) page = 0;
+  KPL.dabanStockPage[view] = page;
+  const pager = $('kplDabanStockPager');
+  if (pager) pager.innerHTML = (rows.length <= KPL_DABAN_STOCK_PAGE_SIZE) ? ''
+    : `<button ${page <= 0 ? 'disabled' : ''} onclick="kplDabanPageGo('${view}',${page - 1})">上一页</button>`
+      + `<span class="kpl-sub kpl-uni">第 ${page + 1} / ${totalPages} 页</span>`
+      + `<button ${page >= totalPages - 1 ? 'disabled' : ''} onclick="kplDabanPageGo('${view}',${page + 1})">下一页</button>`;
+  return rows.slice(page * KPL_DABAN_STOCK_PAGE_SIZE, (page + 1) * KPL_DABAN_STOCK_PAGE_SIZE);
+}
+function kplDabanPageGo(view, p){
+  KPL.dabanStockPage[view] = Math.max(0, p);
+  kplDabanRender(view);
+}
+function kplDabanPageReset(view){ KPL.dabanStockPage[view] = 0; }
+
 function kfmtDaban(v, fmt){
   if (v == null || v === '') return '--';
   if (typeof v === 'number'){
@@ -72,10 +93,12 @@ function kplDabanSetSort(view, key){
   const s = KPL.dabanSort[view] || (KPL.dabanSort[view] = {key: null, dir: -1});
   if (s.key === key) s.dir = -s.dir;
   else { s.key = key; s.dir = -1; }
+  kplDabanPageReset(view);
   kplDabanRender(view);
 }
 function kplDabanSelect(view, plate){
   KPL.dabanPlate[view] = (plate && KPL.dabanPlate[view] !== plate) ? plate : '';
+  kplDabanPageReset(view);
   kplDabanRender(view);
 }
 async function kplDabanEnter(view){
@@ -119,6 +142,7 @@ function kplStockSetMode(mode){
   for (const id of ['kplStockPlateSearch', 'kplStockSearch']){
     const el = $(id); if (el) el.value = '';
   }
+  kplDabanPageReset(mode);
   kplRenderMarketKpi();
   kplDabanEnter(mode);
   kplFitHeight('#tab-kplstock .kpl-layout');
@@ -173,6 +197,7 @@ function kplDabanDateChange(view){
   if (!v || v === KPL.today){ kplDabanBackToLive(view); return; }
   KPL.dabanMode[view] = 'history';
   KPL.dabanDate[view] = v;
+  kplDabanPageReset(view);
   kplStockChrome();
   kplRenderMarketKpi();
   if (DABAN_ARCHIVE_VIEWS.includes(view)){ kplDabanArchiveHistory(view, v); return; }
@@ -181,6 +206,7 @@ function kplDabanDateChange(view){
 function kplDabanBackToLive(view){
   KPL.dabanMode[view] = 'live';
   KPL.dabanDate[view] = '';
+  kplDabanPageReset(view);
   kplStockChrome();
   kplRenderMarketKpi();
   kplDabanFetch(view);

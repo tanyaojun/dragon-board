@@ -114,10 +114,12 @@ function kplZtSetAggSort(key){
   const s = KPL.ztAggSort;
   if (s.key === key) s.dir = -s.dir;
   else { s.key = key; s.dir = -1; }
+  kplDabanPageReset('kplzt');
   kplZtRender();
 }
 function kplZtSelect(name){
   KPL.dabanPlate.kplzt = (name && KPL.dabanPlate.kplzt !== name) ? name : '';
+  kplDabanPageReset('kplzt');
   kplZtRender();
 }
 const DABAN_ARCHIVE_API = {kplzt: '/daban-pool', kplbid: '/daban-bidding',
@@ -337,6 +339,7 @@ function kplZtRender(){
   $(conf.p + 'StockTitle').textContent = sel ? sel + ' · 涨停个股'
     : '全部 · 涨停个股（点左侧原因筛选）';
   const rows = kplDabanRows('kplzt');
+  const pageRows = kplDabanPaginate('kplzt', rows);
   let html = '<thead><tr><th>代码</th><th>名称</th>'
     + kthDaban('涨停原因', 'kplzt', 'zt_reason')
     + '<th>领涨</th>'
@@ -349,17 +352,12 @@ function kplZtRender(){
     + kthDaban('最大封单', 'kplzt', 'max_zt_tur')
     + kthDaban('封单额', 'kplzt', 'zt_tur')
     + '</tr></thead><tbody>';
-  for (const r of rows){
-    const badges = [kplRegBadges(r.stock_id, kplDabanRegDate('kplzt')),
-                    r.warn_tag ? `<span class="badge" style="background:#fee2e2;color:#b91c1c" title="风险警示">${esc(r.warn_tag)}</span>` : '',
-                    r.stock_tag ? `<span class="badge b-purple" title="App 个股标签">${esc(r.stock_tag)}</span>` : '',
-                    r.financing_tag == 1 ? '<span class="badge" style="background:#dbeafe;color:#1d4ed8" title="融资标的">融</span>' : '']
-      .filter(Boolean).join(' ');
+  for (const r of pageRows){
     const order = leaders[ztKey(r)] || [];
     const leadIdx = order.indexOf(r.stock_id);
     const lead = leadIdx >= 0 ? kplZtLong(leadIdx + 1) : '';
     html += `<tr><td class="kpl-uni">${esc(r.stock_id || '--')}</td>`
-      + `<td>${esc(r.name || '--')}${badges ? '<div style="margin-top:2px">' + badges + '</div>' : ''}</td>`
+      + `<td>${esc(r.name || '--')}</td>`
       + `<td class="kpl-sub" title="${esc(ztReasonTip(r))}" data-sid="${esc(String(r.stock_id || ''))}" onmouseenter="kplZtArchHover(this)">${esc(ztReasonFull(r))}</td>`
       + `<td><span class="badge b-purple" title="组内领涨序：连板高度→封板时间→主力净额">${lead || '--'}</span></td>`
       + `<td class="kpl-uni">${kfmtNum(knumUnit(r.real_turnover), 1)}</td>`
@@ -389,7 +387,7 @@ function kplZtRender(){
     ? '板块排行快照（PlateID 匹配） ' + new Date(KPL.ztRank.at).toLocaleTimeString('zh-CN', {hour12: false})
     : '板块排行快照未到（强度/量比暂 --）';
   $(conf.p + 'Stats').textContent =
-    `涨停行情（${mode}）· 快照 ${ts} · 分组 ${pn} · 本页 ${rows.length} 只`
+    `涨停行情（${mode}）· 快照 ${ts} · 分组 ${pn} · 共 ${rows.length} 只`
     + (brokenN ? ` · 封住 ${rows.length - brokenN} · 炸板 ${brokenN}` : '')
     + ` · ${maxN}`
     + (snap && snap.pages ? ` · 已收 ${snap.pages}/${snap.pages_expected} 页` : '') + gap
@@ -435,11 +433,13 @@ function kplPoolSetAggSort(view, key){
   const s = KPL.poolAggSort[view] || (KPL.poolAggSort[view] = {key: 'n', dir: -1});
   if (s.key === key) s.dir = -s.dir;
   else { s.key = key; s.dir = -1; }
+  kplDabanPageReset(view);
   kplPoolRender(view);
 }
 function kplPoolSelect(view, name){
   const cur = KPL.dabanPlate[view] || '';
   KPL.dabanPlate[view] = (name && cur !== name) ? name : '';
+  kplDabanPageReset(view);
   kplPoolRender(view);
 }
 function kplPoolCell(r, c){
@@ -530,16 +530,12 @@ function kplPoolRender(view){
   $(conf.p + 'StockTitle').textContent = sel ? sel + ' · ' + pc.rightTitle
     : '全部 · ' + pc.rightTitle + '（点左侧板块筛选）';
   const rows = kplDabanRows(view);
+  const pageRows = kplDabanPaginate(view, rows);
   let html = '<thead><tr><th>代码</th><th>名称</th>'
     + cols.map(c => kthDaban(c.label, view, c.nosort ? null : c.key)).join('') + '</tr></thead><tbody>';
-  for (const r of rows){
-    const badges = [kplRegBadges(r.stock_id, kplDabanRegDate(view)),
-                    r.warn_tag ? `<span class="badge" style="background:#fee2e2;color:#b91c1c" title="风险警示">${esc(r.warn_tag)}</span>` : '',
-                    r.stock_tag ? `<span class="badge b-purple" title="App 个股标签">${esc(r.stock_tag)}</span>` : '',
-                    r.financing_tag == 1 ? '<span class="badge" style="background:#dbeafe;color:#1d4ed8" title="融资标的">融</span>' : '']
-      .filter(Boolean).join(' ');
+  for (const r of pageRows){
     html += `<tr><td class="kpl-uni">${esc(r.stock_id || '--')}</td>`
-      + `<td>${esc(r.name || '--')}${badges ? '<div style="margin-top:2px">' + badges + '</div>' : ''}</td>`
+      + `<td>${esc(r.name || '--')}</td>`
       + cols.map(c => kplPoolCell(r, c)).join('') + '</tr>';
   }
   $(conf.p + 'StockTable').innerHTML = rows.length ? html + '</tbody>'
@@ -560,7 +556,7 @@ function kplPoolRender(view){
     ? ` · 页缺口 ${snap.pages_missing.join(',')}` : '';
   const mode = kplDabanModeLabel(view);
   $(conf.p + 'Stats').textContent =
-    `${conf.title}（${mode}）· 快照 ${ts} · 分组 ${pn} · 本页 ${rows.length} 只`
+    `${conf.title}（${mode}）· 快照 ${ts} · 分组 ${pn} · 共 ${rows.length} 只`
     + (snap && snap.empty ? ' · 当日池为空（0 家）' : '')
     + (brokenN ? ` · 封住 ${rows.length - brokenN} · 打开 ${brokenN}` : '')
     + ` · 上游 maxSize ${maxN}`

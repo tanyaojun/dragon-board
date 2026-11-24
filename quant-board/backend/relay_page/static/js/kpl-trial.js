@@ -29,10 +29,12 @@ function kplBidSetAggSort(key){
   const s = KPL.bidAggSort;
   if (s.key === key) s.dir = -s.dir;
   else { s.key = key; s.dir = -1; }
+  kplDabanPageReset('kplbid');
   kplBidRender();
 }
 function kplBidSelect(name){
   KPL.dabanPlate.kplbid = (name && KPL.dabanPlate.kplbid !== name) ? name : '';
+  kplDabanPageReset('kplbid');
   kplBidRender();
 }
 function kplBidRender(){
@@ -84,6 +86,7 @@ function kplBidRender(){
   $(conf.p + 'StockTitle').textContent = sel ? sel + ' · 竞价个股'
     : '全部 · 竞价个股（点左侧板块筛选）';
   const rows = kplDabanRows('kplbid');
+  const pageRows = kplDabanPaginate('kplbid', rows);
   let html = '<thead><tr><th>代码</th><th>名称</th>'
     + kthDaban('竞价涨幅%', 'kplbid', 'bidding_pct')
     + kthDaban('竞价净额', 'kplbid', 'bidding_net')
@@ -95,15 +98,9 @@ function kplBidRender(){
     + kthDaban('连板', 'kplbid', 'state')
     + '<th>概念</th>'
     + '</tr></thead><tbody>';
-  for (const r of rows){
-    const badges = [r.warn_tag ? `<span class="badge" style="background:#fee2e2;color:#b91c1c" title="风险警示">${esc(r.warn_tag)}</span>` : '',
-                    r.stock_tag ? `<span class="badge b-purple" title="App 个股标签">${esc(r.stock_tag)}</span>` : '',
-                    r.financing_tag == 1 ? '<span class="badge" style="background:#dbeafe;color:#1d4ed8" title="融资标的">融</span>' : '']
-      .filter(Boolean).join(' ');
-    const regB = kplRegBadges(r.stock_id, kplDabanRegDate('kplbid'));
-    const allB = [regB, badges].filter(Boolean).join(' ');
+  for (const r of pageRows){
     html += `<tr><td class="kpl-uni">${esc(r.stock_id || '--')}</td>`
-      + `<td>${esc(r.name || '--')}${allB ? '<div style="margin-top:2px">' + allB + '</div>' : ''}</td>`
+      + `<td>${esc(r.name || '--')}</td>`
       + `<td class="kpl-uni ${kcls(knumUnit(r.bidding_pct))}">${kfmtNum(knumUnit(r.bidding_pct)) + (r.bidding_pct == null ? '' : '%')}</td>`
       + `<td class="kpl-uni ${kcls(knumUnit(r.bidding_net))}" title="${esc(kplBidTrioTip(r, 'net'))}">${kfmtAmt(knumUnit(r.bidding_net))}</td>`
       + `<td class="kpl-uni" title="${esc(kplBidTrioTip(r, 'tur'))}">${kfmtNum(knumUnit(r.bidding_turnover), 1)}</td>`
@@ -130,7 +127,7 @@ function kplBidRender(){
   const tc = snap && snap.trioCensus;
   const censusTxt = tc ? ` · 撮合公布 ${tc.matched_n}/虚拟 ${tc.virtual_n}/掉池前观测 ${tc.preexit_n}/净额缺位 ${tc.net_missing_n}` : '';
   $(conf.p + 'Stats').textContent =
-    `集合竞价（${mode}）· 快照 ${ts} · 分组 ${pn} · 本页 ${rows.length} 只 · 上游 maxSize ${maxN}`
+    `集合竞价（${mode}）· 快照 ${ts} · 分组 ${pn} · 共 ${rows.length} 只 · 上游 maxSize ${maxN}`
     + (snap && snap.pages ? ` · 已收 ${snap.pages}/${snap.pages_expected} 页` : '') + gap
     + (snap && snap.date ? ` · ${snap.date}` : '') + censusTxt;
 }

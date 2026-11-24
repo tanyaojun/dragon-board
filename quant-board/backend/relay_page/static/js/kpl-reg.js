@@ -1,12 +1,4 @@
 const KPLREG = {data:null, byDate:{}, pending:{}};
-function kplDabanRegDate(view){
-  if (KPL.dabanMode[view] === 'history') return KPL.dabanDate[view] || KPL.today;
-  // 生效日=实时快照生效日（周末/盘前=上一交易日），兜底 today
-  const fb = KPL.dabanFallback[view];
-  if (fb && fb.date) return fb.date;
-  const snap = KPL.daban[(DABAN_PAGES[view] || {}).pid];
-  return (snap && snap.date) || KPL.today;
-}
 async function kplRegEnsure(date){
   if (!date || KPLREG.byDate[date] !== undefined || KPLREG.pending[date]) return false;
   KPLREG.pending[date] = true;
@@ -84,7 +76,6 @@ function kplRegRender(){
 function kplDabanRender(view){
   const conf = DABAN_PAGES[view];
   if (!dabanOn(view)) return;
-  kplRegEnsure(kplDabanRegDate(view)).then(fresh => { if (fresh && dabanOn(view)) kplDabanRender(view); });
   if (view === 'kplzt') return kplZtRender();
   if (view === 'kplbid') return kplBidRender();
   if (view === 'kplzb' || view === 'kpldt') return kplPoolRender(view);
@@ -125,14 +116,10 @@ function kplDabanRender(view){
     : '全部 · ' + conf.title + '个股（点左侧' + aggName + '筛选）';
   let html = '<thead><tr><th>代码</th><th>名称</th>'
     + conf.cols.map(c => kthDaban(c.label, view, c.key)).join('') + '</tr></thead><tbody>';
-  for (const r of rows){
-    const badges = [kplRegBadges(r.stock_id, kplDabanRegDate(view)),
-                    r.warn_tag ? `<span class="badge" style="background:#fee2e2;color:#b91c1c" title="风险警示">${esc(r.warn_tag)}</span>` : '',
-                    r.stock_tag ? `<span class="badge b-purple" title="App 个股标签">${esc(r.stock_tag)}</span>` : '',
-                    r.financing_tag == 1 ? '<span class="badge" style="background:#dbeafe;color:#1d4ed8" title="融资标的">融</span>' : '']
-      .filter(Boolean).join(' ');
+  const pageRows = kplDabanPaginate(view, rows);
+  for (const r of pageRows){
     html += `<tr><td class="kpl-uni">${esc(r.stock_id || '--')}</td>`
-      + `<td>${esc(r.name || '--')}${badges ? '<div style="margin-top:2px">' + badges + '</div>' : ''}</td>`
+      + `<td>${esc(r.name || '--')}</td>`
       + conf.cols.map(c => {
           if (c.fmt === 'plate'){
             const plate = String(r.plate || '').trim();
@@ -154,7 +141,7 @@ function kplDabanRender(view){
     ? ` · 页缺口 ${snap.pages_missing.join(',')}` : '';
   const mode = kplDabanModeLabel(view);
   $(conf.p + 'Stats').textContent =
-    `${conf.title}（${mode}）· 快照 ${ts} · 本页 ${rows.length} 只 · 上游 maxSize ${maxN}`
+    `${conf.title}（${mode}）· 快照 ${ts} · 共 ${rows.length} 只 · 上游 maxSize ${maxN}`
     + (snap && snap.pages ? ` · 已收 ${snap.pages}/${snap.pages_expected} 页` : '') + gap
     + (snap && snap.date ? ` · ${snap.date}` : '');
 }
