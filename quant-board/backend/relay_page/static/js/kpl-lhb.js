@@ -522,9 +522,25 @@ async function kplLhbHisLoad(d){
     kplLhbRender();
   }
 }
+// 当前池过滤生效时的并集披露（页缺口通道无 current_ids → 不过滤也不披霞）
+function kplDabanPoolNote(view){
+  const snap = KPL.daban[(DABAN_PAGES[view] || {}).pid] || {};
+  if (!snap.current_ids || KPL.dabanMode[view] === 'history') return '';
+  const uni = (snap.items || []).length;
+  const cur = (snap.current_ids || []).length;
+  return uni > cur ? ` · 全日曾入池 ${uni} 只（已掉出 ${uni - cur} 只不列示）` : '';
+}
 function kplDabanRows(view, all){
   const conf = DABAN_PAGES[view];
   let rows = ((KPL.daban[conf.pid] || {}).items) || [];
+  // 当前池过滤：存档 items=全日曾入池成员并集；读口提供 current_ids（最后一次
+  // 完整 burst 的在池成员集，页缺口 burst 不覆写）且非历史模式时，只列当前在池
+  // 成员（与 App 当前池同口径）；并集规模由状态栏 kplDabanPoolNote 披露
+  const snap = KPL.daban[conf.pid] || {};
+  if (snap.current_ids && KPL.dabanMode[view] !== 'history'){
+    const cur = new Set(snap.current_ids.map(String));
+    rows = rows.filter(r => cur.has(String(r.stock_id)));
+  }
   if (view === 'kplbid') kplDabanEnrichBidRatio(rows);
   if (!all){
     const q = ($(conf.p + 'Search').value || '').trim().toLowerCase();

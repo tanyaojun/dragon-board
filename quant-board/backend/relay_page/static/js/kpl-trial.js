@@ -127,7 +127,7 @@ function kplBidRender(){
   const tc = snap && snap.trioCensus;
   const censusTxt = tc ? ` · 撮合公布 ${tc.matched_n}/虚拟 ${tc.virtual_n}/掉池前观测 ${tc.preexit_n}/净额缺位 ${tc.net_missing_n}` : '';
   $(conf.p + 'Stats').textContent =
-    `集合竞价（${mode}）· 快照 ${ts} · 分组 ${pn} · 共 ${rows.length} 只 · 上游 maxSize ${maxN}`
+    `集合竞价（${mode}）· 快照 ${ts} · 分组 ${pn} · 共 ${rows.length} 只${kplDabanPoolNote('kplbid')} · 上游 maxSize ${maxN}`
     + (snap && snap.pages ? ` · 已收 ${snap.pages}/${snap.pages_expected} 页` : '') + gap
     + (snap && snap.date ? ` · ${snap.date}` : '') + censusTxt;
 }

@@ -545,6 +545,42 @@ def test_dt_pages_missing_then_full_frame_marks_broken():
     assert states["000002"] == "broken"
 
 
+def test_current_ids_tracks_complete_burst_only():
+    """当前池成员（current_ids）：完整 burst 的在池成员集，与 App 当前池同口径；
+    页缺口 burst 不可推断全集不覆写；读口透出 current_ids/current_ts/sealed_n/broken_n。"""
+    db = _FakeDb()
+    archive_dt_snapshot(db, _dt_snap(100.0, ["000001", "000002"]))
+    row = load_day(db, "2026-11-08", lane="dt")
+    assert row["current_ids"] == ["000001", "000002"] and row["current_ts"] == 100.0
+    assert row["sealed_n"] == 2 and row["broken_n"] == 0
+    # 页缺口帧：并集照常合并，但 current_ids 保持上次完整 burst 成员
+    archive_dt_snapshot(db, _dt_snap(200.0, ["000001", "000003"], pages_missing=[1]))
+    row2 = load_day(db, "2026-11-08", lane="dt")
+    assert row2["current_ids"] == ["000001", "000002"]
+    assert {m["stock_id"] for m in row2["items"]} == {"000001", "000002", "000003"}
+    # 完整帧：000002 已打开（broken）、000003 新入池 → 当前池={000001,000003}
+    archive_dt_snapshot(db, _dt_snap(300.0, ["000001", "000003"]))
+    row3 = load_day(db, "2026-11-08", lane="dt")
+    assert row3["current_ids"] == ["000001", "000003"] and row3["current_ts"] == 300.0
+    assert row3["sealed_n"] == 2 and row3["broken_n"] == 1
+
+
+def test_current_ids_empty_pool_complete_frame():
+    """首写空档（页全到、池真空）：current_ids=[] + empty 标记（当前池视图判空依据）；
+    已有成员后空帧不清档（既有口径），current_ids 保留上次完整帧成员。"""
+    db = _FakeDb()
+    empty = _dt_snap(100.0, [])
+    r = archive_dt_snapshot(db, empty)
+    assert r["ok"] and r.get("empty")
+    row = load_day(db, "2026-11-08", lane="dt")
+    assert row["current_ids"] == [] and row["current_ts"] == 100.0 and row["items"] == []
+    # 已有成员后空帧：不清档（empty_snapshot_ignored），current_ids 不被空帧覆写
+    archive_dt_snapshot(db, _dt_snap(200.0, ["000001"]))
+    archive_dt_snapshot(db, _dt_snap(300.0, []))
+    row2 = load_day(db, "2026-11-08", lane="dt")
+    assert row2["current_ids"] == ["000001"] and len(row2["items"]) == 1
+
+
 # ── 2203 涨停原因语料通道（2026-11-08 用户需求：作为 jev 语料投喂） ──────────────
 
 def _reason_snap(date: str, items: dict, ts: float = 1794338025.0) -> dict:

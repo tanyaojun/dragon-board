@@ -1137,6 +1137,14 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.Co
   回封语义由涨停池通道 sealed 承载，两通道互为印证，无 pool_state）；跌停池=与涨停池同款
   收盘态标注（`pool_state='sealed'`=收盘仍跌停 / `'broken'`=曾入池后掉出即打开跌停未回封，
   字段保留其最后封住时快照 + last_seen_ts；页缺口帧跳过掉出标注防误标）。
+  **当前池成员（current_ids，2026-11-24 增补）**：完整 burst（pages_missing 空）的入池成员集
+  =服务端当前池全集，随每次完整 burst 覆写（`{前缀}current_ids/current_ts`）；页缺口 burst
+  不可推断全集不覆写（保留上一次完整 burst 成员）。存档并集含全日曾入池成员，直接列示会
+  把已掉出成员冒充当前池（实例：11-24 跌停池收盘 4 只封住，并集 51 只含 47 只已打开）——
+  前端个股行情页在非历史模式下按 current_ids 过滤只列当前在池成员（与 App 当前池同口径），
+  并集规模经状态栏「全日曾入池 N 只」披露；历史模式保持并集 + 状态列不变。页缺口主导的
+  通道（如涨停池 maxSize>30 时仅订 1 页，§3.6 P1 页深预算）无完整 burst → 无 current_ids
+  → 维持并集展示；存量档回填规则同（最后 burst 页全到时 sealed 成员集）。
   读口 `GET /api/kpl/daban-zhaban?date=`（炸板池）、`GET /api/kpl/daban-dt?date=`（跌停池）
   （映射为 /daban-list 同构载荷，零转换渲染）。读口降级/空态分三态（fail-visible，评审 P2-1）：
   无档或该通道无任何记录 → `no_archive`（前端逐日回退）；**源可用但池本为空**（0 家跌停、

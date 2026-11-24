@@ -387,7 +387,7 @@ function kplZtRender(){
     ? '板块排行快照（PlateID 匹配） ' + new Date(KPL.ztRank.at).toLocaleTimeString('zh-CN', {hour12: false})
     : '板块排行快照未到（强度/量比暂 --）';
   $(conf.p + 'Stats').textContent =
-    `涨停行情（${mode}）· 快照 ${ts} · 分组 ${pn} · 共 ${rows.length} 只`
+    `涨停行情（${mode}）· 快照 ${ts} · 分组 ${pn} · 共 ${rows.length} 只${kplDabanPoolNote('kplzt')}`
     + (brokenN ? ` · 封住 ${rows.length - brokenN} · 炸板 ${brokenN}` : '')
     + ` · ${maxN}`
     + (snap && snap.pages ? ` · 已收 ${snap.pages}/${snap.pages_expected} 页` : '') + gap
@@ -556,7 +556,7 @@ function kplPoolRender(view){
     ? ` · 页缺口 ${snap.pages_missing.join(',')}` : '';
   const mode = kplDabanModeLabel(view);
   $(conf.p + 'Stats').textContent =
-    `${conf.title}（${mode}）· 快照 ${ts} · 分组 ${pn} · 共 ${rows.length} 只`
+    `${conf.title}（${mode}）· 快照 ${ts} · 分组 ${pn} · 共 ${rows.length} 只${kplDabanPoolNote(view)}`
     + (snap && snap.empty ? ' · 当日池为空（0 家）' : '')
     + (brokenN ? ` · 封住 ${rows.length - brokenN} · 打开 ${brokenN}` : '')
     + ` · 上游 maxSize ${maxN}`

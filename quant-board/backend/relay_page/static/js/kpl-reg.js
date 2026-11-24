@@ -141,7 +141,7 @@ function kplDabanRender(view){
     ? ` · 页缺口 ${snap.pages_missing.join(',')}` : '';
   const mode = kplDabanModeLabel(view);
   $(conf.p + 'Stats').textContent =
-    `${conf.title}（${mode}）· 快照 ${ts} · 共 ${rows.length} 只 · 上游 maxSize ${maxN}`
+    `${conf.title}（${mode}）· 快照 ${ts} · 共 ${rows.length} 只${kplDabanPoolNote(view)} · 上游 maxSize ${maxN}`
     + (snap && snap.pages ? ` · 已收 ${snap.pages}/${snap.pages_expected} 页` : '') + gap
     + (snap && snap.date ? ` · ${snap.date}` : '');
 }

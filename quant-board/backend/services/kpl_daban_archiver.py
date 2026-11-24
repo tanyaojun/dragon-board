@@ -232,6 +232,10 @@ def archive_lane_snapshot(
             p + "raw_len": snapshot.get("raw_len"),
             p + "archived_at": (now or datetime.now(TZ_SHANGHAI)).isoformat(),
         }
+        if not pages_missing:
+            # 完整空帧（页全到、池真空）也是当前池事实：current_ids=[] 供当前池视图判空
+            empty_doc[p + "current_ids"] = []
+            empty_doc[p + "current_ts"] = ts
         # 字段级 $set（与 gene 通道同款）：只写本通道前缀字段，upsert 由过滤器
         # 等值条件带上 _id；避免整 doc 回写把 gene 语料等并行写方的字段回写冲掉（评审 R2-P1）
         db[_COLLECTION].update_one({"_id": date}, {"$set": empty_doc}, upsert=True)
@@ -266,6 +270,12 @@ def archive_lane_snapshot(
         p + "raw_len": snapshot.get("raw_len"),
         p + "archived_at": (now or datetime.now(TZ_SHANGHAI)).isoformat(),
     }
+    if not pages_missing:
+        # 当前池成员=完整 burst（页全到）的入池成员集；页缺口 burst 不可推断全集，
+        # 不覆写（保留上一次完整 burst 成员，并集本身仍照常合并）。前端「当前池」
+        # 视图（与 App 当前池同口径）经 load_day current_ids 消费。
+        lane_doc[p + "current_ids"] = sorted(incoming)
+        lane_doc[p + "current_ts"] = ts
     result: dict[str, Any] = {"ok": True, "lane": lane, "date": date,
                               "item_n": len(members), "broken_marked": broken_marked}
     if cfg["mark_broken"]:
@@ -425,6 +435,8 @@ def load_day(db: Any, date: str, *, lane: str = "pool") -> dict[str, Any]:
                     "pages_expected": row.get(p + "pages_expected"),
                     "pages_missing": row.get(p + "pages_missing"),
                     "pages_meta": row.get(p + "pages_meta"), "raw_len": row.get(p + "raw_len"),
+                    "current_ids": row.get(p + "current_ids"),
+                    "current_ts": row.get(p + "current_ts"),
                     "archived_at": row.get(p + "archived_at"),
                     "note": f"该日{_LANE_LABELS.get(lane, lane)}采集成功且池为空（0 家）"}
         return {"ok": False, "degraded": True, "reason": "no_archive", "date": date,
@@ -441,6 +453,8 @@ def load_day(db: Any, date: str, *, lane: str = "pool") -> dict[str, Any]:
         "pages_expected": row.get(p + "pages_expected"),
         "pages_missing": row.get(p + "pages_missing"),
         "pages_meta": row.get(p + "pages_meta"), "raw_len": row.get(p + "raw_len"),
+        "current_ids": row.get(p + "current_ids"), "current_ts": row.get(p + "current_ts"),
+        "sealed_n": row.get(p + "sealed_n"), "broken_n": row.get(p + "broken_n"),
         "archived_at": row.get(p + "archived_at"),
     }
 
