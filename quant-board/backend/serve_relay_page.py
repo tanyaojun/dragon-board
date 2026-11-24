@@ -2,6 +2,8 @@
 """JEV 叙事工作台独立页面服务（:8008，透传 :8000 API，不经 :3000 转发）。
 
 - GET  /                → 静态单文件页面（quant-board/backend/relay_page/index.html）
+- GET  /static/*        → relay_page/static 静态资源（styles.css + js/*，no-store 防旧 js 缓存，
+  路径穿越校验：resolve 后必须仍在 static 目录内）
 - GET  /api/hotlist-jev/* → httpx 透传 http://127.0.0.1:8000（实时，不缓存）
 - POST /api/hotlist-jev/* → 写操作透传（单日复跑 /relay-index/rerun、槽位 /slots/rerun、
   日级 /eod/rerun、分带表 /relay-band/refresh；超时 = _POST_PROXY_TIMEOUT_SECONDS）
@@ -18,6 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse
 app = FastAPI(title="JEV Relay Workbench", docs_url=None, redoc_url=None)
 
 _PAGE = Path(__file__).parent / "relay_page" / "index.html"
+_STATIC_DIR = (Path(__file__).parent / "relay_page" / "static").resolve()
 _UPSTREAM = "http://127.0.0.1:8000"
 
 # 共享 AsyncClient（2026-10-27 根因修复）：每请求新建会在事件循环里同步加载 Windows
@@ -36,6 +39,17 @@ def _get_client():
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(_PAGE, media_type="text/html")
+
+
+@app.get("/static/{path:path}")
+def static_file(path: str):
+    """静态资源（no-store：本地工作台改动即生效，防浏览器缓存旧 js）。"""
+    p = (_STATIC_DIR / path).resolve()
+    if p.is_relative_to(_STATIC_DIR) and p.is_file():
+        return FileResponse(p, headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        content={"ok": False, "degraded": True, "reason": f"static_not_found: {path}"},
+        status_code=404)
 
 
 @app.get("/api/hotlist-jev/{rest:path}")
@@ -66,9 +80,6 @@ async def proxy_market(rest: str, request: Request):
         return JSONResponse(
             content={"ok": False, "degraded": True, "reason": f"upstream_unavailable: {exc}"},
             status_code=502)
-
-
-@app.get("/api/kpl/{rest:path}")
 
 
 @app.get("/api/kpl/{rest:path}")
