@@ -624,7 +624,8 @@ function atRender(){
             openSrc: r.open0925Src,
             prePctN: atNum(r.pre_percent), floatN: atNum(r.circulated_value),
             firstN: atNum(r.first_amount), firstAddN: atNum(r.first_add),
-            maxN: atNum(r.max_amount), lastN: atNum(r.last_amount)};
+            maxN: atNum(r.max_amount), lastN: atNum(r.last_amount),
+            boardN: kplBoardBoards(r.state)};
   });
   for (const d of decorated) d.acceptCls = atAcceptCls(d.acceptN, d);
   const skey = AT.stockSort.key, sdir = AT.stockSort.dir;
@@ -674,6 +675,7 @@ function atRender(){
     + lbThSort('峰值额', 'maxN', AT.stockSort, 'atStockSortBy')
     + lbThSort('最终额', 'lastN', AT.stockSort, 'atStockSortBy')
     + lbThSort('现价', 'priceN', AT.stockSort, 'atStockSortBy')
+    + lbThSort('连板', 'boardN', AT.stockSort, 'atStockSortBy')
     + lbThSort('昨涨幅', 'prePctN', AT.stockSort, 'atStockSortBy')
     + lbThSort('流通值', 'floatN', AT.stockSort, 'atStockSortBy')
     + lbThSort('KPL题材', 'bk', AT.stockSort, 'atStockSortBy')
@@ -696,6 +698,7 @@ function atRender(){
       + `<td class="kpl-uni" title="${esc(amtTip('maxN'))}">${r.maxN != null ? kfmtAmt(r.maxN) : '--'}</td>`
       + `<td class="kpl-uni" title="${esc(amtTip('lastN'))}">${r.lastN != null ? kfmtAmt(r.lastN) : '--'}</td>`
       + `<td class="kpl-uni"${atDerived ? ' title="现价＝实时行情快照（约每分钟刷新）"' : ''}>${r.priceN != null ? kfmtNum(r.priceN) : '--'}</td>`
+      + `<td title="连板状态（仅连板股提供）">${esc(r.state || '--')}</td>`
       + `<td class="kpl-uni ${kcls(r.prePctN)}" title="昨涨幅＝昨日涨幅（未复权）">${atPct(r.prePctN)}</td>`
       + `<td class="kpl-uni" title="流通值＝实际流通市值">${r.floatN != null ? kfmtAmt(r.floatN) : '--'}</td>`
       + `<td class="kpl-sub" title="题材概念（仅参考，分组以左侧板块为准）· 名称来源：${r.bkNameSrc === 'mbl_same' ? '同日榜单' : r.bkNameSrc === 'mbl_prev' ? '前日榜单' : r.bkNameSrc === 'bid_plate' ? '竞价推送' : '无数据'}">${esc(String(r.bk_name || '').slice(0, 16) || '--')}</td></tr>`;

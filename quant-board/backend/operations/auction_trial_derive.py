@@ -163,6 +163,8 @@ def _pct_tail_delta(pct_seq: dict) -> float | None:
 
 
 _FROZEN_COLLECTION = "kpl_auction_trial_frozen"
+# 冻结档合同版本（派生输出字段集变更时 bump：旧版缓存读侧忽略自动重建，非第二事实源）
+_FROZEN_SCHEMA = 2
 
 
 _FREEZE_QUIET_SECONDS = 15.0   # 推送流静默判定窗（App 3s 节奏 × 5）
@@ -219,7 +221,7 @@ def _save_frozen_trial(db: Any, date: str, rows: dict, meta: dict) -> None:
         "_id": date, "date": date, "rows": rows, "meta": meta,
         "frozen_at": _shanghai_now().timestamp(),
         "frozen_phase": "ended_or_hist", "tick_n_at_freeze": tick_n,
-        "schema": 1}, upsert=True)
+        "schema": _FROZEN_SCHEMA}, upsert=True)
 
 
 def _amt0920(zl_seq: dict) -> float | None:
@@ -405,18 +407,19 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
                 plates_prev[str(c)[-6:]] = p
     except Exception:  # noqa: BLE001 — 回退源失败不阻断（同日源仍可用）
         plates_prev = {}
-    # bid 通道 plate join（2026-11-19 裁决 1+2：bk_name 回退源②=pid8 bid lane
-    # plate pos11；jj 终值兜底已随 2026-11-20 单主链裁决删除，仅板块 join 保留）
-    bid_frozen: dict[str, dict] = {}
+    # bid 通道日档 join（kpl_daban_pool lane=bid，与试盘序列同源 pid8）：plate=pos11
+    # 板块名（bk_name 回退源）、state=pos9 连板状态（试盘行连板字段单源）
+    bid_lane: dict[str, dict] = {}
     try:
         pool = db["kpl_daban_pool"].find_one({"_id": date}, {"bid_items": 1}) or {}
         for i in pool.get("bid_items") or []:
             c6 = str((i or {}).get("stock_id") or "")[-6:]
             if c6:
-                bid_frozen[c6] = {
-                    "plate": str((i or {}).get("plate") or "").strip() or None}
+                bid_lane[c6] = {
+                    "plate": str((i or {}).get("plate") or "").strip() or None,
+                    "state": (i or {}).get("state") or None}
     except Exception:  # noqa: BLE001 — bid 读失败不阻断（MBL/序列仍可用）
-        bid_frozen = {}
+        bid_lane = {}
     # 终值权威=MBL 撮合后冻结快照（kpl_auction_matched，2026-11-20 App 源码定案：
     # MorningBiddingList 撮合后 col5/8/7；原 Type=7 幻影退役；全面对齐 App、单主链）。
     # 供给=raw 冻结快照零外呼投影/直采兜底（auction_bidding_direct）；未落库/
@@ -485,7 +488,7 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             plate = plates_prev.get(c6p)
             bk_src = "mbl_prev" if plate else None
         if not plate:
-            plate = (bid_frozen.get(c6p) or {}).get("plate") or None
+            plate = (bid_lane.get(c6p) or {}).get("plate") or None
             bk_src = "bid_plate" if plate else None
         if plate:
             plate_hit += 1
@@ -605,6 +608,8 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             "code": code,
             "bk_name": plate,   # 桥接主链靠它；缺 → 板块归属缺席（fail-visible）
             "bkNameSrc": bk_src,   # 同日 MBL/前日 MBL/pid8 plate/None（裁决 1+2 披露）
+            # pid8 pos9 连板状态（bid 通道日档单源）；缺位透 None → 前端 '--' 披露
+            "state": (bid_lane.get(c6) or {}).get("state"),
             "jj_percent": jj_pct,
             "jj_amount": jj_amt,
             "jj_turnover": jj_tur,
@@ -705,7 +710,7 @@ def load_trial_rows(db: Any, date: str) -> tuple[dict[str, dict], dict]:
         fdoc = db[_FROZEN_COLLECTION].find_one({"_id": date})
     except Exception as exc:  # noqa: BLE001 — 缓存读失败降级实时派生
         frozen_err = type(exc).__name__
-    if fdoc and fdoc.get("rows") is not None:
+    if fdoc and fdoc.get("rows") is not None and fdoc.get("schema") == _FROZEN_SCHEMA:
         return fdoc["rows"], {**(fdoc.get("meta") or {}),
                               "state": "frozen", "source": _FROZEN_COLLECTION,
                               "frozenAt": fdoc.get("frozen_at"),
