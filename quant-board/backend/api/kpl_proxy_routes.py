@@ -566,7 +566,8 @@ async def voice_status() -> JSONResponse:
 
 @router.post("/voice/speak")
 async def voice_speak(request: Request) -> JSONResponse:
-    """语音播报转发（VoiceWorker POST /speak；text 上限 200 字，这里先截一层）。"""
+    """语音播报转发（VoiceWorker POST /speak；text 长度不限，
+    VoiceWorker 端按句读边界切分成 ≤200 字的多个 utterance 全量播报，不再截断）。"""
     try:
         body = await request.json()
     except Exception:
@@ -574,7 +575,7 @@ async def voice_speak(request: Request) -> JSONResponse:
     text = str(body.get("text") or "").strip()
     if not text:
         return JSONResponse(content={"ok": False, "reason": "empty_text"}, status_code=400)
-    payload = {"text": text[:200]}
+    payload = {"text": text}
     for key in ("rate", "volume", "voice"):
         if body.get(key) is not None:
             payload[key] = body[key]

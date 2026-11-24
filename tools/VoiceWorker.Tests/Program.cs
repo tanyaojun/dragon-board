@@ -350,7 +350,55 @@ Run("FallbackVoiceEngineReportsActiveEngineVoices", () =>
   AssertEqual("Microsoft Kangkang", engine.GetVoices().Single().Name, "active engine voice");
 });
 
-if (Environment.ExitCode != 0)
+// 超长文本切分（2026-11-15 截断修复，评审 C#4 补测）：句读边界/子句级/硬切兑底/代理对保护
+Run("SpeechTextSplitEmptyReturnsEmptyList", () =>
+{
+  AssertTrue(SpeechTextSplitter.Split(null).Count == 0, "null");
+  AssertTrue(SpeechTextSplitter.Split("").Count == 0, "empty");
+  AssertTrue(SpeechTextSplitter.Split("  \u3000 ").Count == 0, "whitespace-only");
+});
+
+Run("SpeechTextSplitShortTextSingleChunk", () =>
+{
+  var chunks = SpeechTextSplitter.Split("  半导体板块  持续走强。 ");
+  AssertEqual(1, chunks.Count, "count");
+  AssertEqual("半导体板块 持续走强。", chunks[0], "normalized");
+});
+
+Run("SpeechTextSplitLongTextBySentenceBreaks", () =>
+{
+  var text = string.Concat(Enumerable.Repeat("半导体板块持续走强，中芯国际大涨。", 20));   // 15字×20=300字，句号在 200 窗口内
+  var chunks = SpeechTextSplitter.Split(text);
+  AssertTrue(chunks.Count >= 2, "multi-chunk");
+  AssertTrue(chunks.All(c => c.Length <= SpeechTextSplitter.MaxChunkLength), "chunk<=200");
+  AssertEqual(text, string.Concat(chunks), "no text lost");
+  AssertTrue(chunks.All(c => c.EndsWith("。")), "boundary at sentence break");
+});
+
+Run("SpeechTextSplitLongTextWithoutBreaksHardCut", () =>
+{
+  var text = string.Concat(Enumerable.Repeat("字", 240));
+  var chunks = SpeechTextSplitter.Split(text);
+  AssertEqual(2, chunks.Count, "hard cut");
+  AssertEqual(200, chunks[0].Length, "first");
+  AssertEqual(40, chunks[1].Length, "second");
+});
+
+Run("SpeechTextSplitKeepsSurrogatePairsAcrossCut", () =>
+{
+  var text = string.Concat(Enumerable.Repeat("字", 199)) + "𝕏" + string.Concat(Enumerable.Repeat("字", 50));   // 代理对跨 200 边界
+  var chunks = SpeechTextSplitter.Split(text);
+  AssertTrue(chunks.Count >= 2, "multi-chunk");
+  AssertTrue(chunks.All(c => c.Length <= SpeechTextSplitter.MaxChunkLength), "chunk<=200");
+  foreach (var chunk in chunks)
+  {
+    for (var i = 0; i < chunk.Length; i++)
+    {
+      if (char.IsHighSurrogate(chunk[i])) AssertTrue(i + 1 < chunk.Length && char.IsLowSurrogate(chunk[i + 1]), "high surrogate paired");
+      if (char.IsLowSurrogate(chunk[i])) AssertTrue(i > 0 && char.IsHighSurrogate(chunk[i - 1]), "low surrogate paired");
+    }
+  }
+});
 {
   Environment.Exit(Environment.ExitCode);
 }

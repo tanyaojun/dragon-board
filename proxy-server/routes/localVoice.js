@@ -1,5 +1,4 @@
 const DEFAULT_WORKER_URL = 'http://127.0.0.1:32145'
-const MAX_TEXT_LENGTH = 200
 
 export function createVoiceWorkerClient(options = {}) {
   const baseUrl = String(options.baseUrl || process.env.VOICE_WORKER_URL || DEFAULT_WORKER_URL).replace(/\/$/, '')
@@ -134,8 +133,8 @@ export function registerLocalVoiceRoutes(app, context = {}) {
 }
 
 function normalizeSpeechText(value) {
-  const text = String(value || '').replace(/\s+/g, ' ').trim()
-  return text.slice(0, MAX_TEXT_LENGTH)
+  // 超长文本不再截断：VoiceWorker 端按句读边界切分后全量播报
+  return String(value || '').replace(/\s+/g, ' ').trim()
 }
 
 function normalizeRate(value) {

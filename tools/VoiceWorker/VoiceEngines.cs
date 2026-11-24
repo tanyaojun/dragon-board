@@ -96,7 +96,14 @@ public sealed class LocalSpeechEngine : IVoiceEngine
   {
     _speaker.Rate = rate;
     _speaker.Volume = volume;
-    _speaker.Speak(utterance.Text);
+    // 2026-11-15 清空修复：原同步 Speak() 不可被 SpeakAsyncCancelAll() 打断（它只能取消
+    // 异步 prompt），Stop() 清队后当前句仍播到尾，「清空」按钮形同虚设。改 SpeakAsync +
+    // 轮询 State 等待：SpeakAsyncCancelAll 使 State 回 Ready 即可即时打断，等待返回后续队安全。
+    _speaker.SpeakAsync(utterance.Text);
+    // 已知窗口（评审 C#3，暂不修）：SpeakAsync 的合成错误只出现在 SpeakCompletedEventArgs.Error，
+    // 无人消费则静默；且 prompt 若 50ms 内未翻到 Speaking，while 立即退出、speaking 状态短暂失真。
+    Thread.Sleep(50);                                  // 等 State 翻到 Speaking，避免立即退出破坏队列串行
+    while (_speaker.State == SynthesizerState.Speaking) Thread.Sleep(50);
   }
 
   private static IReadOnlyList<SapiVoiceInfo> GetInstalledSapiVoices()
@@ -496,7 +503,11 @@ public sealed class VolcengineTtsEngine : IVoiceEngine
     _playAudio(audio);
   }
 
-  public void Stop() { }
+  public void Stop()
+  {
+    // 2026-11-15 清空修复：原空实现清不掉当前播放（PlayWaveAudio 里等播放到自然结束）。
+    NativeAudioPlayer.Stop();
+  }
   public void Dispose() => _client.Dispose();
 
   private string BuildRequestJson(VoiceUtterance utterance)
@@ -624,7 +635,7 @@ public sealed class VolcengineTtsEngine : IVoiceEngine
     try
     {
       NativeAudioPlayer.PlayFile(filePath);
-      Thread.Sleep(GetWavePlaybackTimeoutMs(audio));
+      NativeAudioPlayer.WaitPlayback(GetWavePlaybackTimeoutMs(audio));   // 可中断等待：Stop 即时打断
       NativeAudioPlayer.Stop();
     }
     finally
@@ -677,8 +688,11 @@ internal static class NativeAudioPlayer
   private const uint SndNodefault = 0x0002;
   private const uint SndFilename = 0x00020000;
 
+  private static volatile bool _stopRequested;
+
   public static void PlayFile(string filePath)
   {
+    _stopRequested = false;
     if (!PlaySound(filePath, IntPtr.Zero, SndAsync | SndFilename | SndNodefault))
     {
       throw new InvalidOperationException("winmm PlaySound failed");
@@ -687,16 +701,34 @@ internal static class NativeAudioPlayer
 
   public static void PlayMemory(byte[] audio, int timeoutMs)
   {
+    _stopRequested = false;
     if (!PlaySound(audio, IntPtr.Zero, SndAsync | SndMemory | SndNodefault))
     {
       throw new InvalidOperationException("winmm PlaySound memory failed");
     }
 
-    Thread.Sleep(timeoutMs);
+    WaitPlayback(timeoutMs);
     Stop();
   }
 
-  public static void Stop() => PlaySound((string?)null, IntPtr.Zero, SndSync);
+  // 可中断的播放等待：分片轮询 stop 标志，Stop() 后立即返回（不再 Sleep 卡满时长）
+  public static bool WaitPlayback(int timeoutMs)
+  {
+    var remaining = timeoutMs;
+    while (remaining > 0 && !_stopRequested)
+    {
+      var slice = Math.Min(50, remaining);
+      Thread.Sleep(slice);
+      remaining -= slice;
+    }
+    return !_stopRequested;
+  }
+
+  public static void Stop()
+  {
+    _stopRequested = true;
+    PlaySound((string?)null, IntPtr.Zero, SndSync);
+  }
 
   [DllImport("winmm.dll", SetLastError = true)]
   private static extern bool PlaySound(string? pszSound, IntPtr hmod, uint fdwSound);
@@ -747,9 +779,27 @@ public sealed class VoiceWorker : IDisposable
     _signal.Set();
   }
 
+  private readonly object _queueLock = new();   // EnqueueMany 批量入队与 Stop 清队互斥（2026-11-15 评审 C#2）
+
+  public void EnqueueMany(IReadOnlyList<string> chunks, double rate = 1, int volume = 100, string? voice = null)
+  {
+    if (chunks.Count == 0) return;
+    var utterances = chunks
+      .Select(c => new VoiceUtterance(c, NormalizeRate(rate), Math.Clamp(volume, 0, 100), NormalizeVoice(voice)))
+      .ToArray();
+    lock (_queueLock)
+    {
+      foreach (var u in utterances) _queue.Enqueue(u);
+    }
+    _signal.Set();
+  }
+
   public void Stop()
   {
-    while (_queue.TryDequeue(out _)) { }
+    lock (_queueLock)
+    {
+      while (_queue.TryDequeue(out _)) { }
+    }
     _engine.Stop();
     _currentText = "";
     _speaking = false;

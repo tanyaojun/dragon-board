@@ -733,7 +733,7 @@
       <div class="card" style="padding:10px 12px">
         <h3 style="margin-bottom:8px;display:flex;align-items:center">直播
           <button id="kplVoiceBtn" onclick="kplVoiceToggle()" style="margin-left:10px;padding:2px 10px;font-size:12px;cursor:pointer">🔊 自动播报</button>
-          <button onclick="kplVoiceStop()" title="清空语音播报队列" style="padding:2px 10px;font-size:12px;cursor:pointer">🔇 清空</button>
+          <button onclick="kplLiveClear()" title="清空当前流文本展示与语音播报队列（旧消息本轮窗口内不再重现，只等新消息）" style="padding:2px 10px;font-size:12px;cursor:pointer">清空</button>
           <span id="kplLivePill" class="kpl-sub" style="margin-left:auto;font-weight:400"></span></h3>
         <div id="kplLiveBanner" class="kpl-note" style="display:none"></div>
         <div class="kpl-tabs">
@@ -7629,6 +7629,18 @@ function kplVoiceToggle(){
   }
   kplVoiceRenderBtn();
 }
+function kplLiveClear(){
+  // 清空按钮（2026-11-15）：清当前激活流的文本展示 + 语音播报队列。旧版只清语音队列，
+  // 左栏文本流无清空入口。seen 去重集保留：上游列表窗口（st=100/60）内的旧消息轮询回来
+  // 不重新灌满（否则下一轮 8s/15s 就刷回，清空形同虚设）；只等真正新消息重建流。
+  const store = LIVE.src === 'zb' ? LIVE.zb : LIVE.radar;
+  store.length = 0;
+  LIVE.freshIds = new Set();
+  LIVE.sel = '';
+  kplVoiceStop();                                      // 同步清语音队列+打断当前句（语音修复同日）
+  kplLiveRender();                                     // 立即清屏+个股表联动重绘，不等下一轮轮询
+  kplLiveUpdatePill();
+}
 async function kplVoiceStop(){
   try { await jpost(KPL_API + '/voice/stop', {}); } catch (e){ /* fail-silent：清队失败不影响页面 */ }
 }
@@ -7637,7 +7649,7 @@ function kplVoiceSpeakItems(items){
   // online!==true 收紧守卫：探测在途（null）不放行，消除空窗期
   if (!LIVE.voice.on || LIVE.voice.online !== true || !items || !items.length) return;
   for (const it of items){
-    // 播报文本：解说=（板块名，）+去 AI 标注全文；雷达=名称，状态，短句。超 200 字由服务端截断
+    // 播报文本：解说=（板块名，）+去 AI 标注全文；雷达=名称，状态，短句。超长文本由 VoiceWorker 按句读边界分段播报（不再截断）
     const text = LIVE.src === 'zb'
       ? ((it.plate_name ? it.plate_name + '，' : '')
          + String(it.comment || '').replace(/（该内容由AI大模型根据行情自动生成）/g, '').trim())

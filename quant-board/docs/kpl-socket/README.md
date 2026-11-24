@@ -794,8 +794,8 @@ death_cause_counts 无升级。
   不共用 30s 缓存）、右栏个股表（字段同板块行情个股列表；地位/换手/概念雷达无来源
   显式 `--`，连板列用 LBstatus；行情列由 3006 WS 覆盖，直播涉及个股动态并入订阅）。
   读口：`GET /api/kpl/radar?st=`。pytest 全 mock，零真实请求。
-- **直播语音播报合同（2026-10-28）**：解说/雷达新消息接入 `tools/VoiceWorker`（本地
-  32145，`POST /speak {text≤200}`、`GET /status`、`POST /stop`，无 CORS 头）。
+- **直播语音播报合同（2026-10-28；2026-11-15 放开长度限制）**：解说/雷达新消息接入 `tools/VoiceWorker`（本地
+  32145，`POST /speak {text 长度不限，超长按句读边界切分多段全量播报，不再截断}`、`GET /status`、`POST /stop`，无 CORS 头）。
   代理读口：`GET|POST /api/kpl/voice/status|speak|stop`（:8000 已放开 CORS，页面直呼，
   不依赖 :3000）。用户裁决：**语音端口开启=自动播报**——开关默认开（localStorage
   `kplLiveVoice`）；冷启动首轮流只武装不播报（历史积压不当新闻）；**单一播报：仅当前

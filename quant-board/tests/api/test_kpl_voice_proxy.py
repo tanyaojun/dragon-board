@@ -3,7 +3,7 @@
 
 钉住合同：
 1. VoiceWorker 连接失败 → fail-visible 200+offline（不 500）；在线但非 2xx/非 JSON → bad_response（不误标 offline）；
-2. /voice/speak text 截 200 再转发、空文本 400；
+2. /voice/speak text 全量转发（不截断，超长由 VoiceWorker 按句读边界分段播报）、空文本 400；
 3. /live /radar 上游异常 → 结构化 502；正常 → payload 原样透传。
 测试红线：全部 mock（VoiceWorker/KPL 上游），零真实请求、零真实发声。
 """
@@ -82,11 +82,11 @@ def test_voice_bad_response_not_marked_offline(client):
         assert "voice_worker_bad_response" in body["reason"]
 
 
-def test_voice_speak_truncates_and_forwards(client):
+def test_voice_speak_forwards_full_text(client):
     r = client.post("/api/kpl/voice/speak", json={"text": "字" * 500})
     assert r.status_code == 200 and r.json()["queued"] is True
     _, url, payload = _FakeClient.calls[-1]
-    assert url.endswith("/speak") and len(payload["text"]) == 200   # 先截 200 再转发
+    assert url.endswith("/speak") and payload["text"] == "字" * 500   # 全量转发，不截断（2026-11-15）
 
 
 def test_voice_speak_empty_text_rejected(client):

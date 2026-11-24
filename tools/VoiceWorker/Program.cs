@@ -3,7 +3,9 @@ using System.Text.Json;
 
 const string DefaultPrefix = "http://127.0.0.1:32145/";
 const string TestText = "语音测试。中南文化，逼近涨停，涨幅百分之九点五四。";
-const int MaxTextLength = 200;
+// 2026-11-15 截断修复：超长文本不再砍尾（KPL 直播解说曾超 200 字被静默丢弃），
+// 改为按句读边界切分成 ≤200 字的多个 utterance 依次入队，全量播报。
+// MaxChunkLength 已移至 SpeechTextSplitter（2026-11-15 截断修复，评审 C#4 提为可测类型）
 
 var prefix = args.FirstOrDefault(arg => arg.StartsWith("--url=", StringComparison.OrdinalIgnoreCase))?.Split('=', 2)[1]
   ?? Environment.GetEnvironmentVariable("VOICE_WORKER_URL")
@@ -70,15 +72,17 @@ static async Task HandleRequestAsync(
     if (request.HttpMethod == "POST" && path == "/speak")
     {
       var payload = await ReadSpeakRequestAsync(request);
-      var text = NormalizeSpeechText(payload?.Text);
-      if (string.IsNullOrWhiteSpace(text))
+      var chunks = SpeechTextSplitter.Split(payload?.Text);
+      if (chunks.Count == 0)
       {
         await WriteJsonAsync(context.Response, 400, new { ok = false, message = "speech text is empty" });
         return;
       }
 
-      worker.Enqueue(text, NormalizeRate(payload?.Rate), NormalizeVolume(payload?.Volume), payload?.Voice);
-      await WriteJsonAsync(context.Response, 200, new { ok = true, queued = true, queueLength = worker.QueueLength });
+      // 批量入队（评审 C#2）：多 chunk 与 /stop 原子互斥——并发 stop 要么清掉全部 chunk，
+      // 要么全部入队后照常播，不再出现「清空后残留尾巴继续播」。
+      worker.EnqueueMany(chunks, NormalizeRate(payload?.Rate), NormalizeVolume(payload?.Volume), payload?.Voice);
+      await WriteJsonAsync(context.Response, 200, new { ok = true, queued = true, utterances = chunks.Count, queueLength = worker.QueueLength });
       return;
     }
 
@@ -116,12 +120,6 @@ static async Task HandleRequestAsync(
   {
     await WriteJsonAsync(context.Response, 500, new { ok = false, message = error.Message });
   }
-}
-
-static string NormalizeSpeechText(string? value)
-{
-  var text = string.Join(' ', (value ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).Trim();
-  return text.Length > MaxTextLength ? text[..MaxTextLength] : text;
 }
 
 static async Task<SpeakRequest?> ReadSpeakRequestAsync(HttpListenerRequest request)
