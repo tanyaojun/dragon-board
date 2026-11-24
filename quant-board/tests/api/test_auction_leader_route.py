@@ -486,7 +486,7 @@ def test_trial_merge_into_push_missing_row(client):
               ("09:19:00", 10.01, 1.05e7, amt * 0.25),
               ("09:22:00", 10.01, 2.4e6, amt * 0.42),
               ("09:23:30", 9.5, 1.56e7, amt * 0.47),
-              ("09:24:00", None, 1.5e7, amt)]   # form_tag 原料帧（全 absorb；
+              ("09:25:00", None, 1.5e7, amt)]   # form_tag 原料帧（全 absorb；§22 在池至撮合；
     # 2026-11-21 形态全集：委买末段增 1.26e7，washRatio 4.64e7/1.26e7=3.7 披露）
     ticks = []
     for hm, pv, zb, av in frames:
@@ -541,7 +541,7 @@ def _seed_trial_series(db, date=DATE, codes=None):
         ("09:19:00", 10.01, 1.05e7, amt * 0.25),
         ("09:22:00", 10.01, 2.4e6, amt * 0.42),
         ("09:23:30", 9.5, 1.26e7, amt * 0.47),
-        ("09:24:00", None, 1.2e7, amt),
+        ("09:25:00", None, 1.2e7, amt),   # §22：在池至撮合（end_time≥09:25 门）
     ]
     ticks = []
     for hm, pv, zb, av in frames:
@@ -576,7 +576,7 @@ def test_auction_trial_derived_single_main_chain(client):
         # 派生行观测值字段在场、无源字段如实缺席（不补 0）
         r = d["rows"]["600102"]
         assert r["first_amount"] == 1e7 and r["last_amount"] == 1.2e7
-        assert r["start_time"] == "09:16:00" and r["end_time"] == "09:24:00"
+        assert r["start_time"] == "09:16:00" and r["end_time"] == "09:25:00"
         assert r["first_add"] == 5e5       # 09:16 1e7 → 09:19 1.05e7 首笔追加
         assert r["price"] == 10.0 and r["percent"] == 9.0
         assert r["circulated_value"] == 5e9

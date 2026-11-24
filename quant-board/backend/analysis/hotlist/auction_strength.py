@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
 """竞价试盘强度第三源（预登记 auction-leader-trial-strength-source-preregistration-20261115）。
 
-选龙合同（2026-11-21 用户裁决链终态，§12→§20 预登记）：form_tag 仅披露
-  不参与选股；资格链=ST 过滤 → MBL 在池门 → 板块均值门（多归属 any>0）→
-  中热额档 [1e8,5e8)（多归属 any）→ 帧指纹硬剔层六条（peakFrame：jj≤0/
-  f4 平衡带/f2 瞬崖/f1 后建板/深低开出货/假吃穿，§19-§20）→ peakRatio
-  升序每板前三 → 全局升序。peakRatio=(竞价成交额/峰值额)×100，峰值额=
+选龙合同（2026-11-21 用户裁决链终态 §12→§20 + 2026-11-24 §22 预登记）：
+  form_tag 仅披露不参与选股；资格链=ST 过滤 → MBL 在池门（open0925Src==
+  mbl_terminal 且 end_time≥09:25:00，§22：掉池但 App 同屏收录股挡外，
+  对齐 §2 回测宇宙与 relay 在池过滤）→ 板块均值门（多归属 any>0）→
+  中热额档 [1e8,5e8)（多归属 any）→ 金额地板 jj_amount≥3e7（§22，缺额挡外
+  计数；原帧指纹①jj≤0 排单组/⑥假吃穿被地板包含归入 zero/thin 细分计数）→
+  帧指纹硬剔层四条（peakFrame：f4 平衡带/f2 瞬崖/f1 后建板/深低开出货，
+  §19-§20）→ peakRatio 升序每板前三 → 全局升序。peakRatio=(竞价成交额/峰值额)×100，峰值额=
   全窗委买最高观测 max_amount（口径 A，§16）。判据依赖撮合终值 pct0925
   ——硬闸门 process 口径（终值未到）下全 None → 0 候选 +
   reason=jj_undecidable_no_terminal（fail-visible）。run() 与读口共用单一实现。
@@ -29,8 +32,8 @@ fail-visible：trial_rows 缺/空 → 整源缺席 + reason（双源不受影响
 - caliber="process"（过程口径）：宇宙=全试盘行，终值未到 → form_tag 全 None
   → 0 候选 + reason=jj_undecidable_no_terminal（判据需要终值，缺位不伪装）。
 - caliber="terminal"（终值口径榜）：宇宙=MBL 覆盖子集（pct0925 在场行），强度输入
-  =pct0925 撮合终值（单主链 MorningBiddingList）；掉池股保留——是否在候选内只看
-  matched 快照有无该行（002652 掉池但终值纠正早退值）。
+  =pct0925 撮合终值（单主链 MorningBiddingList）；§22 在池门后掉池股挡外
+  （end_time≥09:25，001266 锚；002652「掉池终值纠正早退值保留」旧口径作废）。
 - 竞价形态三分类 form_tag（2026-11-20 晚用户裁决：002771 真视通承接型=真竞价
   龙头买入标的；掉池与否不作判据——掉池不跟未经验证不实施，掉池仅披露）：
   lock=竞价曾涨停+撮合=涨停价（确认信号，可能买不进）；absorb=撮合价低于涨停
@@ -57,6 +60,7 @@ fail-visible：trial_rows 缺/空 → 整源缺席 + reason（双源不受影响
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 from typing import Any
 
@@ -84,6 +88,11 @@ JJ_TIER_MID50 = 50.0
 JJ_TIER_MID95 = 95.0
 # 每板前三（旧合同 max_per_board 默认）
 ROSTER_MAX_PER_BOARD = 3
+# 金额地板（2026-11-24 用户裁决 §22：001266 宏英智能 11-24 jj=125.8万/峰委
+# 92.4万 薄单股走 f4∈[0.7,0.9) 盲带入榜；§16.3 峰值额地板留白裁决为
+# jj_amount≥3e7 硬门。原帧指纹①jj≤0 排单组/⑥f4<0.7 假吃穿均被地板包含，
+# 随退役删除（红线 1/2），zero/thin 细分计数保留排单/薄单语义披露。
+JJ_AMOUNT_FLOOR = 3e7
 # absorb 主门撤幅上限（行为阈值，非涨跌幅——撤幅=委买额回落比例，与个股
 # 涨跌幅制度无关，不绑 limit_rules）：锚 002771-11-20 打开窗不撤 0%。
 ABSORB_DD_MAX = 10.0
@@ -113,6 +122,17 @@ def limit_pct(code: str) -> float:
     原 bre 评估脚本单源 2026-11-18 退役下沉；2026-11-21 改委托公共函数。"""
     from backend.core.limit_rules import limit_ratio
     return limit_ratio(code) * 100.0
+
+
+def mbl_in_pool(row: dict) -> bool:
+    """MBL 在池谓词单源（§22，2026-11-24 用户裁决）：end_time≥09:25:00=
+    在池观测至撮合（derive _capped_end 归一）；掉池早退/缺位=挡外。
+    与 §2 回测宇宙、relay atPoolOnly 过滤同口径；掉池但 App 同屏收录
+    （mbl_terminal 早退值）不再保留资格（001266 11-24 反例裁决）。
+    非规范串（非 HH:MM:SS 补零格式）视为在池不可证挡外——防止第二来源
+    写非补零串（如 "9:25:00"）字典序误放行（review P2，对齐 ammo 同纪律）。"""
+    t = str(row.get("end_time") or "")
+    return bool(re.fullmatch(r"\d{2}:\d{2}:\d{2}", t)) and t >= "09:25:00"
 
 
 def row_basis(code: str, r: dict) -> dict:
@@ -358,8 +378,9 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     if caliber not in TRIAL_CALIBERS:
         raise ValueError(f"trial_strength_roster: 未知 caliber {caliber!r}")
     state["caliber"] = caliber
-    state["selection"] = ("frame_peak: ST→MBL在池→板块均值门→中热额档[1e8,5e8)"
-                          "→帧指纹硬剔六条(§19-§20)→peakRatio升序每板前三"
+    state["selection"] = ("frame_peak: ST→MBL在池(mbl_terminal+end_time≥09:25,§22)"
+                          "→板块均值门→中热额档[1e8,5e8)→金额地板jj≥3e7(§22)"
+                          "→帧指纹硬剔四条(§19-§20,①⑥归入地板)→peakRatio升序每板前三"
                           "（formTag/涨幅率退役仅披露，2026-11-21 裁决链）")
     if max_total is not None:
         max_total = max(0, max_total)   # 负值钳 0（评审：截断记账不得虚增/负切片）
@@ -439,6 +460,13 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     if mbl_n:
         state["mblGateFilteredN"] = mbl_n
     _mbl_passed = [r for r in _base if r.get("open0925Src") == "mbl_terminal"]
+    # ②b 在池终值门（§22，2026-11-24 用户裁决）：掉池股即使 App 同屏收录
+    # （mbl_terminal 早退值）也挡外——对齐 §2 回测宇宙 end_time≥09:25 与
+    # relay 在池过滤；001266 11-24 end=09:23:48 但 matched 收录反例裁决。
+    pool_n = sum(1 for r in _mbl_passed if not mbl_in_pool(r))
+    if pool_n:
+        state["poolGateFilteredN"] = pool_n
+    _pool_passed = [r for r in _mbl_passed if mbl_in_pool(r)]
     # ③ 板块开盘涨幅均值门（多归属任一>0 即过，单源=jiuyan_board。
     # board_attribution；聚合宇宙=全试盘行多归属展开；缺≠≤0 不伪装）。
     # ④ 中热额档：板块 Σjj_amount∈[1e8,5e8)（多归属 any，旧合同 board_amt
@@ -471,33 +499,51 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
         return any(MID_HOT_LO <= _amt.get(b, 0.0) < MID_HOT_HI
                    for b in membership_boards(_attr.get(r["code"], {})))
 
-    mean_passed = [r for r in _mbl_passed if _board_gate_ok(r)]
-    _bn = len(_mbl_passed) - len(mean_passed)
+    mean_passed = [r for r in _pool_passed if _board_gate_ok(r)]
+    _bn = len(_pool_passed) - len(mean_passed)
     if _bn:
         state["boardGateFilteredN"] = _bn
     hot_passed = [r for r in mean_passed if _hot_tier_ok(r)]
     _hn = len(mean_passed) - len(hot_passed)
     if _hn:
         state["hotTierFilteredN"] = _hn
+    # ⑤ 金额地板（§22，2026-11-24 用户裁决）：jj_amount≥3e7 硬门；缺额挡外
+    # +计数（fail-visible 不烘 0）；zero=排单组/thin=薄单细分计数（原帧指纹
+    # ①⑥语义保留披露，判据单源在本门）。
+    _floor_hits: Counter = Counter()
+    _floor_missing = 0
+    floor_passed: list[dict] = []
+    for r in hot_passed:
+        ja = fnum(r.get("jj_amount"))
+        if ja is None:
+            _floor_missing += 1
+        elif ja <= 0:
+            _floor_hits["zero"] += 1
+        elif ja < JJ_AMOUNT_FLOOR:
+            _floor_hits["thin"] += 1
+        else:
+            floor_passed.append(r)
+    if _floor_hits:
+        state["amountFloorHits"] = dict(_floor_hits)
+        state["amountFloorFilteredN"] = sum(_floor_hits.values())
+    if _floor_missing:
+        state["amountFloorMissingN"] = _floor_missing
     _ratio_passed = []
     _rn = 0
     _gate: Counter = Counter()
-    for r in hot_passed:
-        ja = fnum(r.get("jj_amount"))
+    for r in floor_passed:
         pf = r.get("peakFrame") or {}
         _f1 = fnum(pf.get("f1"))
         _f2 = fnum(pf.get("f2"))
         _f4 = fnum(pf.get("f4"))
         _ep = fnum(r.get("terminal_pct"))
-        # 帧指纹硬剔层（2026-11-21 §19 冰点 40 例双锚用户裁决）：
-        # ① jj≤0 排单组（两日 13 例 11 负）；② f4∈[0.9,1.1] 挂吃平衡（4/4 骗）；
-        # ③ f2≥95 瞬崖（002420 一帧撤光）；④ f1<10 后建板（开场无单后补挂）；
-        # ⑤ 末 pct<-2 且 f4<0.7 深低开出货；⑥ f4<0.7 且 jj<0.3 亿假吃穿。
+        # 帧指纹硬剔层（2026-11-21 §19 冰点 40 例双锚用户裁决；§22 后四条）：
+        # ② f4∈[0.9,1.1] 挂吃平衡（4/4 骗）；③ f2≥95 瞬崖（002420 一帧撤光）；
+        # ④ f1<10 后建板（开场无单后补挂）；⑤ 末 pct<-2 且 f4<0.7 深低开出货。
+        # 原①jj≤0/⑥假吃穿被金额地板包含归入 floor 计数（§22）。
         # peakFrame 缺（旧数据/夹具）→ 全跳不剔（fail-visible，不误杀）。
         hit = None
-        if ja is not None and ja <= 0:
-            hit = "jj_zero"
-        elif pf and _f4 is not None and 0.9 <= _f4 <= 1.1:
+        if pf and _f4 is not None and 0.9 <= _f4 <= 1.1:
             hit = "balanced"
         elif pf and _f2 is not None and _f2 >= 95:
             hit = "cliff"
@@ -505,9 +551,6 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
             hit = "rebuilt"
         elif pf and _f4 is not None and _f4 < 0.7 and _ep is not None and _ep < -2:
             hit = "ship"
-        elif (pf and _f4 is not None and _f4 < 0.7
-              and ja is not None and ja < 3e7):
-            hit = "thin_chi"
         if hit:
             _gate[hit] += 1
             continue
@@ -555,6 +598,8 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
                       "btier": MID_HOT_NAME,
                       "pct0925": r.get("terminal_pct"),
                       "open0925Src": r.get("open0925Src"),
+                      # 在池终值披露（§22：end_time≥09:25 门禁原料逐行透传）
+                      "endTime": r.get("end_time"),
                       "boardOpenMean": max(
                           (board_open_mean[b] for b in membership_boards(
                               _attr.get(r["code"], {}))

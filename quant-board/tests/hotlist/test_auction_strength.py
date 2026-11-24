@@ -132,7 +132,7 @@ def test_row_basis_st_probe_and_preseal():
 def _crow(code, tag="absorb", board=None, **kw):
     """候选行夹具：tag→form_tag 原料自动配齐（tag 仅披露，不再决定入选）；
     kw 覆写任意字段。默认值满足新门链（2026-11-21 旧方案复活）：
-    pct0925=6.0（60%→mid50_95）+ jj_amount=3e8（单股板 Σ=中热档）
+    pct0925=6.0（60%→mid50_95）+ jj_amount=1e8（单股板 Σ=中热档）
     + mbl_terminal 在池。lock：pct0925=9.0（90% 甜区）+大委买额。
     flee：pct0925=-8.2（low 档，新门下也挡外）。none：pct0925 缺位。"""
     base = {"maxBidPct": 10.01, "openZlAmount": 4.7e7, "max_amount": 5.8e7,
@@ -140,7 +140,9 @@ def _crow(code, tag="absorb", board=None, **kw):
             "jj_amount": 1e8, "percent": 5.0,
             # 默认 MBL 在池终值（生产合格股两日全 mbl_terminal，夹具与
             # 真实分布一致）；门禁专项测试用 kw 覆写 tencent_open/None
-            "open0925Src": "mbl_terminal"}
+            "open0925Src": "mbl_terminal",
+            # §22 在池终值门默认在池至撮合；掉池专项用 kw 覆写早退时刻
+            "end_time": "09:25:00"}
     if tag == "lock":
         base.update(pct0925=10.0, last_amount=2.3e8)
     elif tag == "flee":
@@ -672,9 +674,10 @@ def test_form_tag_mbl_gate_blocks_tencent_and_missing_src():
     assert out[0]["trialStrength"]["open0925Src"] == "mbl_terminal"
 
 
-def test_form_tag_mbl_gate_keeps_dropped_mbl_row():
-    """掉池身份不进门禁：掉池但被 App 同屏收录（mbl_terminal）保留资格——
-    与「掉池仅披露」裁决解耦（锚 11-20 掉池 mbl_terminal 2 只）。"""
+def test_form_tag_pool_gate_blocks_dropped_mbl_row():
+    """§22（2026-11-24 用户裁决，001266 反例）：掉池但 App 同屏收录
+    （mbl_terminal 早退值）也挡外——end_time≥09:25 在池门与 §2 回测宇宙/
+    relay 在池过滤同口径；poolGateFilteredN 独立计数披露。"""
     db = FakeDb()
     rows = _form_fixture(db, [
         ("600200", "absorb", "机器人", {"end_time": "09:19:16"}),
@@ -682,8 +685,48 @@ def test_form_tag_mbl_gate_keeps_dropped_mbl_row():
                                         "open0925Src": "tencent_open"}),
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows)
-    assert [o["code"] for o in out] == ["600200"]
-    assert state["mblGateFilteredN"] == 1
+    assert out == []
+    assert state["mblGateFilteredN"] == 1     # 600201 补源挡
+    assert state["poolGateFilteredN"] == 1    # 600200 掉池收录挡
+
+
+def test_form_tag_pool_gate_missing_end_time_blocks():
+    """§22：end_time 缺位=在池不可证→挡外+计数（fail-visible 不默认在池）；
+    非规范串（非补零 HH:MM:SS）同挡外（review P2：防 "9:25:00" 字典序误放行）。"""
+    db = FakeDb()
+    rows = _form_fixture(db, [
+        ("600200", "absorb", "机器人", {"end_time": None}),
+        ("600202", "absorb", "机器人", {"end_time": "9:25:00"}),   # 非规范串
+        ("600201", "absorb", "机器人"),
+    ])
+    out, state = AS.trial_strength_roster(db, DATE, rows)
+    assert [o["code"] for o in out] == ["600201"]
+    assert state["poolGateFilteredN"] == 2
+    assert out[0]["trialStrength"]["endTime"] == "09:25:00"
+
+
+def test_amount_floor_blocks_thin_and_zero_and_missing():
+    """§22 金额地板 jj≥3e7：薄单/排单/缺额三档挡外+细分计数；
+    边界 3e7 放行；001266 盲带型（f4∈[0.7,0.9)）不再漏过。"""
+    db = FakeDb()
+    rows = _form_fixture(db, [
+        # 001266 11-24 反例缩微：f4=0.855 盲带+jj 125.8万（原六条全不命中）
+        ("001266", "absorb", "机器人", {"jj_amount": 1.258e6,
+                                        "peakFrame": {"f1": 98.9, "f2": None,
+                                                      "f3": 0.0, "f4": 0.855,
+                                                      "f5": 1.06}}),
+        ("600100", "lock", "机器人", {"jj_amount": 0}),          # 排单组
+        ("600101", "absorb", "机器人", {"jj_amount": 2e7}),      # 薄单
+        ("600102", "absorb", "机器人", {"jj_amount": None}),     # 缺额
+        ("600103", "absorb", "机器人", {"jj_amount": 3e7}),      # 边界放行
+        ("600104", "absorb", "机器人", {"jj_amount": 1e8}),      # 板额中热档锚
+    ])
+    out, state = AS.trial_strength_roster(db, DATE, rows)
+    assert [o["code"] for o in out] == ["600103", "600104"]
+    assert state["amountFloorHits"] == {"zero": 1, "thin": 2}
+    assert state["amountFloorFilteredN"] == 3
+    assert state["amountFloorMissingN"] == 1
+    assert "frameGateHits" not in state   # ①⑥ 已归入地板，帧层零介入
 
 
 def test_form_tag_mbl_gate_no_count_when_all_in_pool():
@@ -793,7 +836,8 @@ def test_board_gate_multi_membership_all_weak_blocks():
 # ── 帧指纹硬剔层（2026-11-21 §19 冰点 40 例用户裁决）──────────────────────
 
 def test_roster_frame_gate_hard_filters_20261121():
-    """§19 六条硬剔：排单/平衡/瞬崖/后建板/出货/假吃穿；peakFrame 缺不误剔。"""
+    """§19 硬剔（§22 后四条）：平衡/瞬崖/后建板/出货；排单/假吃穿归入
+    金额地板 zero/thin 细分；peakFrame 缺不误剔。"""
     db = FakeDb()
     _seed_tree(db, "机器人", ["600100", "600101", "600102", "600103",
                               "600104", "600105", "600106", "600107"])
@@ -819,9 +863,12 @@ def test_roster_frame_gate_hard_filters_20261121():
         "600107": _crow("600107", "absorb", jj_amount=5e7),
     }
     out, state = AS.trial_strength_roster(db, DATE, rows)
-    assert state["frameGateHits"] == {"jj_zero": 1, "balanced": 1, "cliff": 1,
-                                      "rebuilt": 1, "ship": 1, "thin_chi": 1}
-    assert state["frameGateFilteredN"] == 6
+    # §22：①排单/⑥假吃穿归入金额地板（zero/thin 细分），帧层剩四条
+    assert state["amountFloorHits"] == {"zero": 1, "thin": 1}
+    assert state["amountFloorFilteredN"] == 2
+    assert state["frameGateHits"] == {"balanced": 1, "cliff": 1,
+                                      "rebuilt": 1, "ship": 1}
+    assert state["frameGateFilteredN"] == 4
     out_codes = [o["code"] for o in out]
     assert "600100" not in out_codes and "600101" not in out_codes
     assert "600102" not in out_codes and "600103" not in out_codes

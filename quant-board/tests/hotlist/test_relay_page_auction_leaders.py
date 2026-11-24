@@ -170,7 +170,7 @@ def test_series_section_wired_into_detail(html):
     assert "序列档缺席" in body and "doc.reason" in body
     assert "无该股 tick" in body
     # 观测值非判据口径留在 title 提示，不进行文
-    assert "观测值非判据" in body
+    assert "均为观测时点值" in body   # a435f0e1 wording 同步（§22 同轮）
 
 
 def test_series_cache_no_refetch(html):
@@ -186,8 +186,9 @@ def test_trial_two_pct_columns_20261118(html):
     assert "openPctN: atNum(r.pct0925)" in fn and "openPrN: atNum(r.p0925)" in fn
     assert "lbThSort('竞价涨幅', 'aucPctN'" in fn
     assert "lbThSort('开盘涨幅', 'openPctN'" in fn
-    assert "开盘涨幅＝09:25 集合竞价撮合开盘价相对昨收的涨幅" in fn
-    assert "stockSort: {key: 'aucPctN', dir: -1}" in html, "默认排序键与竞价涨幅列一致"
+    assert "开盘涨幅＝09:25 撮合开盘价相对昨收；无撮合数据时按当日开盘价推算" in fn
+    # 11-23 需求后默认峰值额降序（a435f0e1/5e1e8e46 wording 同步，§22 同轮）
+    assert "stockSort: {key: 'maxN', dir: -1}" in html, "默认排序键=峰值额降序"
     assert "openSrc: r.open0925Src" in fn
     assert "open0925TdxN" not in fn, "TDX 应急退役（2026-11-20 单主链裁决）"
     assert "撮合终值 ${AT.trialState.open0925N}" in fn
@@ -224,8 +225,9 @@ def test_trial_state_coverage_in_stats(html):
 
 def test_bk_name_src_disclosure_20261119(html):
     """bk_name 来源逐股披露，业务语义（同日榜单/前日榜单/竞价推送；2026-11-19 去源编码）。"""
-    assert "题材名来源：" in html
-    assert "esc(r.bkNameSrc" in html
+    # a435f0e1 tooltip 业务语义化后 wording 同步（§22 同轮 drift 修复）
+    assert "名称来源：" in html
+    assert "r.bkNameSrc === 'mbl_same'" in html
     assert "同日榜单" in html and "前日榜单" in html and "竞价推送" in html
 
 
@@ -234,11 +236,12 @@ def test_trial_jj_tooltip_business_semantics_20261119(html):
     pid8/Type=7/投影状态机/源编码；保留观测值/估算/掉池前非最终/缺失不补零口径提示）；
     逐行源子标签删除（致字段溢出）。"""
     fn = _fn(html, "atRender")
-    assert "竞价成交额＝09:25 撮合成交金额（元）" in fn
-    assert "掉池股取掉池前最后观测值（非最终撮合值）" in fn
-    assert "竞价换手＝09:25 撮合成交量占流通股本的比例" in fn
+    # a435f0e1 tooltip 业务语义化后 wording 同步（§22 同轮 drift 修复）
+    assert "竞价成交额＝09:25 撮合成交金额；掉池股为掉池前最后观测值" in fn
+    assert "竞价成交额＝试盘结束时点的撮合成交金额" in fn
+    assert "竞价换手＝09:25 撮合成交量占流通股本比例" in fn
     assert "按成交额÷流通市值估算" in fn
-    assert "缺失（不补零）" in fn
+    assert "kfmtAmt(r.jjAmtN) : '--'" in fn   # 缺失显 -- 不补零
     assert "试盘开始＝首次观测到试盘单的时间" in fn
     assert "试盘结束＝最后观测到试盘单的时间" in fn
     # 开发术语退出试盘表 tooltip（源编码映射 KPL_BID_TRIO_SRC 仍供他处 kplBidTrioTip 用）
@@ -260,5 +263,6 @@ def test_trial_caliber_disclosure_20261120(html):
 
 def test_tencent_open_supplement_disclosure_20261120(html):
     """腾讯补源（2026-11-20 用户裁决）：SRC 映射 + 页头补源计数 + 口径披露同轮更新。"""
-    assert "tencent_open:" in html and "腾讯补源" in html
+    # a435f0e1 后 SRC 映射 wording=腾讯开盘价补充；页头计数=腾讯补 N
+    assert "tencent_open:'腾讯开盘价补充'" in html and "腾讯补 " in html
     assert "open0925SupN" in html

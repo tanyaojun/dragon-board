@@ -133,7 +133,8 @@ SOURCE_PUSH = "auction_push"
 # 已退役第二源（2026-11-15 用户裁决：实测封板概率极低）；仅历史档 selectionSources 读取用
 SOURCE_JIUYAN_DRAGON = "jiuyan_dragon_t1"
 # 第三源（2026-11-15 预登记 auction-leader-trial-strength-source）：竞价试盘强度
-# 板块前三（严格档：中热 2-5亿 × mid50_95 × 撤减，root 粗桶口径）
+# 门链终态 §22（ST→MBL在池+end_time≥09:25→板块均值→中热额档→jj地板→
+# 帧指纹四条→peakRatio 升序每板前三）；板块 T−1 涨停分组优先（ABM 同双源）
 SOURCE_TRIAL_STRENGTH = "auction_trial_strength"
 BOARD_SOURCE_TRIAL = "jiuyan_root_trial"
 # 第三源每日软上限（可配；dry-run 实测校准写入预登记；超限按 absorb 优先序截断记账）
@@ -1042,13 +1043,23 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                 cur["trialStrength"] = tr["trialStrength"]
                 overlap_trial_n += 1
             else:
-                new = {"code": tr["code"], "name": tr.get("name"), "board": tr["board"],
+                # 2026-11-24 用户裁决（§22）：第三源板块与双源行同口径——
+                # T−1 涨停分组优先（ABM 单源，2026-11-13 裁决涨停分组名=
+                # 证据层单一口径）；miss 回退 root 映射板并留痕。001266 11-24
+                # root 桥 AI应用→AI影视 误挂、T−1 分组物理AI 反例裁决。
+                _bres = ABM.resolve_leader_board(bctx, tr["code"], tr["board"])
+                new = {"code": tr["code"], "name": tr.get("name"), "board": _bres["board"],
                        "pct": None, "pushBoard": None,
                        "selectionSources": [SOURCE_TRIAL_STRENGTH],
                        "boardSource": BOARD_SOURCE_TRIAL,
-                       "boardMapping": {"pickedBy": "trial_root_strength",
-                                        "candidates": [{"name": tr["board"],
-                                                         "n": tr["trialStrength"]["boardTrialN"]}]},
+                       "boardMapping": {"pickedBy": _bres["pickedBy"],
+                                        "candidates": _bres["candidates"],
+                                        "t1Final": _bres["t1Final"],
+                                        "t1Date": prev_date,
+                                        "rootBoard": tr["board"],
+                                        "rootCandidates": [
+                                            {"name": tr["board"],
+                                             "n": tr["trialStrength"]["boardTrialN"]}]},
                        "trialStrength": tr["trialStrength"]}
                 by_code[tr["code"]] = new
                 trial_new.append(new)

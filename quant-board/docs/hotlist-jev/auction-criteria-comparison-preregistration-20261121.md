@@ -606,3 +606,68 @@ review F3 发现 open_check 盘初确认候选仍按 formTag∈(absorb,lock) 过
   测试删；outcome 日档断言删（观测档断言保留）；label 零龙头日往返改。
 - ranktrend 的 market_regime（技术面环境打分）与本温度计无关，不受影响。
 扩面 2588 passed。
+
+## 22. 001266 反例三修（2026-11-24 用户裁决「全是BUG，请修复」）
+
+### 22.1 病案（生产库 2026-11-24 落库证据）
+
+001266 宏英智能入竞价龙头榜（第三源 rank6）且板块误挂 AI影视：
+
+- `kpl_auction_trial_frozen`：end_time=**09:23:48**（09:20:53 进榜、撮合前掉池），
+  jj_amount=**1,257,836（125.8万）**，max/last_amount=92.4万，peakFrame.f4=**0.855**。
+- `kpl_morning_bidding_raw`（09:26:24 冻结，273 行）**仍收录该股**且 pct=3.63=真实
+  撮合值 → open0925Src=mbl_terminal → 旧 MBL 门放行。
+- T−1（11-23）`jiuyan_action:final` 涨停分组「物理AI」含 001266；但第三源行
+  board 走 root 映射链：bk_name「AI应用、算力」→ 桥 ['AI应用','算力概念'] →
+  `jiuyan_industry_root_mapping` AI应用→AI影视（auto_vote 73.4%）→ 误挂。
+
+### 22.2 裁决与实施（三处）
+
+1. **MBL 在池门收紧**：门②加合取 `end_time≥09:25:00`（单源
+   `auction_strength.mbl_in_pool`，diagnose 脚本同消费）。掉池但 App 同屏收录股
+   挡外 + `poolGateFilteredN` 计数。**推翻 7e5a5b96「掉池收录保留资格」口径**——
+   §2 回测宇宙（end_time≥09:25）与 relay atPoolOnly 过滤本就如此，生产门对齐，
+   回测/生产宇宙分裂消除。001266 型（掉池+收录+真实终值）是 §2「掉池股大多无
+   App 终值收录」假设的反例，假设作废。
+2. **金额地板硬门**：`jj_amount≥3e7`（`JJ_AMOUNT_FLOOR`，§16.3 留白裁决落地）。
+   缺额挡外 + `amountFloorMissingN`（fail-visible 不烘 0）；`amountFloorHits`
+   细分 zero（排单组）/thin（薄单）保留原①⑥语义披露。原帧指纹①jj≤0/⑥f4<0.7
+   假吃穿被地板完全包含 → 随退役删除（红线 1/2），帧指纹层剩四条（平衡/瞬崖/
+   后建板/出货）。001266 的 f4=0.855∈[0.7,0.9) 盲带不再漏过。
+3. **第三源板块同口径**：label trial_new 行并集时同过 `ABM.resolve_leader_board`
+   （T−1 涨停分组优先，2026-11-13 裁决「涨停分组名=证据层单一口径」覆盖第三源；
+   miss 回退 root 映射板）。boardMapping 增 rootBoard/rootCandidates/t1Final/
+   t1Date 留痕；boardSource 仍 `jiuyan_root_trial`（源桶口径不变）。
+
+### 22.3 门链终态（§22 后）
+
+ST → MBL 在池（mbl_terminal **且 end_time≥09:25**）→ 板块均值门（any>0）→
+中热额档 [1e8,5e8) → **金额地板 jj≥3e7** → 帧指纹四条 → peakRatio 升序每板
+前三 → 全局升序。state.selection 串同步；trialStrength 载荷增 endTime 逐行披露。
+
+### 22.4 验证
+
+- strength 测试：_crow 默认 end_time=09:25:00；掉池保留旧断言反转为挡外
+  （poolGateFilteredN）；新增缺 end_time 挡外/地板三档+边界 3e7/001266 盲带
+  缩微反例；帧指纹断言改四条+地板细分。
+- label 测试：新增 T−1 分组优先/分组 miss 回退两断言用例；旧
+  pickedBy=trial_root_strength 断言改 t1_final_missing+rootBoard 留痕。
+- 11-24 生产库重算（纯库读零外呼）：001266 出榜（pool+floor 双挡）；
+  poolGateFilteredN=31、amountFloorHits={thin:19}、frameGateHits={balanced:2}。
+  旧冻结榜 6 只（002008/001266/603228/002655/001229/002913）→ 新榜 6 只
+  （002913/603228/002008/002086/002242/000792）：001266 掉池+薄单双挡、
+  002655（jj 1990万）/001229（jj 500万）地板挡，软上限 6 空位由
+  002086/002242/000792 递补（peakRatio 升序）。板块 T−1 分组对拍：
+  002913 算力→AI硬件、002086 海洋经济→大农业、002242 家电→大消费
+  （t1_group）；603228/002008 分组 miss 回退 root 板（与推送源榜面一致）。
+  11-24 旧冻结档保留作历史审计（不覆写），新口径自下一生产 run 生效。
+- review 后续项（P2 登记，不改码）：relay atMblInPool 用 `=== '09:25:00'`
+  等值判定，roster mbl_in_pool 用 `>=`；_capped_end 封顶下两者等价，若未来
+  出现 >09:25:00 合法串（如夹具 09:25:05）两谓词分叉——relay 收口时对齐。
+- 测试：影响面 13 文件 352 passed；全量 5502 passed / 12 failed——12 个
+  失败经 HEAD worktree 对拍完全复现=既有漂移（relay 其他子视图静态守卫
+  11 个 + kpl_series_compaction 1 个），与本轮无关；其中竞价龙头子视图
+  5 个守卫 drift（a435f0e1 tooltip 语义化未同轮）本轮已同步修复。
+- review（subagent reviewer，2026-11-24）：无 P0；P1 头注残留「掉池股保留」
+  旧合同已改写（002652 口径作废）；P2 mbl_in_pool 增 HH:MM:SS 规范串守卫、
+  _crow docstring 数字校正（3e8→1e8）、relay 等值分叉登记。

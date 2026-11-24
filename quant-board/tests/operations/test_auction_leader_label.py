@@ -921,7 +921,9 @@ def test_trial_strength_third_source_new_leader(env, monkeypatch):
         assert d["selectionSources"] == ["auction_trial_strength"]
         assert d["boardSource"] == "jiuyan_root_trial"
         assert d["board"] == "机器人" and d["realtimePct"] is None
-        assert d["boardMapping"]["pickedBy"] == "trial_root_strength"
+        # §22：第三源板块同过 ABM——T−1 final 缺席→回退 root 映射板留痕
+        assert d["boardMapping"]["pickedBy"] == "t1_final_missing"
+        assert d["boardMapping"]["rootBoard"] == "机器人"
         assert d["trialStrength"]["rank"] == 1
         assert d["trialStrength"]["formTag"] == "absorb"
         assert d["trialStrength"]["pct0925"] == 9.0
@@ -938,6 +940,40 @@ def test_trial_strength_third_source_new_leader(env, monkeypatch):
         sec = col.docs[f"{DATE}:board:机器人"]
         assert [s["code"] for s in sec["segmentRows"]] == ["603135"]
         assert len(calls) == 5                          # 1 板块 + 4 个股
+    finally:
+        try:
+            next(gen)
+        except StopIteration:
+            pass
+
+
+def test_trial_strength_board_t1_group_priority(env, monkeypatch):
+    """§22（2026-11-24 用户裁决，001266 反例）：第三源板块 T−1 涨停分组
+    优先（与双源行同口径）；分组 miss 股回退 root 映射板。"""
+    db, calls = env
+    monkeypatch.setattr(L, "trading_dates_before",
+                        lambda *a, **k: ["2026-11-11", "2026-11-12"])
+    db["jiuyan_action"].docs["2026-11-12:final"] = {
+        "_id": "2026-11-12:final", "tradingDate": "2026-11-12",
+        "fields": [{"name": "物理AI", "stocks": [{"code": "600102"}]}]}
+    rows = {"600100": _srow(jj_percent=7.0), "600101": _srow(jj_percent=8.0),
+            "600102": _srow(jj_percent=9.0)}
+    boards = {"机器人": ["600100", "600101", "600102"]}
+    gen = _trial_strength_setup(monkeypatch, db, rows, boards)
+    next(gen)
+    try:
+        res = L.run(DATE, confirm_budget=True)
+        assert res["ok"]
+        col = db[L.COLLECTION]
+        d = col.docs[f"{DATE}:600102"]
+        assert d["board"] == "物理AI"                  # T−1 分组命中优先
+        assert d["boardSource"] == "jiuyan_root_trial"   # 源桶口径不变
+        assert d["boardMapping"]["pickedBy"] == "t1_group"
+        assert d["boardMapping"]["rootBoard"] == "机器人"
+        assert d["boardMapping"]["t1Date"] == "2026-11-12"
+        d0 = col.docs[f"{DATE}:600100"]
+        assert d0["board"] == "机器人"                 # 分组 miss 回退 root
+        assert d0["boardMapping"]["pickedBy"] == "push_fallback"
     finally:
         try:
             next(gen)
