@@ -345,6 +345,13 @@
   .relay-wrap::-webkit-scrollbar-thumb:hover{background:#94a3b8}
   .kpl-wrap table{margin:0}
   .kpl-wrap th{position:sticky;top:0;background:#fff;z-index:2;box-shadow:0 1px 0 var(--border)}
+  /* 列冻结：横向滚动时左侧识别列钉住；left 由渲染后按实际列宽写入（auto 布局列宽随内容漂移，
+     静态偏移不可靠）。角头兼纵向 sticky 需 z-index 最高；悬停底色与全局 tr:hover 同值防透底 */
+  .kpl-wrap .frz{position:sticky;background:#fff;z-index:1}
+  .kpl-wrap thead th.frz{z-index:3}
+  .kpl-wrap tbody tr:hover td.frz{background:#f8fafc}
+  .kpl-wrap tbody td.frz-end{box-shadow:1px 0 0 var(--border)}
+  .kpl-wrap thead th.frz-end{box-shadow:0 1px 0 var(--border),1px 0 0 var(--border)}
   /* 表格高度与页面底对齐：fitLayoutBottom() 动态设定，卡片纵向 flex、kpl-wrap 占满余量 */
   @media (min-width:1101px){
     #tab-lianban .kpl-layout, #tab-kpl .kpl-layout, #tab-kplstock .kpl-layout, #tab-kpltrial .kpl-layout{align-items:stretch}

@@ -357,7 +357,11 @@ function atSetView(v){
   $('atStockTable').style.display = trial ? '' : 'none';
   $('atLiveTable').style.display = trial ? 'none' : '';
   $('atLiveHead').style.display = trial ? 'none' : 'flex';
-  if (!trial) atLiveTick();
+  if (trial){
+    // 股表在 live 视图隐藏期间渲染跳过测宽，切回试盘视图补测
+    frzPin($('atPlateTable'), [0, 1]);
+    frzPin($('atStockTable'), [0, 1]);
+  } else atLiveTick();
 }
 function atLiveRender(){
   if (AT.listView !== 'live' || STATE.view !== 'kpltrial') return;
@@ -484,6 +488,27 @@ function atBoardModel(){
   return {boards, unboarded};
 }
 function atNum(v){ const n = typeof v === 'number' ? v : parseFloat(v); return Number.isFinite(n) ? n : null; }
+// 冻结列：渲染后按实际列宽写 left；表隐藏（offsetWidth=0 不可测）时跳过，
+// 切回视图后由 atSetView 补测；cols=冻结列序号数组
+function frzPin(tbl, cols){
+  if (!tbl || tbl.offsetParent === null) return;
+  const r0 = tbl.rows[0];
+  if (!r0) return;
+  let acc = 0;
+  for (let k = 0; k < cols.length; k++){
+    const c0 = r0.cells[cols[k]];
+    if (!c0) return;
+    const off = acc;
+    acc += c0.offsetWidth;
+    for (const tr of tbl.rows){
+      const c = tr.cells[cols[k]];
+      if (!c) continue;
+      c.classList.add('frz');
+      if (k === cols.length - 1) c.classList.add('frz-end');
+      c.style.left = off + 'px';
+    }
+  }
+}
 // 在池判定只看 end_time（≥09:25 归一 09:25:00=在池至撮合；早于=掉池时刻）
 function atMblInPool(r){ return String(r.end_time || '') === '09:25:00'; }
 function atAcceptCls(v, r){
@@ -605,6 +630,7 @@ function atRender(){
   const hasRows = atRows().length > 0;
   $('atPlateTable').innerHTML = (pn || hasRows) ? ph + '</tbody>'
     : '<tbody><tr><td class="empty">' + (q ? '无匹配板块（过滤词无命中）' : '暂无数据（等待试盘日档到流）') + '</td></tr></tbody>';
+  frzPin($('atPlateTable'), [0, 1]);   // 冻结 #+板块（板块列钉住需先钉其左侧序号列，避免滚动遮挡）
   let rightRows;
   if (sel === '__noboard__') rightRows = model.unboarded;
   else if (sel){ const b = model.boards.find(x => x.name === sel); rightRows = b ? b.members : []; }
@@ -707,6 +733,7 @@ function atRender(){
     : '<tbody><tr><td class="empty">' + (sq ? '无匹配个股（搜索词无命中）'
       : AT.doc ? ((sel && sel !== '__noboard__' && !rightRows.length) ? (AT.poolOnly ? '该板块今日无「MBL在池」个股（可取消勾选查看全部）' : '该板块今日无试盘个股（板块存在但成员未出涨停价试盘单）') : (AT.poolOnly ? '当日无「MBL在池」个股（掉池/榜外行已被过滤，可取消勾选查看全部）' : '试盘列表为空（当日全市场无试盘个股属合法事实）'))
       : '等待试盘日档到流') + '</td></tr></tbody>';
+  frzPin($('atStockTable'), [0, 1]);   // 冻结 代码+名称
   const d = AT.doc || {};
   const fb = AT.fb ? ' · 日档回退 ' + AT.fb.requested + '→' + AT.fb.served : '';
   $('atStats').textContent = AT.error && !AT.doc ? '竞价试盘 · 读口降级'
