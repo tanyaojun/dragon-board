@@ -133,6 +133,38 @@ def test_stock_name_api_contract(monkeypatch) -> None:
     assert [item["code"] for item in search.json()["stocks"]] == ["600001"]
 
 
+def test_stock_initials_api_contract(monkeypatch) -> None:
+    """GET /api/stocks/initials：代码→首字母紧凑映射（stock_names 单源）。
+
+    空首字母行不入映射（前端退回名称/代码匹配，不伪装）；同码多行 setdefault 去重。
+    """
+    repo = StockNameRepository(
+        FakeMongoDatabase(
+            {
+                "stock_names": FakeCollection(
+                    [
+                        _stock("600001", "浦发银行", market="SH", pinyin_initials="pfyh"),
+                        _stock("000001", "平安银行", market="SZ", pinyin_initials=""),
+                        _stock("000002", "万科A", market="SZ", pinyin_initials="wka"),
+                    ]
+                )
+            }
+        )
+    )
+    import backend.main as main
+
+    monkeypatch.setattr(main, "get_stock_name_repository", lambda: repo)
+    client = TestClient(main.app)
+
+    resp = client.get("/api/stocks/initials")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["ok"] is True
+    assert body["count"] == 2
+    assert body["map"] == {"600001": "pfyh", "000002": "wka"}
+
+
 def _stock(
     code: str,
     name: str,

@@ -59,6 +59,7 @@ def test_refresh_stock_names_upserts_new_shenzhen_and_shanghai_a_shares() -> Non
         'inserted': 1,
         'renamed': 1,
         'unchanged': 1,
+        'pinyinBackfilled': 1,
         'skippedTemporaryNames': 0,
         'error': None,
     }
@@ -69,8 +70,8 @@ def test_refresh_stock_names_upserts_new_shenzhen_and_shanghai_a_shares() -> Non
         'type': 'stock',
         'active': True,
         'nameNormalized': '展芯股份',
-        'pinyinInitials': '',
-        'pinyinFull': '',
+        'pinyinInitials': 'zxgf',
+        'pinyinFull': 'zhanxingufen',
         'searchText': '301707 展芯股份 SZ stock',
         'source': 'mootdx_7709',
     }
@@ -120,6 +121,7 @@ def test_refresh_stock_names_keeps_existing_rows_unchanged_when_directory_fetch_
         'inserted': 0,
         'renamed': 0,
         'unchanged': 0,
+        'pinyinBackfilled': 0,
         'skippedTemporaryNames': 0,
         'error': 'TDX unavailable',
     }

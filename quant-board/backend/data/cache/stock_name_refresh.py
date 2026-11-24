@@ -67,6 +67,7 @@ def refresh_stock_names(
             unchanged += 1
             continue
 
+        ini, full = _pinyin_fields(stock['name'])
         operations.append(
             UpdateOne(
                 {'code': stock['code']},
@@ -74,8 +75,8 @@ def refresh_stock_names(
                     '$set': {
                         'name': stock['name'],
                         'nameNormalized': _normalized_name(stock['name']),
-                        'pinyinInitials': _pinyin_fields(stock['name'])[0],
-                        'pinyinFull': _pinyin_fields(stock['name'])[1],
+                        'pinyinInitials': ini,
+                        'pinyinFull': full,
                         'searchText': _search_text(stock),
                         'source': STOCK_NAME_SOURCE,
                     }
