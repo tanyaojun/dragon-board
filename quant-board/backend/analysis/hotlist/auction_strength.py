@@ -53,7 +53,7 @@ fail-visible：trial_rows 缺/空 → 整源缺席 + reason（双源不受影响
   重叠，absorb 分支零确认伪正例——硬判会误杀发酵日真承接）——三项透传
   trialStrength + state 统计供积累，待样本再议硬判。
   假一字换手分歧：lock 行 jjTurnover/thinRatio 透传披露不硬判（用户裁决 2）。
-  guardHits 计数 fail-visible；历史日新原料缺 → 守卫不评估不硬判。
+  守卫命中逐股 form_guard_hits 透传 fail-visible；历史日新原料缺 → 守卫不评估不硬判。
 - 09:25:40 硬闸门（label run 判）：终值到→terminal；未到→process+显式披露
   「终值未到，X 只缺席」，不回退任何替代源。采集/存储宇宙（pid8 全覆盖）不动。
 """
@@ -278,7 +278,7 @@ def form_tag(r: dict) -> str | None:
 def form_guard_hits(r: dict) -> dict:
     """守卫命中明细（与 form_tag 同 _classify 单源）：{thin: bool|None}。
     True=命中（该行已降 flee），False=评估未命中，None=原料缺/分支不适用。
-    roster guardHits 计数消费（fail-visible 不静默吞）。"""
+    逐股守卫命中披露（fail-visible 不静默吞）。"""
     return _classify(r)[1]
 
 
@@ -293,7 +293,7 @@ def fnum(x: Any) -> float | None:
 
 
 def _quantile(vals: list[float], p: float) -> float | None:
-    """分位数（线性插值，空样本 → None 不伪装 0；lockTurnoverStats 等聚合消费）。"""
+    """分位数（线性插值，空样本 → None 不伪装 0；结局诊断分布聚合消费）。"""
     if not vals:
         return None
     s = sorted(vals)
@@ -357,8 +357,7 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
                           caliber: str = TRIAL_CALIBER_PROCESS,
                           return_all_tags: bool = False) -> tuple[list[dict], dict]:
     """第三源选龙（2026-11-21 裁决链终态 §12→§20）：资格链见模块头注；
-    form_tag 全域打标仅披露（formTags/guardHits 不受选股退役
-    影响）。判据依赖撮合终值 pct0925——硬闸门 process 口径（终值未到）下
+    form_tag 全域打标仅披露（逐股 formTag 供前端徽章与结局校准消费）。判据依赖撮合终值 pct0925——硬闸门 process 口径（终值未到）下
     全 None → 0 候选 + reason=jj_undecidable_no_terminal（fail-visible）。
 
     trial_rows = dict[code→试盘行具名字段]（run() 窗内采集 / kpl_bidding_series 派生日档）。
@@ -368,8 +367,8 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     absorb 行另 washRatio/zlTailGain（对倒披露不硬判，2026-11-21），
     peakRatio/jjtier/jjRatio/boardAmt/btier（排序键与对照披露，§16/§17）}}]
     （peakRatio 升序全局 rank，tie→code 序，§17 裁决③）；
-    state = {state, date, mappedN, unmappedN, formTags, selectedN, guardHits,
-    lockTurnoverStats, frameGateHits, reason?}。
+    state = {state, date, mappedN, unmappedN, selectedN,
+    frameGateHits, reason?}。
     max_total = 每日软上限（超限截断记账，fail-visible）。max_per_board/tier
     参数退役保留兼容（忽略）。
     """
@@ -428,23 +427,10 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     # 竞价形态三分类（2026-11-20 晚用户裁决：absorb/lock/flee/None，掉池不作判据
     # 仅披露）：在 ST 名称补正后计算（limit=5 修正参与判据，否则 ST 5cm 误判）。
     # 2026-11-21 形态全集：_classify 单源同出 tag+守卫命中明细（禁第二套）。
-    guard_hits = {"thin": 0}
     for r in rows:
         tag, hits = _classify(r)
         r["formTag"] = tag
         r["_guardHits"] = hits
-        for k in guard_hits:
-            if hits.get(k):
-                guard_hits[k] += 1
-    state["guardHits"] = guard_hits   # 守卫命中计数（fail-visible 不静默吞）
-    # 锯齿/阴跌/对倒降级披露登记（阶段 0 无区分度不硬判，docs 待积累；结构化
-    # 透出供读口/审计面可见，非静默退役）
-    state["guardsDisclosureOnly"] = ["saw", "slope", "wash"]
-    _ft = Counter(r.get("formTag") for r in rows)
-    # formTag=None（未定形态）计数落字符串键 untagged：BSON 文档键须为字符串，
-    # None 键致整份龙头档 replace_one 拒写（晨间全量派生链写库失败真凶）。
-    state["formTags"] = {("untagged" if k is None else k): _ft.get(k, 0)
-                         for k in ("absorb", "lock", "flee", None)}
     mapped = [r for r in rows if r.get("board")]
     state["mappedN"] = len(mapped)
     state["unmappedN"] = len(rows) - len(mapped)
@@ -635,15 +621,9 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     state["selectedN"] = len(out)
     # lock 行换手统计（假一字换手分歧披露：lock 但竞价换手高=封单背后有卖压；
     # 首版不硬判，中位数/最大值供观察积累，2026-11-21 用户裁决 2）
-    _lock_tur = [fnum(r.get("jj_turnover")) for r in rows if r.get("formTag") == "lock"]
-    _lock_tur = [v for v in _lock_tur if v is not None]
-    state["lockTurnoverStats"] = {
-        "n": len(_lock_tur),
-        "median": _quantile(_lock_tur, 0.5),
-        "max": max(_lock_tur) if _lock_tur else None}
     # 温度计退役（2026-11-21 用户裁决：板块竞价总额守门=中热额档已承担
     # 环境守门，marketRegime 日级聚合块+日级终值档整体退役，§21；guardHits/
-    # formTags/lockTurnoverStats 行级披露保留）
+    # lockTurnoverStats/guardsDisclosureOnly 聚合披露零生产消费，同批删除）
     if not out:
         # review F7：缺席计数改 mapped 行内（全局 terminalAbsentN 与 mapped
         # 数巧合相等时会误标 undecidable）

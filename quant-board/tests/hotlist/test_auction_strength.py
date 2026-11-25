@@ -182,15 +182,12 @@ def test_roster_absorb_and_lock_selected():
     assert state["selectedN"] == 4 and state["perBoardCappedN"] == 1
     assert out[0]["code"] == "600103" and out[0]["trialStrength"]["peakRatio"] == 10.0
     assert out[0]["trialStrength"]["formTag"] is None   # form 仅披露照样出榜
-    # formTag 保留披露计数（选股退役但打标照算）
-    assert state["formTags"]["flee"] == 1 and state["formTags"]["absorb"] == 2
-    assert state["formTags"]["lock"] == 1 and state["formTags"]["untagged"] == 1
 
 
 def test_roster_state_bson_encodable_no_none_key():
-    """根因回归：formTag=None 计数曾落 None 键→整份龙头档 replace_one 被 BSON 拒写
-    （晨间全量派生链 9 龙头零写入真凶；FakeDb 不做 BSON 编码故旧测试漏网）。
-    state 须可 bson.encode（文档键全字符串），untagged 计数保留。"""
+    """根因回归：退役 formTags 聚合曾以 None 为键→整份龙头档 replace_one 被 BSON
+    拒写（晨间全量派生链 9 龙头零写入真凶；FakeDb 不做 BSON 编码故旧测试漏网）。
+    formTags 聚合已删（零生产消费）；state 须可 bson.encode（文档键全字符串）。"""
     import bson
     db = FakeDb()
     rows = _form_fixture(db, [
@@ -198,8 +195,7 @@ def test_roster_state_bson_encodable_no_none_key():
         ("600103", "none", "机器人", {"max_amount": 1e9}),
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows)
-    assert state["formTags"]["untagged"] == 1
-    assert None not in state["formTags"]
+    assert "formTags" not in state   # 退役聚合计数已删（红线 1/2）
     bson.encode(state)   # None 键在此抛 InvalidDocument——零写入真凶的精确守卫
 
 
@@ -328,7 +324,6 @@ def test_roster_st_name_fix_form_tag():
             "600101": _crow("600101", "absorb")}
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert [r["code"] for r in out] == ["600101"]
-    assert state["formTags"]["flee"] == 1 and state["formTags"]["absorb"] == 1
 
 
 def test_roster_st_filtered_20261121():
@@ -343,7 +338,6 @@ def test_roster_st_filtered_20261121():
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert [r["code"] for r in out] == ["600101"]
     assert state["stFilteredN"] == 1
-    assert state["formTags"]["lock"] == 1   # 形态层仍计数（打标不受选股退役影响）
 
 
 def test_roster_bridge_degraded_fail_visible(monkeypatch):
@@ -423,7 +417,6 @@ def test_roster_process_no_terminal_undecidable():
     assert out == []
     assert state["terminalAbsentN"] == 2
     assert state["reason"] == "jj_undecidable_no_terminal"
-    assert state["formTags"]["untagged"] == 2
 
 
 def test_roster_terminal_no_covered_absent():
@@ -578,8 +571,8 @@ def test_form_tag_absorb_slope_disclosure_only():
 
 
 def test_roster_guard_hits_and_lock_disclosure():
-    """guardHits 计数 fail-visible + lock 行 jjTurnover/thinRatio 透传（假一字
-    换手分歧披露不硬判）+ 锯齿/阴跌原料透传 + lockTurnoverStats。"""
+    """lock 行 jjTurnover/thinRatio 透传（假一字换手分歧披露不硬判）+ 锯齿/阴跌
+    原料透传 + thin 守卫降级（封单过薄 lock→flee）。"""
     db = FakeDb()
     rows = _form_fixture(db, [
         ("600101", "absorb", "机器人"),
@@ -592,9 +585,7 @@ def test_roster_guard_hits_and_lock_disclosure():
                                      "circulated_value": 2.12e9, "jj_turnover": 9.9}),
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
-    assert state["guardHits"] == {"thin": 1}
-    assert state["guardsDisclosureOnly"] == ["saw", "slope", "wash"]
-    # 甜区门退役：3 股板内 top3 全入；lock 披露随行透传+state 统计
+    # 甜区门退役：3 股板内 top3 全入；lock 披露随行透传
     assert state["selectedN"] == 3
     by_code = {r["code"]: r["trialStrength"] for r in out}
     assert by_code["600100"]["formTag"] == "lock"
@@ -603,8 +594,7 @@ def test_roster_guard_hits_and_lock_disclosure():
     assert by_code["600100"]["lastAmount"] == 2.29e8
     assert "jjTurnover" not in by_code["600101"]   # 换手披露仅 lock 行（裁决 2）
     assert by_code["600101"]["zlMaxDrawdown"] is None   # 缺=None 不伪装
-    assert state["lockTurnoverStats"] == {"n": 1, "median": 1.55, "max": 1.55}
-    assert state["formTags"]["lock"] == 1 and state["formTags"]["flee"] == 1  # 600102 thin→flee
+    assert by_code["600102"]["formTag"] == "flee"   # thin 守卫降级（封单过薄 lock→flee）
 
 
 
@@ -670,7 +660,6 @@ def test_roster_rescue_selection_002579_rank():
     assert [o["code"] for o in out] == ["002579", "603324", "002771"]  # 升序
     assert out[0]["trialStrength"]["peakRatio"] == 182.15   # 002579 rank1
     assert out[1]["trialStrength"]["peakRatio"] == 517.24
-    assert state["formTags"]["absorb"] == 2        # form 打标照算（披露层）
 
 
 # ── MBL 在池终值门禁（2026-11-21 用户裁决）──────────────────────────────

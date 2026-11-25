@@ -750,16 +750,27 @@ group_size}）单源判定口径：
   （无 formTags）→写库成功。故「只有 CLI 补跑不出故障」。
 - 旧测试全绿因 FakeDb 不做 BSON 编码，None 键漏网。
 
-### 24.3 修复
+### 24.3 修复（彻查退役死代码，红线 1/2：删除即退役）
 
-- `formTags` None 键→字符串 `untagged`（未定形态行计数，业务语义不变）。
-- 新增 `test_roster_state_bson_encodable_no_none_key`：真实 `bson.encode(state)` 守卫
-  （None 键即抛 InvalidDocument）；两处 `formTags[None]` 断言改 `["untagged"]`。
+初版仅把 None 键改字符串 untagged 是治标补丁；彻查后确认 **formTags 聚合零生产
+消费**（仅测试断言），属退役死代码，**整体删除**而非续命：
+
+- 删 `state["formTags"]` 聚合计数 + Counter；逐股 `formTag`（前端承接型/锁死型徽章）
+  与 `evaluatedTags`（auction_outcome 结局校准）真有人用，保留。
+- **温度计同批退役清理**（§21 marketRegime 已退）：`guardHits` 聚合计数、
+  `lockTurnoverStats`、`guardsDisclosureOnly` 三字段全仓库零生产消费（前端「守卫」
+  chip 读的是已退役 marketRegime.base.guardHitsTotal，另一字段），同批删除；
+  逐股 `form_guard_hits`/`_guardHits` 披露有测试消费保留。`_quantile` 经查被
+  auction_disclosure_diagnosis 跨模块导入消费，**保留**（彻查跨模块消费防误删）。
+- 新增 `test_roster_state_bson_encodable_no_none_key`：断言 formTags 已删 + 真实
+  `bson.encode(state)` 守卫（None 键即抛 InvalidDocument，补 FakeDb 不做 BSON 编码漏网）。
 - 试盘冻结 schema 断言改引 `M._FROZEN_SCHEMA`（随常量不漂移）。
+- 遗留：前端 leaders-al.js `alRenderRegime` 退潮温度计行读已退役的
+  nodeFilter.marketRegimeDaily（恒空死 UI），属协作方页面域，本轮不动。
 
 ### 24.4 验证
 
 - 零 jev mock 全量：leaderOk=9/9 degraded=0 docErrors={}。
 - **真实 jev 全量重跑**：ok=true leaderOkCount=9/9 degraded=0 docErrors=null，17 档全 ok；
-  DB formTags={absorb:7,lock:6,flee:65,untagged:172}，None 键不存在。
-- auction_strength + auction_leader_label 123 passed。
+  DB trialStrengthState 无 formTags/guardHits/lockTurnoverStats/guardsDisclosureOnly。
+- operations + auction_strength + auction_leader_route 904 passed；诊断脚本导入 OK。

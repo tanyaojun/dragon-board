@@ -919,7 +919,6 @@ def test_trial_strength_third_source_new_leader(env, monkeypatch):
         ts_state = res["trialStrengthState"]
         assert ts_state["state"] == "ok" and ts_state["selectedN"] == 3
         assert ts_state["mappedN"] == 4 and ts_state["unmappedN"] == 0
-        assert ts_state["formTags"]["absorb"] == 4   # 打标照算（600103 也计）
         d = col.docs[f"{DATE}:600102"]   # peakRatio 升序（233 最低）→ rank 1
         assert d["selectionSources"] == ["auction_trial_strength"]
         assert d["boardSource"] == "jiuyan_root_trial"
