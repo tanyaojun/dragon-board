@@ -765,8 +765,10 @@ group_size}）单源判定口径：
 - 新增 `test_roster_state_bson_encodable_no_none_key`：断言 formTags 已删 + 真实
   `bson.encode(state)` 守卫（None 键即抛 InvalidDocument，补 FakeDb 不做 BSON 编码漏网）。
 - 试盘冻结 schema 断言改引 `M._FROZEN_SCHEMA`（随常量不漂移）。
-- 遗留：前端 leaders-al.js `alRenderRegime` 退潮温度计行读已退役的
-  nodeFilter.marketRegimeDaily（恒空死 UI），属协作方页面域，本轮不动。
+- 前端同批清理（用户裁决）：leaders-al.js 删 `alRenderRegime` 函数与 alRefresh 调用，
+  index.html 删 `alRegimeRow` 元素（读已退役 nodeFilter.marketRegimeDaily 的恒空死 UI）。
+  真实浏览器验收：竞价龙头表 20 行正常渲染、温度计行消失、板块分布/题材深度延续性
+  正常；relay 静态守卫 24 passed；console 仅环境性 ws refused（非回归）。
 
 ### 24.4 验证
 

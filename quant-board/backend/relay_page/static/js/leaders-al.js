@@ -132,45 +132,7 @@ async function alFetch(){
   }
   alRefresh();
 }
-function alRefresh(){ alRenderRegime(); alRenderBanner(); alRenderBoards(); alRenderBar(); alRenderRows(); }
-function alRenderRegime(){
-  // 日级终值档 nf.marketRegimeDaily，取区间内最新有档日
-  const el = $('alRegimeRow'); if (!el) return;
-  const map = (STATE.alData && STATE.alData.doc && STATE.alData.doc.nodeFilter
-    && STATE.alData.doc.nodeFilter.marketRegimeDaily) || null;
-  if (!map || !Object.keys(map).length){
-    const err = (STATE.alData && STATE.alData.doc && STATE.alData.doc.nodeFilter
-      && STATE.alData.doc.nodeFilter.marketRegimeError) || null;
-    el.innerHTML = err ? '<span class="k">退潮温度计</span><span class="chip" title="'
-      + '退潮温度计数据暂不可用">数据缺失</span>' : '';
-    return;
-  }
-  const date = Object.keys(map).sort().pop();
-  const d = map[date] || {};
-  const parts = ['<span class="k">退潮温度计[' + (date || '').slice(5) + '·日档终值]</span>'];
-  const st = d.state || 'absent';
-  if (st !== 'ok'){
-    parts.push('<span class="chip" title="' + esc(String(d.note || '数据暂不可用'))
-      + '">' + esc(st === 'pending_terminal' ? '终值未到·基础块缺席' : st) + '</span>');
-  } else {
-    const b = d.base || {};
-    const f = v => (v == null ? '-' : (typeof v === 'number'
-      ? (Number.isInteger(v) ? String(v) : v.toFixed(2)) : v));
-    const oc = d.outcome && d.outcome.state === 'ok' ? d.outcome : null;
-    parts.push(
-      '<span class="chip" title="当日曾涨停家数">曾涨停 ' + f(b.everSealedN) + '</span>'
-      + '<span class="chip" title="锁死型占曾涨停比例">lock ' + (b.lockShare != null ? (b.lockShare * 100).toFixed(1) + '%' : '-') + '</span>'
-      + '<span class="chip" title="纯排单占比（曾涨停但竞价无成交，退潮日升高）">纯排单 ' + (b.pureOrderShare != null ? (b.pureOrderShare * 100).toFixed(1) + '%' : '-') + '</span>'
-      + '<span class="chip" title="撤单幅度 P75（%）">撤幅P75 ' + f(b.ddP75) + '</span>'
-      + '<span class="chip" title="竞价换手中位数（%）">换手中位 ' + f(b.jjTurnoverMedian) + '</span>'
-      + '<span class="chip" title="封单过薄预警家数">守卫 ' + f(b.guardHitsTotal) + '</span>'
-      + '<span class="chip" title="锁死型全窗最大回撤">lockMdd ' + f(b.lockMddMax) + '</span>'
-      + (oc ? '<span class="chip" title="承接型当日回封存活率（样本 ' + (oc.absorbN || 0) + ' 只）">absorb存活 '
-        + (oc.absorbSurvivalRate != null ? (oc.absorbSurvivalRate * 100).toFixed(0) + '%' : '-') + '</span>'
-        : ''));
-  }
-  el.innerHTML = parts.join(' ');
-}
+function alRefresh(){ alRenderBanner(); alRenderBoards(); alRenderBar(); alRenderRows(); }
 function alRenderBanner(){
   leaderStatusNotice('[竞价龙头] ', STATE.alData,
     '区间内无竞价龙头投喂记录（09:26 槽位未跑 / 当日推送缺席，或区间早于投产日 2026-11-13）', '_alSbKey');
