@@ -1552,3 +1552,177 @@ def test_run_doc_errors_persisted_in_result(env, monkeypatch):
     res = L.run(DATE, confirm_budget=True)
     assert res["docErrors"] and "603135" in res["docErrors"]
     assert "AttributeError" in res["docErrors"]["603135"]
+
+
+# ── ok 语义：失败 doc 快速重试（2026-11-25 用户裁决）─────────────────────────
+
+def test_run_zero_ok_leaders_is_failure(env, monkeypatch):
+    """个股相有开火且零 ok → run ok=False（交调度 90s 快速重试，幂等只补失败 doc）。
+    板块 ok 不掩盖个股全灭（11-25 晨间 okCount=7 全板块、个股 0 落库病案）。"""
+    db, calls = env
+
+    def fake_label(db_, col_, date_, b, **kw):
+        if b.get("docKind") == L.DOC_KIND_LEADER:
+            return False, 0   # 个股全降级（通道故障/异常）
+        return True, 1
+
+    monkeypatch.setattr(L, "_label_one", fake_label)
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"] is False
+    assert res["leaderDispatched"] >= 1 and res["leaderOkCount"] == 0
+
+
+def test_run_partial_leader_degraded_stays_ok(env, monkeypatch):
+    """部分个股降级仍 ok=True（既有语义不变，不触发全量重试）。"""
+    db, calls = env
+    _push(db, stocks=[{"code": "603135", "name": "中重科技", "pct": 3.0,
+                       "board": "机器人", "boardRaw": "机器人"},
+                      {"code": "600100", "name": "测试股", "pct": 2.0,
+                       "board": "机器人", "boardRaw": "机器人"}])
+    seen = {"n": 0}
+
+    def fake_label(db_, col_, date_, b, **kw):
+        if b.get("docKind") == L.DOC_KIND_LEADER:
+            seen["n"] += 1
+            return (seen["n"] != 1), 1   # 第一只降级，其余 ok
+        return True, 1
+
+    monkeypatch.setattr(L, "_label_one", fake_label)
+    res = L.run(DATE, confirm_budget=True)
+    assert res["leaderDispatched"] >= 2
+    assert res["ok"] is True and res["leaderOkCount"] >= 1
+
+
+def test_run_deadline_all_skipped_stays_ok(env):
+    """硬截止全跳过（leader_dispatched=0）→ ok=True 终态停（宁缺不拖，非失败
+    不重试，skippedDeadline 披露）——防越截止后重试空转再判失败循环。"""
+    db, calls = env
+    res = L.run(DATE, confirm_budget=True, sample_origin="live",
+                dispatch_deadline_hm="00:00:00")
+    assert res["ok"] is True and res["leaderDispatched"] == 0
+    assert res["skippedDeadline"]["leaders"]
+
+
+def test_run_malformed_upstream_writes_degraded_not_crash(env, monkeypatch):
+    """2026-11-25 真凶端到端：上游畸形 answers（list）经真实 parse → degraded 档
+    落库（responseRaw 可审计）+ ok=False（交 90s 重试），而非旧版 AttributeError
+    崩溃→零落库零 token。"""
+    from backend.services.jev.jev_client import parse_jev_response as real_parse
+    db, calls = env
+    malformed = {"success": True, "result": {"state": "Completed",
+                 "result": {"answers": [{"type": "choice"}], "model": "jev-x",
+                            "usage": {"input_tokens": 100, "output_tokens": 10}}}}
+    monkeypatch.setattr(L, "_dispatch_jev", lambda n, q: (malformed, 5))
+    monkeypatch.setattr(L, "parse_jev_response", real_parse)
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"] is False                      # 个股全灭 → 失败交重试
+    col = db[L.COLLECTION]
+    leaders = [d for d in col.docs.values() if d.get("docKind") == L.DOC_KIND_LEADER]
+    assert leaders, "畸形响应必须落 degraded 档（fail-visible），不得零写入"
+    for d in leaders:
+        assert d["status"] == "degraded"
+        assert d["errorCode"] == "malformed_answers"
+        assert d["responseRaw"] is not None        # 原始响应留档可审计
+
+
+def test_run_retry_only_refires_failed_docs(env, monkeypatch):
+    """恢复流（review P2-3）：run1 个股一 ok 一 degraded → run2（非 force）幂等
+    跳过 ok 档、只重烧 degraded 档 → ok=True。锁定 90s 快速重试「只补失败 doc」。"""
+    db, calls = env
+    _push(db, stocks=[{"code": "603135", "name": "中重科技", "pct": 3.0,
+                       "board": "机器人", "boardRaw": "机器人"},
+                      {"code": "600100", "name": "测试股", "pct": 2.0,
+                       "board": "机器人", "boardRaw": "机器人"}])
+    col = db[L.COLLECTION]
+    col.docs[f"{DATE}:603135"] = {"_id": f"{DATE}:603135", "tradingDate": DATE,
+                                  "docKind": L.DOC_KIND_LEADER, "code": "603135",
+                                  "status": "ok"}
+    col.docs[f"{DATE}:600100"] = {"_id": f"{DATE}:600100", "tradingDate": DATE,
+                                  "docKind": L.DOC_KIND_LEADER, "code": "600100",
+                                  "status": "degraded"}
+    fired: list[str] = []
+
+    def fake_label(db_, col_, date_, b, **kw):
+        if b.get("docKind") == L.DOC_KIND_LEADER:
+            fired.append((b.get("row") or {}).get("code"))
+        return True, 1
+
+    monkeypatch.setattr(L, "_label_one", fake_label)
+    res = L.run(DATE, confirm_budget=True)
+    assert fired == ["600100"]          # ok 档跳过，只重烧 degraded
+    assert res["ok"] is True and res["leaderOkCount"] == 1
+
+
+def test_trial_abm_caliber_gets_sector_judgment(env, monkeypatch):
+    """彻底修复（§3/§22 口径漂移）：ABM 口径 trial（t1_group）并入板块覆盖——
+    trial-only 板也建板块档，龙头 sectorJudgmentState=injected（题材深度/延续性
+    读口可 join）；root 回退 trial 仍 sector_missing（口径隔离）。"""
+    db, calls = env
+    monkeypatch.setattr(L, "trading_dates_before",
+                        lambda *a, **k: ["2026-11-11", "2026-11-12"])
+    db["jiuyan_action"].docs["2026-11-12:final"] = {
+        "_id": "2026-11-12:final", "tradingDate": "2026-11-12",
+        "fields": [{"name": "物理AI", "stocks": [{"code": "600102"}]}]}
+    rows = {"600100": _srow(jj_percent=7.0), "600102": _srow(jj_percent=9.0)}
+    boards = {"机器人": ["600100", "600102"]}
+    gen = _trial_strength_setup(monkeypatch, db, rows, boards)
+    next(gen)
+    try:
+        res = L.run(DATE, confirm_budget=True)
+        assert res["ok"]
+        col = db[L.COLLECTION]
+        # ABM 口径 trial（600102→物理AI t1_group）：trial-only 板建板块档
+        sec = col.docs.get(f"{DATE}:board:物理AI")
+        assert sec is not None and sec["docKind"] == L.DOC_KIND_SECTOR
+        d = col.docs[f"{DATE}:600102"]
+        assert d["boardMapping"]["pickedBy"] == "t1_group"
+        assert d["sectorJudgmentState"] == "injected"     # 不再一刀切 sector_missing
+        assert "板块判定：" in d["narrative"]
+        # root 回退 trial（600100→机器人 push_fallback）：仍隔离
+        d0 = col.docs[f"{DATE}:600100"]
+        assert d0["boardMapping"]["pickedBy"] == "push_fallback"
+        assert d0["sectorJudgmentState"] == "sector_missing"
+        # root trial 600100 虽与推送股 603135 同板（机器人板块档由推送源建），
+        # 仍不注入（口径隔离）；且不在该板块档成员里
+        sec_r = col.docs.get(f"{DATE}:board:机器人")
+        assert sec_r is not None
+        assert "600100" not in {m.get("code") for m in sec_r.get("segmentRows") or []}
+    finally:
+        try:
+            next(gen)
+        except StopIteration:
+            pass
+
+
+def test_run_malformed_dict_value_writes_degraded(env, monkeypatch):
+    """P1 回归：answers 是 dict 但值非 dict（str/list）——写侧值过滤后 degraded 档
+    落库（非旧版 seal.get 崩溃零写入），ok=False 交重试。"""
+    from backend.services.jev.jev_client import parse_jev_response as real_parse
+    db, calls = env
+    malformed = {"success": True, "result": {"state": "Completed",
+                 "result": {"answers": {"auction_leader_seal_today": "high_ge65"},
+                            "model": "jev-x", "usage": {"input_tokens": 100, "output_tokens": 10}}}}
+    monkeypatch.setattr(L, "_dispatch_jev", lambda n, q: (malformed, 5))
+    monkeypatch.setattr(L, "parse_jev_response", real_parse)
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"] is False
+    leaders = [d for d in db[L.COLLECTION].docs.values()
+               if d.get("docKind") == L.DOC_KIND_LEADER]
+    assert leaders
+    for d in leaders:
+        assert d["status"] == "degraded" and d["responseRaw"] is not None
+
+
+def test_is_abm_trial_caliber_predicate():
+    """口径谓词全分支：ABM 三支（t1_group/push_bridge/group_size）→ True；
+    root 回退两支 + 旧 trial_root_strength + 缺 boardMapping → False；非 trial → False。"""
+    def t(picked):
+        return {"boardSource": L.BOARD_SOURCE_TRIAL,
+                "boardMapping": {"pickedBy": picked}}
+    for abm in ("t1_group", "push_bridge", "group_size"):
+        assert L._is_abm_trial(t(abm)) is True
+    for root in ("t1_final_missing", "push_fallback", "trial_root_strength", None):
+        assert L._is_abm_trial(t(root)) is False
+    assert L._is_abm_trial({"boardSource": L.BOARD_SOURCE_TRIAL}) is False  # 缺 boardMapping
+    assert L._is_abm_trial({"boardSource": "jiuyan_action_t1",
+                            "boardMapping": {"pickedBy": "t1_group"}}) is False  # 非 trial

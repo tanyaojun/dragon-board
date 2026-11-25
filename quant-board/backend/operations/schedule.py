@@ -13,11 +13,8 @@ from zoneinfo import ZoneInfo
 
 from backend.data.repositories import repository_factory
 
-# 子进程失败证据双落点（2026-11-24 复盘）：run1 个股相崩溃后，stderr 尾部只进
-# run_state lastResult，被下一次 attempt 成功覆写（当日事故无法归因）；且
-# collector 未配 logging，app 层 INFO 全丢——launcher 聚合日志零痕迹。修法：
-# ①失败分支 logger.error（8001 lifespan basicConfig(INFO) 后落 launcher 日志，
-# 事后归因不查库）；②attemptHistory（scheduler 层）永久留痕不再覆写。
+# 子进程失败证据双落点：stderr 尾部除进 run_state 外另 logger.error 落 launcher 日志，
+# 事后归因不查库；attemptHistory（scheduler 层）永久留痕不被下一次 attempt 覆写。
 _LOG = logging.getLogger(__name__)
 from backend.data.archive.service import ArchiveService
 from backend.data.backup.mongodb_backup import get_mongodb_backup_service
@@ -645,8 +642,8 @@ def run_auction_leader_label_once(today: str | None = None, *,
         return {"ok": False, "date": today,
                 "error": {"code": "auction_leader_timeout",
                           "message": f"timeout {_AUCTION_LEADER_TIMEOUT_SECONDS}s"}}
-    # 子进程 stderr 堆栈上浮（2026-11-25 复盘）：单 doc 异常隔离后 run 仍 exit 0，
-    # traceback.print_exc 的 stderr 原被丢弃→晨间个股相全灭真凶不可考；含堆栈即留痕
+    # 子进程 stderr 堆栈上浮：单 doc 异常隔离后 run 仍 exit 0，traceback 的 stderr
+    # 原被丢弃；含堆栈即留痕（无论 exit code）。
     if proc.stderr and "Traceback" in proc.stderr:
         _LOG.error("auction leader label 子进程 stderr 含异常堆栈（%s，run 仍 exit 0）：%.2000s",
                    today, proc.stderr)
@@ -665,6 +662,8 @@ def run_auction_leader_label_once(today: str | None = None, *,
                 "error": {"code": "auction_leader_parse_failed", "message": parse_error}}
     return {"ok": bool(result.get("ok")), "date": today,
             "leaders": result.get("leaders"), "okCount": result.get("okCount"),
+            "leaderOkCount": result.get("leaderOkCount"),
+            "leaderDispatched": result.get("leaderDispatched"),
             "degraded": result.get("degraded"), "tokensUsed": result.get("tokensUsed"),
             "estimatedTokensBudgetGuard": result.get("estimatedTokensBudgetGuard"),
             "skippedReason": result.get("skippedReason"),

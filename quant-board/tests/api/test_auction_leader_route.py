@@ -859,3 +859,17 @@ def test_auction_trial_read_label_groups_membership(client):
     r = doc["doc"]["rows"]["600100"]
     assert r.get("labelGroups") == ["国产算力"]
     assert "labelGroups" not in doc["doc"]["rows"]["600101"]  # 未入组不伪装
+
+
+def test_row_of_malformed_model_answers_degraded_no_crash():
+    """P0 回归（2026-11-25）：写侧原始畸形值原样存 modelAnswers（list/非 dict 值），
+    读口 _row_of 不得 AttributeError 整板 500（§3.1 读不得硬门禁）；降级行如实返回。"""
+    base = {"tradingDate": "2026-11-25", "code": "300703", "name": "创源股份",
+            "board": "AI应用", "status": "degraded", "docKind": "leader",
+            "errorCode": "malformed_answers", "realtimePct": None, "auctionPct": None}
+    for ma in ([{"type": "choice"}], {"auction_leader_seal_today": "high_ge65"},
+               {"auction_leader_seal_today": None}, None):
+        d = {**base, "modelAnswers": ma, "answers": {}}
+        row = R._row_of(d, None, False, None, None)
+        assert row["code"] == "300703" and row["status"] == "degraded"
+        assert row["modelChoice"] is None

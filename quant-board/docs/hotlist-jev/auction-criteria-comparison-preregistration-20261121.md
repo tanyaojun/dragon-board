@@ -671,3 +671,49 @@ ST → MBL 在池（mbl_terminal **且 end_time≥09:25**）→ 板块均值门�
 - review（subagent reviewer，2026-11-24）：无 P0；P1 头注残留「掉池股保留」
   旧合同已改写（002652 口径作废）；P2 mbl_in_pool 增 HH:MM:SS 规范串守卫、
   _crow docstring 数字校正（3e8→1e8）、relay 等值分叉登记。
+
+## 23. 题材深度/延续性 trial 龙头恒「-」根因修复（2026-11-25 用户裁决「彻底解决」）
+
+### 23.1 病案（生产库 + 前端截图实证）
+
+relay 竞价龙头表「题材深度/延续性」两列对**竞价形态（第三源 trial）龙头恒「-」**：
+11-24 大族激光 002008（3D打印）/宏英智能 001266（AI影视）、11-25 创源股份 300703
+（AI应用）皆空；推送源龙头（浙文影业/中京电子等）有值。长期存在，非随机。
+
+### 23.2 根因（§3 与 §22 设计漂移，数据实证非猜测）
+
+- 读口两列 = **按 board 名精确 join 板块 doc** 的 theme_speculation_depth/
+  theme_continuation（`hotlist_jev_auction_routes._row_of`，leader doc 自身恒 None）。
+- **§3（2026-11-15）**：trial=root 口径，「仅产 leader doc 不新增 sector doc，
+  sector_missing 恒态，即使板名巧合也不注入」——root 与 ABM 口径隔离，「-」是预登记行为。
+- **§22（2026-11-24 裁决③）**：trial_new 改过 `ABM.resolve_leader_board`，T−1 涨停
+  分组优先 → trial 板**统一到 ABM 口径**（创源股份 board=AI应用 pickedBy=t1_group）。
+- **漂移**：§22 统一了口径，但两处旧逻辑没跟改——①注入循环对**所有** trial 一刀切
+  跳过（`!= BOARD_SOURCE_TRIAL`），sectorJudgmentState 恒 sector_missing；②板块 doc
+  只从推送源 by_board 建，trial-only ABM 板（AI应用 当天无推送股）不建板块档。
+  → ABM 口径 trial 龙头既被一刀切排除注入、所在板又无板块档 → 两列恒「-」。
+  宏英智能 §22 后 T−1 分组=物理AI（11-24 有物理AI板块档）本可 join，也被一刀切挡掉。
+
+### 23.3 修复（与 §22 单一口径一致，彻底填值非徽章）
+
+新增 `_is_abm_trial(r)`（boardSource=trial 且 pickedBy∈{t1_group,push_bridge,
+group_size}）单源判定口径：
+1. **分组**：ABM 口径 trial 进 by_board（板块覆盖+ABM peers）；root 回退 trial 仍
+   by_board_trial（隔离）。
+2. **板块覆盖**：todo_boards 纳入 ABM 口径 trial 板 → trial-only ABM 板建板块档。
+3. **注入/sectorJudgmentState**：不再一刀切排除 trial——ABM 口径 trial 同推送源注入
+   （有板块档即 injected）；root 回退 trial 仍 sector_missing。
+4. build_one sector_judgment/board_codes 同口径分流。
+
+效果：创源股份（AI应用 t1_group）获 AI应用 板块档 → 题材深度/延续性填值；宏英智能
+（物理AI t1_group）join 物理AI 板块档；root 回退 trial 保持 sector_missing（口径隔离
+理由仍成立）。预算：trial-only ABM 板 +1 板块调用/日（同板已有推送档零增量）。
+
+### 23.4 验证
+
+- 新增 `test_trial_abm_caliber_gets_sector_judgment`：t1_group trial-only 板建板块档
+  + injected + 叙事含板块判定行；root 回退 trial 同板有推送档仍 sector_missing 且不
+  入板块档成员（口径隔离）。既有 root 回退用例（trial_root_strength/t1_final_missing）
+  不受影响。
+- §3 预登记同步修订（红线 5）；前端值经既有读口 join 流通（无需改渲染）。
+- 影响面 operations 921 passed（trial_derive schema 既有漂移除外）。

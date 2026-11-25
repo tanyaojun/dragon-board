@@ -103,3 +103,35 @@ lastResult，被 run2 成功覆写（attemptHistory 当时不存在）；②调�
 09:30 硬截止下 5min 重试落在窗外无效；若加「失败 doc 快速重试（~90s，仍在
 09:30 前）」需改 ok 语义（零 ok 龙头=run 失败）+重试节奏，属调度门控变更，
 按红线须用户裁决。
+
+## 7. 真凶锁定（2026-11-25，机制实证 + token 会计定位）
+
+**真凶：`parse_jev_response` 对上游畸形 answers 抛 AttributeError。**
+
+证据闭环（非猜测，红线 9）：
+- **token 会计**：晨间 7 板块 usage 合计=25288=run tokensUsed，个股贡献 **0** →
+  异常在 `_label_one` 提取 usage 之前（usage 在 parse 之后才返回）。
+- **时延**：leader_label_s=3.29 与真实网络调用吻合 → dispatch 发生过，非派发前崩溃。
+- **零落库**：9 个股档 MISSING（非 degraded）→ 异常在写库前；parse ok=False 会写
+  degraded 档，故是 parse **抛异常**而非降级返回。
+- **机制复现**：parse_jev_response 对 answers=list / dict 值=str/None/list 实测
+  RAISE AttributeError（`answers.items()` / `a.get("type")`）；正常 dict ok。
+- **transient**：手动重跑（同题集同通道）9/9 ok → 上游晨间瞬时返回畸形 answers，
+  板块批次正常、个股批次畸形；非确定性代码 bug。
+
+链路：上游畸形 → parse AttributeError → 单 doc 隔离吞成 (False,0) → 零落库零 token
+→ okCount=7 全板块 degraded=9 → 前端空。旧 ok=True 终态不重试 → 整日手动恢复。
+
+修复（补齐 parse 层既有 fail-visible 合同，非方案重设计）：
+1. `jev_client.parse_jev_response`：answers 非 dict / dict 值非 dict → degraded
+   `malformed_answers`（不抛异常），原始 answers 随 responseRaw 落档可审计；
+   缺题仍 partial_answers（既有语义）。
+2. `_label_one`（auction）/ theme_leader_label 同合同：raw_answers 非 dict 归 {}
+   供下游 .get 提取，原始值原样存 modelAnswers（不丢真实输出）。
+3. 配合本轮 ok=False 语义 + 90s 快速重试：畸形→degraded 档落库（前端可见降级态）
+   + ok=False 交重试自动恢复，不再零落库整日手动。
+4. 测试：parse 守卫 4 用例（list/非 dict 值/正常回归/缺题）+ run 级畸形端到端
+   （degraded 档落库 responseRaw 留档 + ok=False）。
+
+注：晨间个股原始响应已湮灭（degraded 档才存 responseRaw，旧版崩溃零写入），
+具体畸形形态不可考；修复后同类畸形必落 responseRaw，下次可直接验形态。

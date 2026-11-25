@@ -161,18 +161,36 @@ def dispatch_jev_call(state: dict, questions: dict, *, cf_account: str | None = 
 def parse_jev_response(envelope: dict, latency_ms: int,
                        expected_keys: set[str] | None = None) -> dict:
     """envelope → 解析结果。expected_keys 给出时做缺题校验（partial_answers=degraded）。"""
-    inner = ((envelope.get("result") or {}).get("result")) or {}
-    state = (envelope.get("result") or {}).get("state")
+    # 容器守卫：envelope/result/inner 非 dict 时 .get 会抛——畸形响应归 degraded，不崩。
+    if not isinstance(envelope, dict):
+        return {"ok": False, "errorCode": "malformed_envelope",
+                "errorDetail": f"envelope type={type(envelope).__name__}", "latencyMs": latency_ms}
+    result = envelope.get("result")
+    result = result if isinstance(result, dict) else {}
+    inner = result.get("result")
+    inner = inner if isinstance(inner, dict) else {}
+    state = result.get("state")
     if state != "Completed" or not inner.get("answers"):
         errs = envelope.get("errors") or []
         return {"ok": False, "errorCode": "http_error" if errs else "not_completed",
                 "errorDetail": str(errs)[:300] if errs else f"state={state}", "latencyMs": latency_ms}
     answers = inner["answers"]
+    # 畸形响应：answers 非 dict（list）或 dict 值非 dict（str/None/list）→ degraded
+    # malformed_answers（原始 answers 随档落库审计），不崩不静默；与 score 非数/
+    # legend 缺失守卫同构。
+    if not isinstance(answers, dict):
+        return {"ok": False, "errorCode": "malformed_answers",
+                "errorDetail": f"answers type={type(answers).__name__}",
+                "model": inner.get("model"), "answers": answers, "scores": {},
+                "usage": inner.get("usage") or {}, "latencyMs": latency_ms}
+    bad_keys = sorted(k for k, v in answers.items() if not isinstance(v, dict))
     scores: dict[str, float] = {}
     for k, a in answers.items():
-        if a.get("type") != "score":
+        if not isinstance(a, dict) or a.get("type") != "score":
             continue
         score, legend = a.get("score"), a.get("legend") or {}
+        if not isinstance(legend, (dict, list)):
+            continue   # legend 非容器（int/str 等）→ len 崩/垃圾分，分数如实缺席
         denom = len(legend) - 1
         # legend 缺失/单档（分母<=0）或 score 非数：分数如实缺席，不产出负数/不崩（fail-visible）
         if not isinstance(score, (int, float)) or isinstance(score, bool) or denom <= 0:
@@ -181,7 +199,11 @@ def parse_jev_response(envelope: dict, latency_ms: int,
     base = {"model": inner.get("model"), "answers": answers, "scores": scores,
             "usage": inner.get("usage") or {}, "latencyMs": latency_ms}
     missing = sorted(set(expected_keys or ()) - {str(k) for k in answers})
-    if missing:
-        return {"ok": False, "errorCode": "partial_answers",
-                "errorDetail": f"missing answers: {','.join(missing)}", **base}
+    if missing or bad_keys:
+        detail = (f"missing answers: {','.join(missing)}" if missing else "")
+        if bad_keys:
+            detail += ("; " if detail else "") + f"non-dict answer values: {','.join(bad_keys)}"
+        return {"ok": False,
+                "errorCode": "partial_answers" if missing else "malformed_answers",
+                "errorDetail": detail, **base}
     return {"ok": True, **base, "errorCode": None, "errorDetail": None}

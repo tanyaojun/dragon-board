@@ -85,12 +85,12 @@ def test_a_failed_attempt_retries_by_persisted_interval_only(state_db):
     # 重启后（内存全清）：已跑标记在场 → 非 first_run
     first, doc = S._persisted_first_run(KEY, DATE, in_memory_done=False)
     assert first is False and doc["attempts"] == 1
-    # 重试间隔未满足 → 不重试；满足 → 重试
-    assert S._persisted_retry_due(KEY, DATE, **_retry_kwargs(_now(9, 28))) is False
-    assert S._persisted_retry_due(KEY, DATE, **_retry_kwargs(_now(9, 30, 20))) is True
+    # 重试间隔未满足 → 不重试；满足 → 重试（90s 快速重试，2026-11-25 裁决）
+    assert S._persisted_retry_due(KEY, DATE, **_retry_kwargs(_now(9, 26))) is False
+    assert S._persisted_retry_due(KEY, DATE, **_retry_kwargs(_now(9, 26, 50))) is True
     # 3 次用尽 → 当日不再重试
-    S._label_state_mark_attempt(KEY, DATE, now=_now(9, 30, 20))
-    S._label_state_mark_attempt(KEY, DATE, now=_now(9, 35, 30))
+    S._label_state_mark_attempt(KEY, DATE, now=_now(9, 26, 50))
+    S._label_state_mark_attempt(KEY, DATE, now=_now(9, 28, 20))
     doc = state_db[RUN_STATE_COL].docs[f"{KEY}:{DATE}"]
     assert doc["attempts"] == 3
     assert S._persisted_retry_due(KEY, DATE, **_retry_kwargs(_now(9, 45))) is False
@@ -144,7 +144,7 @@ def test_a_status_seed_restores_attempt_across_restart(state_db):
     async def run_once(date: str) -> dict:
         raise AssertionError("重试间隔未到不得执行")
 
-    asyncio.run(S._auction_leader_slot_tick(sched, state, _now(9, 27), DATE,
+    asyncio.run(S._auction_leader_slot_tick(sched, state, _now(9, 26), DATE,
                                             lambda d: (_ for _ in ()).throw(AssertionError("重试间隔未到不得执行"))))
     # status 端点 attempt 跨重启不回退（§4 实弹判据）：持久化 attempt 种子回填
     assert sched._auction_leader_last["attempt"] == 1
@@ -226,7 +226,7 @@ def test_b_window_constants_contract():
     assert S._AUCTION_LEADER_LABEL_AT == datetime.time(9, 25, 20)
     assert S._AUCTION_LEADER_WINDOW_END == datetime.time(9, 35)
     assert S._AUCTION_LEADER_MAX_ATTEMPTS == 3
-    assert S._AUCTION_LEADER_RETRY_AFTER == datetime.timedelta(minutes=5)
+    assert S._AUCTION_LEADER_RETRY_AFTER == datetime.timedelta(seconds=90)
 
 
 def test_matched_morning_slot_constants_contract():

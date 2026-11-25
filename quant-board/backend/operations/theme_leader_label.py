@@ -1521,14 +1521,18 @@ def _label_one(db, col, date: str, built: dict,
     narrative = built["narrative"]
     env, ms = _dispatch_jev(narrative, questions)
     parsed = parse_jev_response(env, ms, expected_keys=set(questions))
-    raw_answers = parsed.get("answers") or {}
+    raw_answers = parsed.get("answers")
+    # 畸形响应守卫（与 auction 链同合同）：answers 非 dict（list/None）或 dict 值非
+    # dict → 过滤后供下游 .get 提取，原始值存 modelAnswers 审计。
+    answers_src = ({k: v for k, v in raw_answers.items() if isinstance(v, dict)}
+                   if isinstance(raw_answers, dict) else {})
     # v2 确定性门（v5 起全题门；v12 拆题后按子集门）：证据缺失（语料未采集/板块未映射/
     # 无正文且无事件）→ 判定题强制 insufficient，模型原答原样存 `modelAnswers`/`gate`
     # （不丢真实输出；避免"无证据"与"模型上调"混在一批数字里）。只在调用成功时过门：
     # 调用 degraded（无答案）走原路径，不得把"没答上来"写成 insufficient。
-    answers, gate = apply_evidence_gate(raw_answers, built.get("evidence") or {},
+    answers, gate = apply_evidence_gate(answers_src, built.get("evidence") or {},
                                         keys=tuple(questions)) if parsed["ok"] else \
-        (raw_answers, {"applied": False, "reason": None})
+        (answers_src, {"applied": False, "reason": None})
     cont = answers.get("leader_nextday_continue") or {}
     depth = answers.get("theme_speculation_depth") or {}
     contn = answers.get("theme_continuation") or {}

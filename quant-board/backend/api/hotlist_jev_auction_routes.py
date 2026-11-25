@@ -91,9 +91,13 @@ def _legacy_evidence_fields(db: Any, date: str, board: Any, cache: dict) -> dict
 def _row_of(d: dict, sector: dict | None, with_narrative: bool,
             bid_item: dict | None = None, ev_override: dict | None = None) -> dict:
     answers = d.get("answers") or {}
-    model = d.get("modelAnswers") or {}
+    # 畸形档守卫：modelAnswers 原始值可为 list/非 dict 值，读口提取需 dict 容器且
+    # dict 值，否则 AttributeError 整板读 500（读不得硬门禁）。
+    model = d.get("modelAnswers")
+    model = model if isinstance(model, dict) else {}
     seal = answers.get("auction_leader_seal_today") or {}
-    mseal = model.get("auction_leader_seal_today") or {}
+    mseal = model.get("auction_leader_seal_today")
+    mseal = mseal if isinstance(mseal, dict) else {}
     sec_answers = (sector or {}).get("answers") or {}
     # 竞价涨幅/实时涨幅（2026-11-14 修复：旧版 auctionPct 误存推送实时 pct）：
     #   新档（含 realtimePct）→ 落库 auctionPct 已是 bid 通道真竞价值，直读；

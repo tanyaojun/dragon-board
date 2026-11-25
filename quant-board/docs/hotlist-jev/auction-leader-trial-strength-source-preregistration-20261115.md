@@ -46,9 +46,13 @@ live 锚 = push ∪ jiuyan_dragon ∪ roster（by_code 去重，selectionSources
   `boardMapping.pickedBy="trial_root_strength"`、`trialStrength={boardAmt, btier,
   jjRatio, jjtier, posture, rank, boardTrialN}`；与双源重叠股**追加源标签 + 强度载荷，
   保留双源 board/龙序/pct，叙事不变**。
-- **仅产 leader doc，不新增 sector doc**（控预算、避板块口径 `_id` 冲突）；trial 龙头
-  `sectorJudgmentState=sector_missing`（root 板无 ABM 板块判答，fail-visible，即使
-  root 板名与 ABM 板名巧合也不注入）。
+- **板块覆盖按口径分流（§3 原「仅产 leader doc」经 §22/§23 修订）**：root 回退 trial
+  （pickedBy=t1_final_missing/push_fallback/旧 trial_root_strength）仅产 leader doc、
+  `sectorJudgmentState=sector_missing`（root 口径无 ABM 板块档，不新增 sector doc）；
+  **ABM 口径 trial（pickedBy=t1_group/push_bridge/group_size，§22 统一到 T−1 涨停
+  分组口径）并入板块覆盖**——其 board 进 by_board 建板块档（trial-only 板也建），
+  判答注入同推送源（题材深度/延续性读口可 join）。原「即使 root 板名与 ABM 板名
+  巧合也不注入」仅限 root 回退口径；ABM 口径 trial 与推送源同口径不再隔离。
 - **同板竞价对比 peers 限同口径**：root trial 股互为 peers，不与 ABM 双源股混比
   （sector doc 成员/peers 均按 boardSource 隔离；双源内部 peers 行为不变）。
 - 非题材行政桶剔除（`digest.is_not_a_theme`）对第三源同规；`--max-leaders` 截断护栏

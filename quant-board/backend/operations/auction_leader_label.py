@@ -140,6 +140,15 @@ SOURCE_JIUYAN_DRAGON = "jiuyan_dragon_t1"
 # 帧指纹四条→peakRatio 升序每板前三）；板块 T−1 涨停分组优先（ABM 同双源）
 SOURCE_TRIAL_STRENGTH = "auction_trial_strength"
 BOARD_SOURCE_TRIAL = "jiuyan_root_trial"
+# ABM 口径 trial：pickedBy 来自 T−1 涨停分组解析（与推送源同口径）→ 并入板块覆盖/
+# 判答注入；root 回退（t1_final_missing/push_fallback/trial_root_strength）仍 root 口径隔离。
+_ABM_CALIBER_PICKED_BY = frozenset({"t1_group", "push_bridge", "group_size"})
+
+
+def _is_abm_trial(r: dict) -> bool:
+    """trial 行是否 ABM 口径（T−1 涨停分组解析命中）——决定板块覆盖/注入资格。"""
+    return (r.get("boardSource") == BOARD_SOURCE_TRIAL
+            and (r.get("boardMapping") or {}).get("pickedBy") in _ABM_CALIBER_PICKED_BY)
 # 第三源每日软上限（可配；dry-run 实测校准写入预登记；超限按 absorb 优先序截断记账）
 TRIAL_STRENGTH_MAX_PER_DAY = 6
 
@@ -588,11 +597,15 @@ def _label_one(db, col, date: str, built: dict, *,
     narrative = built["narrative"]
     env, ms = _dispatch_jev(narrative, questions)
     parsed = parse_jev_response(env, ms, expected_keys=set(questions))
-    raw_answers = parsed.get("answers") or {}
-    answers, gate = apply_evidence_gate(raw_answers, built.get("evidence") or {},
+    raw_answers = parsed.get("answers")
+    # 畸形响应守卫：answers 非 dict（list/None）或 dict 值非 dict（str/None/list）→
+    # 过滤后供下游 .get 提取；原始值原样存 modelAnswers/responseRaw 审计（不丢真实输出）。
+    answers_src = ({k: v for k, v in raw_answers.items() if isinstance(v, dict)}
+                   if isinstance(raw_answers, dict) else {})
+    answers, gate = apply_evidence_gate(answers_src, built.get("evidence") or {},
                                         keys=tuple(questions),
                                         prob_key="auction_leader_seal_today") \
-        if parsed["ok"] else (raw_answers, {"applied": False, "reason": None})
+        if parsed["ok"] else (answers_src, {"applied": False, "reason": None})
     seal = answers.get("auction_leader_seal_today") or {}
     hard = answers.get("leader_catalyst_hardness") or {}
     seat = answers.get("auction_seat_durability") or {}
@@ -803,8 +816,8 @@ def _prev_context_bundle(db: Any, date: str, prev_dates: list,
 # 相一崩全 run 弃→run2 重启烧 6min，且失败证据被 run_state 单槽覆写）。
 _LABEL_CONCURRENCY_ENV = "AUCTION_LEADER_LABEL_CONCURRENCY"
 _LABEL_CONCURRENCY_DEFAULT = 4
-# 覆写归档 JSONL 追加锁（并行打标已引入；Windows O_APPEND 大 write 非原子，
-# review P1-1：无锁则重试日 4 线程并发追加同日 JSONL 行交错静默损坏审计档）
+# 覆写归档 JSONL 追加锁：并行打标下多线程追加同日 JSONL，Windows O_APPEND 大 write
+# 非原子可致行交错，锁保护审计档完整。
 _ARCHIVE_LOCK = threading.Lock()
 
 
@@ -835,9 +848,8 @@ def _label_pool(db, col, date: str, items: list[dict], sample_origin: str,
     """两相共用有界并发派发（单源）：deadline 前逐 doc 检查（防重试周期拖过
     窗上界）；单 doc 异常隔离 traceback 留痕继续（degraded 计数，run 不弃）。
     越线未开火 doc 返回 None（不计 degraded——未打标≠降级，skippedDeadline 披露）。
-    errors（2026-11-25 复盘）：异常身份 {code/board: "ExcType: msg"} 随 run 结果
-    落 attemptHistory——子进程 stderr 在 returncode=0 时被调度层丢弃，11-25 晨间
-    个股相 9 doc 全灭的真凶因此不可考；异常身份进 DB 后不依赖日志即可归因。"""
+    errors：异常身份 {code/board: "ExcType: msg"} 随 run 结果落 attemptHistory——
+    子进程 stderr 在 returncode=0 时被调度层丢弃，异常身份进 DB 后不依赖日志即可归因。"""
     if not items:
         return []
     results: list[tuple[bool, int] | None] = [None] * len(items)
@@ -1201,9 +1213,9 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     by_board: dict[str, list[dict]] = {}
     by_board_trial: dict[str, list[dict]] = {}
     for r in rows:
-        # 第三源隔离：trial（root 口径）不进双源 sector doc/peers，反之亦然
-        # （同板竞价对比限同 boardSource 口径，预登记 §3）
-        if r.get("boardSource") == BOARD_SOURCE_TRIAL:
+        # 第三源口径隔离：root 回退 trial 不进 ABM sector doc/peers；ABM 口径 trial
+        # （t1_group 等）并入 by_board 同口径覆盖。
+        if r.get("boardSource") == BOARD_SOURCE_TRIAL and not _is_abm_trial(r):
             by_board_trial.setdefault(str(r.get("board") or "未归属"), []).append(r)
         else:
             by_board.setdefault(str(r.get("board") or "未归属"), []).append(r)
@@ -1216,9 +1228,9 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     if max_leaders is not None and len(todo) > max_leaders:
         print(f"{date} {len(todo)} 只超上限 {max_leaders}，截断（其余记账，fail-visible）")
         todo = todo[:max_leaders]
-    # 第三源仅产 leader doc，不新增 sector doc（控预算、避板块口径 _id 冲突）
+    # 板块覆盖：推送源 + ABM 口径 trial（同口径）；root 回退 trial 不建板块档
     todo_boards = ({str(r.get("board") or "未归属") for r in todo
-                    if r.get("boardSource") != BOARD_SOURCE_TRIAL}
+                    if r.get("boardSource") != BOARD_SOURCE_TRIAL or _is_abm_trial(r)}
                    - (set() if force else done_boards))
     if codes and not force:
         # 单只重跑同时自愈该日 degraded 板块 doc（题材链 P2-4 同款：龙头全 ok 但
@@ -1265,8 +1277,8 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                           base_rate_stats=base_rate_stats,
                           basis_map=basis_map, basis_state=basis_state,
                           bid_supplement=bid_supplement,
-                          sector_judgment=None if is_trial else sector_answers.get(board),
-                          board_codes=(by_board_trial if is_trial else by_board).get(board, [r]),
+                          sector_judgment=None if (is_trial and not _is_abm_trial(r)) else sector_answers.get(board),
+                          board_codes=(by_board_trial if (is_trial and not _is_abm_trial(r)) else by_board).get(board, [r]),
                           prev_cross=prev_cross, streak_map=streak_map,
                           trial=trial, reg_corpus=reg_corpus,
                           mbl_state=mbl_state,
@@ -1307,9 +1319,10 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                     _lines.insert(_i + 1, push_txt)
                     break
             built["narrative"] = "\n".join(_lines)
-        # trial 龙头：root 板无 ABM 板块判答 → sector_missing（fail-visible，预登记 §3）
+        # trial 板块判定：root 回退 trial 无 ABM 板块档 → sector_missing；ABM 口径
+        # trial 与推送源同口径，有板块档即 injected。
         built["sectorJudgmentState"] = (
-            "sector_missing" if is_trial
+            "sector_missing" if (is_trial and not _is_abm_trial(r))
             else ("injected" if sector_answers.get(board) else "sector_missing"))
         built_leaders.append(built)
     built_all = built_sectors + built_leaders
@@ -1350,9 +1363,11 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             sector_answers[str(b["board"])] = b.get("answers") or {}
     for b in built_leaders:
         board = str((b.get("row") or {}).get("board") or "未归属")
-        # trial 龙头不注入板块判答（root 板无 ABM 判答，sector_missing 恒态）
+        # root 回退 trial 不注入（root 口径无 ABM 判答）；ABM 口径 trial 同推送源注入
+        _brow = b.get("row") or {}
         if (not b.get("corpusFrozen")
-                and (b.get("row") or {}).get("boardSource") != BOARD_SOURCE_TRIAL):
+                and not (_brow.get("boardSource") == BOARD_SOURCE_TRIAL
+                         and not _is_abm_trial(_brow))):
             # 冻结叙事已含晨间注入，不二次注入；仍须重判（重跑=冻结语料+新判答）
             line = sector_judgment_line(sector_answers.get(board))
             if line:
@@ -1366,11 +1381,14 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     leader_results = _label_pool(db, col, date, built_leaders, sample_origin,
                                  deadline_ts, skipped_deadline["leaders"], doc_errors)
     timings["leader_label_s"] = round(time.monotonic() - _label_t0, 2)
+    leader_ok_n = leader_dispatched_n = 0
     for res in leader_results:
         if res is None:   # 硬截止越线未开火
             continue
+        leader_dispatched_n += 1
         ok, tk = res
         ok_n += 1 if ok else 0
+        leader_ok_n += 1 if ok else 0
         degraded_n += 0 if ok else 1
         tokens += tk
     if skipped_deadline["sectors"] or skipped_deadline["leaders"]:
@@ -1385,9 +1403,15 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     # 冻结已前移至选择段（任务 C，先于 jev）；此处仅汇总态（单写者语义不变：
     # force/load_failed/dry_run/codes 重跑不覆写）。
     selection_frozen = frozen_doc is not None or freeze_state.get("state") == "ok"
-    result = {"ok": True, "date": date, "timings": timings,
+    # ok 语义：个股相有开火且零 ok → run 失败（ok=False）交调度快速重试（幂等只补
+    # 失败 doc）；部分降级仍 ok=True；硬截止全跳过 leader_dispatched=0 → ok=True
+    # 终态（宁缺不拖，skippedDeadline 披露，非失败不重试）。
+    run_ok = not (leader_dispatched_n > 0 and leader_ok_n == 0)
+    result = {"ok": run_ok, "date": date, "timings": timings,
               "leaders": len(todo), "docs": len(built_all),
-              "okCount": ok_n, "degraded": degraded_n, "tokensUsed": tokens,
+              "okCount": ok_n, "leaderOkCount": leader_ok_n,
+              "leaderDispatched": leader_dispatched_n, "degraded": degraded_n,
+              "tokensUsed": tokens,
               "estimatedTokensBudgetGuard": est,
               "selection": selection, "trialStrengthState": tstate,
               "questionSetVersion": QUESTION_SET_VERSION_AUCTION_LEADER,
@@ -1397,8 +1421,7 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
               "skippedDeadline": (skipped_deadline
                                   if (skipped_deadline["sectors"] or skipped_deadline["leaders"])
                                   else None),
-              # 单 doc 异常身份（2026-11-25 复盘）：随 attemptHistory 永久落库，
-              # 不依赖子进程 stderr（returncode=0 时被丢弃）即可归因
+              # 单 doc 异常身份随 attemptHistory 落库，不依赖子进程 stderr 即可归因
               "docErrors": doc_errors or None}
     return result
 

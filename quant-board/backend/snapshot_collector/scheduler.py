@@ -594,15 +594,17 @@ _THEME_LEADER_LHB_BACKFILL_SLOTS = (
 # 竞价龙头晨间投喂时点（vA1，2026-11-13 预登记 A1；2026-11-19 用户裁决 1+2 前移）：
 # 09:25:20 = 9:25 撮合冻结 + pid8 首帧实测 09:25:13 在库（3006 竞价 lane 已于
 # 2026-11-19 退役，时点依据=pid8 首帧 + MBL 撮合终值档）；run 内并行取数 + 40s join 预算保 09:26 deadline（实测旧 09:26 槽因 run 串行
-# 耗时投喂完成 09:28:28–09:29:14，见预登记增补三）。失败重试每日最多 3 次、间隔 ≥5 分钟
-# （重试日 ≥09:30:20 出 MBL 窗 → MBL 审计层 parallel_pending/skipped 披露，不阻断）。
+# 耗时投喂完成 09:28:28–09:29:14，见预登记增补三）。失败重试每日最多 3 次、间隔 90s
+# （赶在 09:30 派发硬截止前幂等补失败 doc；越截止重试全跳过即终态）。
 _AUCTION_LEADER_LABEL_AT = datetime.time(9, 25, 20)
-# 窗上界（B，2026-11-19 用户裁决）：首跑 09:25:20 + retry_after 5min 的重试 09:30:20
-# 在窗内；09:35:20 的第二次重试出窗。窗外一律不跑（含重启后 first_run 场景），
+# 窗上界（B，2026-11-19 用户裁决）：窗外一律不跑（含重启后 first_run 场景），
 # 一次性落 abandoned_window 终态（fail-visible），杜绝 12:33 重启补跑类事故（D2）。
 _AUCTION_LEADER_WINDOW_END = datetime.time(9, 35)
 _AUCTION_LEADER_MAX_ATTEMPTS = 3
-_AUCTION_LEADER_RETRY_AFTER = datetime.timedelta(minutes=5)
+# 快速重试：retry_due 自 attempt 开始时刻（lastAt）+90s 到期，首跑耗时 ≥90s 则完成后
+# 的下一 tick 即重试，赶在 09:30 派发硬截止前；幂等只补失败 doc（done=status ok 跳过）；
+# 越截止后重试全跳过 → run_ok=True 终态停（宁缺不拖，skippedDeadline 披露）。
+_AUCTION_LEADER_RETRY_AFTER = datetime.timedelta(seconds=90)
 # 当日结局回填时点（16:10 盘后：daban pool 日档已收全；零 token，lookback 自愈）
 _AUCTION_LEADER_SETTLE_AT = datetime.time(16, 10)
 # 竞价撮合终值早盘槽（2026-11-20 用户裁决 + App 源码定案）：09:25:00 撮合完成后

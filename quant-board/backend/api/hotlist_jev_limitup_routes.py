@@ -244,7 +244,12 @@ def get_theme_leaders(date: str | None = None, start: str | None = None,
             if d.get("docKind") == "sector":
                 continue
             ans = (d.get("answers") or {}).get("leader_nextday_continue") or {}
-            model_ans = (d.get("modelAnswers") or {}).get("leader_nextday_continue") or {}
+            # 畸形档守卫：modelAnswers 原始值可为 list/非 dict 值，读口提取需 dict
+            # 容器且 dict 值，否则 .get 崩整板读 500。
+            _ma = d.get("modelAnswers")
+            _ma = _ma if isinstance(_ma, dict) else {}
+            model_ans = _ma.get("leader_nextday_continue")
+            model_ans = model_ans if isinstance(model_ans, dict) else {}
             # 键存在但值为 None（skipped 文档 answers=None）时 `d.get("answers", {})` 会返回
             # None → `.get` 崩 → 读口 502（2026-10-23 实测）；统一 `or {}` 模式
             stage = (d.get("answers") or {}).get("catalyst_stage") or {}
