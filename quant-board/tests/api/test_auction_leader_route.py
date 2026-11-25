@@ -587,6 +587,42 @@ def test_auction_trial_derived_single_main_chain(client):
         jiuyan_industry_root.reset_jiuyan_industry_root_cache()
 
 
+def test_auction_trial_mbl_tab_membership_exposed(client):
+    """MBL 页签成员资格跨帧并集注入行 + 计数（前端勾选过滤供数）。"""
+    c, db = client
+    _seed_trial_series(db)
+    db["kpl_mbl_series"].docs[DATE] = {
+        "_id": DATE, "frames": [
+            {"tabs": {"600100": [0], "600102": [0]}, "tabCounts": {0: 2}},
+            {"tabs": {"600102": [1]}, "tabCounts": {1: 1}}]}
+    try:
+        d = c.get("/api/hotlist-jev/auction-trial", params={"date": DATE}).json()["doc"]
+        assert d["rows"]["600102"]["mblTabs"] == [0, 1], "跨帧并集成员资格"
+        assert d["rows"]["600100"]["mblTabs"] == [0]
+        assert "mblTabs" not in d["rows"]["600101"], "未被页签跟踪不伪装"
+        assert d["mblTabCounts"] == {"0": 2, "1": 1}, "JSON 键为串"
+    finally:
+        from backend.services.jev import jiuyan_board, jiuyan_industry_root
+        jiuyan_board.reset_jiuyan_board_cache()
+        jiuyan_industry_root.reset_jiuyan_industry_root_cache()
+
+
+def test_auction_trial_mbl_tabs_read_error_disclosed(client):
+    """MBL series 读取异常不伪装成合法缺席，mblTabsError 结构化留痕。"""
+    c, db = client
+    _seed_trial_series(db)
+    db["kpl_mbl_series"].docs[DATE] = {"_id": DATE, "frames": 5}   # 非 list 触发读取异常
+    try:
+        d = c.get("/api/hotlist-jev/auction-trial", params={"date": DATE}).json()["doc"]
+        assert "TypeError" in d["mblTabsError"]
+        assert d["mblTabCounts"] == {}
+        assert all("mblTabs" not in r for r in d["rows"].values())
+    finally:
+        from backend.services.jev import jiuyan_board, jiuyan_industry_root
+        jiuyan_board.reset_jiuyan_board_cache()
+        jiuyan_industry_root.reset_jiuyan_industry_root_cache()
+
+
 def test_auction_trial_both_absent_degraded(client):
     """全源无档 → 结构化降级（不伪装成功/不伪造 0）。"""
     c, _db = client

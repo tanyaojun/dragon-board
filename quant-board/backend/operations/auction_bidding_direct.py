@@ -18,7 +18,7 @@
   11 plate(板块) / 12 circulated_value(流通市值) / 13 col13(未破译) /
   14 col14(未破译) / 15 col15(未破译) / 16 state(连板态「首板/4连板」)
 
-频控预算（红线 9）：POST 走 _post_form 全局 ≥2s 锁；单次采集 ≤MAX_PAGES 页；
+频控预算（红线 10）：POST 走 _post_form 全局 ≥2s 锁；单次采集 ≤5 页签×MAX_PAGES 页/帧；
 调用时点=打标链竞价窗内一次（冻结态快照），页面/读口只读库不触发上游。
 """
 from __future__ import annotations
@@ -67,8 +67,21 @@ def parse_mbl_rows(info: list[list[Any]]) -> dict[str, dict]:
     return rows
 
 
-def fetch_morning_bidding_list(page_size: int = 100, max_pages: int = MAX_PAGES) -> dict[str, Any]:
-    """真源头分页拉全量（≤max_pages 页；rows < page_size 即末页）。失败结构化返回。"""
+# 竞价页多筛选页签（PidType=页签, Type=排序字段）：炸板/撤单龙头掉出「涨停委买」
+# 页签后仍留在「撮合成交」「近期热门」页签，单页签采集会漏，故按页签并集跟踪。
+MBL_TABS: tuple[tuple[int, int, int], ...] = (
+    (0, 4, 1),    # 涨停委买
+    (1, 10, 1),   # 撮合成交>2000w
+    (2, 5, 1),    # 近期热门股
+    (3, 6, 1),    # 主力净额>1000w
+    (4, 5, 0),    # 竞价砸盘
+)
+
+
+def _fetch_mbl_tab(pid_type: int, type_: int, order: int, page_size: int,
+                   max_pages: int, *, valid_guard: bool = False,
+                   list_fallback: bool = False) -> dict[str, Any]:
+    """单页签分页拉全量（≤max_pages 页；rows < page_size 即末页）。失败结构化返回。"""
     all_rows: dict[str, dict] = {}
     attempts: list[dict] = []
     meta: dict[str, Any] = {}
@@ -76,11 +89,12 @@ def fetch_morning_bidding_list(page_size: int = 100, max_pages: int = MAX_PAGES)
     for page in range(max_pages):
         index = page * page_size
         params = _base_params()
-        params.update({"a": "MorningBiddingList", "c": "HomeDingPan", "Type": 4,
-                       "PidType": 0, "Order": 1, "st": page_size, "Index": index})
+        params.update({"a": "MorningBiddingList", "c": "HomeDingPan", "Type": type_,
+                       "PidType": pid_type, "Order": order, "st": page_size,
+                       "Index": index})
         try:
             data = _post(KBL_MBL_HOST, params)
-        except Exception as exc:  # noqa: BLE001 — 红线 9：结构化记录不重试
+        except Exception as exc:  # noqa: BLE001 — 结构化记录不重试
             attempts.append({"index": index, "state": f"http_error:{type(exc).__name__}",
                              "message": str(exc)[:120]})
             return {"state": f"http_error:{type(exc).__name__}", "rows": all_rows,
@@ -94,6 +108,8 @@ def fetch_morning_bidding_list(page_size: int = 100, max_pages: int = MAX_PAGES)
                     "n_rows": len(all_rows), "pages": page, "attempts": attempts,
                     "message": str(data.get("msg") or "")[:120]}
         rows_raw = data.get("info")
+        if not isinstance(rows_raw, list) and list_fallback:
+            rows_raw = data.get("list")   # 同族响应回退键 list（部分响应形态）
         if not isinstance(rows_raw, list):
             attempts.append({"index": index, "state": "parse_error:info_not_list",
                              "got": type(rows_raw).__name__})
@@ -101,6 +117,17 @@ def fetch_morning_bidding_list(page_size: int = 100, max_pages: int = MAX_PAGES)
                     "n_rows": len(all_rows), "pages": page, "attempts": attempts,
                     "message": f"info type={type(rows_raw).__name__}"}
         page_rows = parse_mbl_rows(rows_raw)
+        if valid_guard:
+            # 水印占位行（非 6 位数字码）一律拒收，不写垃圾进终值权威档。
+            page_rows = {c: r for c, r in page_rows.items()
+                         if len(c) == 6 and c.isdigit()}
+            if rows_raw and not page_rows:
+                attempts.append({"index": index, "state": "parse_error:no_valid_code_rows",
+                                 "n_raw": len(rows_raw),
+                                 "sample": str(rows_raw[0])[:120]})
+                return {"state": "parse_error:no_valid_code_rows", "rows": {},
+                        "n_rows": 0, "pages": len(attempts), "attempts": attempts,
+                        "truncated": False, **meta}
         all_rows.update(page_rows)
         meta = {k: data.get(k) for k in ("day", "time", "status") if data.get(k) is not None}
         attempts.append({"index": index, "state": "ok", "n_rows": len(page_rows)})
@@ -113,6 +140,51 @@ def fetch_morning_bidding_list(page_size: int = 100, max_pages: int = MAX_PAGES)
             **meta}
 
 
+def _fetch_mbl_union(page_size: int, max_pages: int, *, valid_guard: bool = False,
+                     list_fallback: bool = False) -> dict[str, Any]:
+    """多页签并集（code 去重、先见页签优先）；单页签失败不阻断其余（fail-visible）。"""
+    all_rows: dict[str, dict] = {}
+    tabs_of: dict[str, list[int]] = {}
+    tab_counts: dict[int, int] = {}
+    attempts: list[dict] = []
+    meta: dict[str, Any] = {}
+    truncated = False
+    ok_any = False
+    first_err: str | None = None
+    first_err_msg: str | None = None
+    for pid_type, type_, order in MBL_TABS:
+        tab = _fetch_mbl_tab(pid_type, type_, order, page_size, max_pages,
+                             valid_guard=valid_guard, list_fallback=list_fallback)
+        tab_rows = tab.get("rows") or {}
+        tab_counts[pid_type] = len(tab_rows)
+        for c6, rec in tab_rows.items():
+            all_rows.setdefault(c6, rec)
+            tabs_of.setdefault(c6, []).append(pid_type)
+        attempts.extend({"tab": pid_type, **a} for a in (tab.get("attempts") or []))
+        if tab.get("state") == "ok":
+            ok_any = True
+            truncated = truncated or bool(tab.get("truncated"))
+            if not meta:
+                meta = {k: tab[k] for k in ("day", "time", "status") if k in tab}
+        elif first_err is None:
+            first_err = tab.get("state")
+            first_err_msg = tab.get("message")
+    state = "ok" if ok_any else (first_err or "parse_error:info_not_list")
+    out = {"state": state, "rows": all_rows, "n_rows": len(all_rows),
+           "pages": len(attempts), "attempts": attempts, "truncated": truncated,
+           "partial": bool(ok_any and first_err),
+           "tabs": tabs_of, "tabCounts": tab_counts,
+           **meta}
+    if not ok_any and first_err:
+        out["message"] = first_err_msg or f"all_tabs_failed:{first_err}"
+    return out
+
+
+def fetch_morning_bidding_list(page_size: int = 100, max_pages: int = MAX_PAGES) -> dict[str, Any]:
+    """真源头多页签并集拉全量（≤max_pages 页/页签；rows < page_size 即末页）。"""
+    return _fetch_mbl_union(page_size, max_pages)
+
+
 def persist_morning_bidding_raw(db: Any, date: str, result: dict[str, Any]) -> dict[str, Any]:
     """真源头日档落库（_id=日期，rows 键=6 位代码）。
 
@@ -121,7 +193,7 @@ def persist_morning_bidding_raw(db: Any, date: str, result: dict[str, Any]) -> d
     """
     rows = result.get("rows") or {}
     state = result.get("state")
-    partial = bool(state and state != "ok")
+    partial = bool(state and state != "ok") or bool(result.get("partial"))
     now = datetime.now(_TZ_CST).isoformat(timespec="seconds")
     doc = {"_id": date, "date": date, "source": "kpl_direct_morning_bidding",
            "rows": rows, "n_rows": len(rows),
@@ -129,6 +201,7 @@ def persist_morning_bidding_raw(db: Any, date: str, result: dict[str, Any]) -> d
            "time": result.get("time"), "status": result.get("status"),
            "state": state, "partial": partial,
            "truncated": bool(result.get("truncated")),
+           "tabs": result.get("tabs") or {}, "tabCounts": result.get("tabCounts") or {},
            "attempts": result.get("attempts") or [],
            "fetchedAt": now, "updatedAt": now}
     db[COLLECTION_MBL_RAW].replace_one({"_id": date}, doc, upsert=True)
@@ -191,7 +264,8 @@ def collect_mbl_frame_series(db: Any, date: str, now: Any = None) -> dict[str, A
                 "frames": len(frames)}
     raw_rows = [r["raw"] for r in res["rows"].values()]
     frame = {"ts": now.isoformat(timespec="seconds"), "n_rows": len(raw_rows),
-             "day": res.get("day"), "rows": raw_rows}
+             "day": res.get("day"), "rows": raw_rows,
+             "tabs": res.get("tabs") or {}, "tabCounts": res.get("tabCounts") or {}}
     db[COLLECTION_MBL_SERIES].update_one(
         {"_id": date},
         {"$set": {"date": date, "updatedAt": now.isoformat(timespec="seconds")},
@@ -222,63 +296,11 @@ COLLECTION_AUCTION_MATCHED = "kpl_auction_matched"
 
 
 def fetch_auction_matched_list(page_size: int = 100, max_pages: int = MAX_PAGES) -> dict[str, Any]:
-    """MorningBiddingList 撮合后分页拉全量（App 源码默认参数；rows<page_size 即末页）。
+    """MorningBiddingList 撮合后多页签并集拉全量（rows<page_size 即末页）。
 
-    2026-11-20 定案：原 DaBanList&Type=7&PidType=8 为幻影参数（水印占位行），
-    真源=竞价页 MorningBiddingList（PidType=0 Type=4 Order=1，与 MBL 窗内采集同合同）。
-    失败结构化返回。
+    与 MBL 窗内采集同合同（多页签并集）；带行键守卫拒收水印占位行。失败结构化返回。
     """
-    all_rows: dict[str, dict] = {}
-    attempts: list[dict] = []
-    meta: dict[str, Any] = {}
-    truncated = False
-    for page in range(max_pages):
-        index = page * page_size
-        params = _base_params()
-        params.update({"a": "MorningBiddingList", "c": "HomeDingPan", "Type": 4,
-                       "PidType": 0, "Order": 1, "st": page_size, "Index": index})
-        try:
-            data = _post(KBL_MBL_HOST, params)
-        except Exception as exc:  # noqa: BLE001 — 红线 9：结构化记录不重试
-            attempts.append({"index": index, "state": f"http_error:{type(exc).__name__}"})
-            return {"state": f"http_error:{type(exc).__name__}", "rows": all_rows,
-                    "n_rows": len(all_rows), "pages": page, "attempts": attempts,
-                    "message": str(exc)[:120]}
-        errcode = data.get("errcode")
-        if errcode is not None and errcode not in (0, "0"):
-            attempts.append({"index": index, "state": f"kpl_errcode:{errcode}"})
-            return {"state": f"kpl_errcode:{errcode}", "rows": all_rows,
-                    "n_rows": len(all_rows), "pages": page, "attempts": attempts,
-                    "message": str(data.get("msg") or "")[:120]}
-        rows_raw = data.get("info")
-        if not isinstance(rows_raw, list):
-            rows_raw = data.get("list")   # 同族回退键（fail-visible 记录）
-        if not isinstance(rows_raw, list):
-            attempts.append({"index": index, "state": "parse_error:info_not_list"})
-            return {"state": "parse_error:info_not_list", "rows": all_rows,
-                    "n_rows": len(all_rows), "pages": page, "attempts": attempts}
-        page_rows = parse_mbl_rows(rows_raw)
-        # 行键守卫（2026-11-20 探针实证留存的防御）：错误端点/参数形态可能返回
-        # 水印占位行（37 列全 "kaipanla.com"，parse 后键="la.com"）——非 6 位数字码
-        # 行一律拒收（fail-visible 结构化，不写垃圾进终值权威档）。
-        valid_rows = {c: r for c, r in page_rows.items()
-                      if len(c) == 6 and c.isdigit()}
-        if rows_raw and not valid_rows:
-            attempts.append({"index": index, "state": "parse_error:no_valid_code_rows",
-                             "n_raw": len(rows_raw),
-                             "sample": str(rows_raw[0])[:120]})
-            return {"state": "parse_error:no_valid_code_rows", "rows": {},
-                    "n_rows": 0, "pages": len(attempts), "attempts": attempts,
-                    "truncated": False, **meta}
-        all_rows.update(valid_rows)
-        meta = {k: data.get(k) for k in ("day", "time", "status") if data.get(k) is not None}
-        attempts.append({"index": index, "state": "ok", "n_rows": len(valid_rows)})
-        if len(rows_raw) < page_size or not page_rows:
-            break
-    else:
-        truncated = True
-    return {"state": "ok", "rows": all_rows, "n_rows": len(all_rows),
-            "pages": len(attempts), "attempts": attempts, "truncated": truncated, **meta}
+    return _fetch_mbl_union(page_size, max_pages, valid_guard=True, list_fallback=True)
 
 
 def _matched_terminal_rows(rows: dict[str, dict], *,
@@ -476,7 +498,7 @@ def persist_auction_matched(db: Any, date: str, result: dict[str, Any],
     price_valid = bool(result.get("priceValid", True))
     rows = _matched_terminal_rows(result.get("rows") or {}, price_valid=price_valid)
     state = result.get("state")
-    partial = bool(state and state != "ok")
+    partial = bool(state and state != "ok") or bool(result.get("partial"))
     now = datetime.now(_TZ_CST).isoformat(timespec="seconds")
     doc = {"_id": date, "date": date, "source": "kpl_mbl_postmatch_terminal",
            "mode": result.get("mode") or "direct_fetch",

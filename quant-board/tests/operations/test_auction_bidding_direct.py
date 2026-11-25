@@ -69,9 +69,82 @@ def test_fetch_pagination_until_short_page(monkeypatch):
 
     monkeypatch.setattr(M, "_post", fake_post)
     res = M.fetch_morning_bidding_list()
-    assert res["state"] == "ok" and res["n_rows"] == 114 and res["pages"] == 2
-    assert calls == [0, 100], "Index 按页长偏移"
+    n_tabs = len(M.MBL_TABS)
+    assert res["state"] == "ok" and res["n_rows"] == 114, "跨页签同码去重"
+    assert res["pages"] == 2 * n_tabs
+    assert calls == [0, 100] * n_tabs, "每页签内 Index 按页长偏移"
     assert res["day"] == "2026-11-17"
+
+
+def test_fetch_multi_tab_union_keeps_dropped_leader(monkeypatch):
+    """炸板/撤单龙头掉出涨停委买页签后仍留撮合成交页签 → 并集不得漏。"""
+    def fake_post(url, params):
+        pid = params["PidType"]
+        if pid == 0:      # 涨停委买：龙头已掉出
+            return {"errcode": "0", "info": [_row("603030")]}
+        if pid == 1:      # 撮合成交>2000w：龙头仍在
+            return {"errcode": "0", "info": [_row("600814")]}
+        return {"errcode": "0", "info": []}
+    monkeypatch.setattr(M, "_post", fake_post)
+    res = M.fetch_morning_bidding_list()
+    assert res["state"] == "ok"
+    assert set(res["rows"]) == {"603030", "600814"}, "掉出涨停委买的龙头由撮合成交页签保留"
+    assert res["tabs"]["600814"] == [1] and res["tabs"]["603030"] == [0]
+    assert res["tabCounts"][0] == 1 and res["tabCounts"][1] == 1
+
+
+def test_mbl_frame_persists_tab_membership(monkeypatch):
+    """落帧携带页签成员资格/计数（前端勾选过滤供数）。"""
+    import datetime as dt
+    db = _fake_series_db()
+    monkeypatch.setattr(M, "fetch_morning_bidding_list", lambda **k: {
+        "state": "ok", "n_rows": 1, "day": "2026-11-25",
+        "rows": {"600814": {"code": "600814", "raw": [1]}},
+        "tabs": {"600814": [1]}, "tabCounts": {0: 0, 1: 1}})
+    out = M.collect_mbl_frame_series(db, "2026-11-25", dt.datetime(2026, 11, 25, 9, 26, 0))
+    assert out["state"] == "ok"
+    fr = db.docs["2026-11-25"]["frames"][0]
+    assert fr["tabs"] == {"600814": [1]} and fr["tabCounts"][1] == 1
+
+
+def test_fetch_union_partial_flag_on_tab_failure(monkeypatch):
+    """任一页签失败 + 其余 ok → partial=true（不冒充全量）。"""
+    def fake_post(url, params):
+        if params["PidType"] == 3:
+            raise RuntimeError("tab3 boom")
+        return {"errcode": "0", "info": [_row("600001")]}
+    monkeypatch.setattr(M, "_post", fake_post)
+    res = M.fetch_morning_bidding_list()
+    assert res["state"] == "ok" and res["partial"] is True
+
+
+def test_fetch_partial_tab_failure_fail_visible(monkeypatch):
+    """单页签失败不阻断其余页签（结构化留痕），错误进 attempts 留痕。"""
+    def fake_post(url, params):
+        if params["PidType"] == 1:
+            raise RuntimeError("tab1 boom")
+        return {"errcode": "0", "info": [_row("603030")]}
+    monkeypatch.setattr(M, "_post", fake_post)
+    res = M.fetch_morning_bidding_list()
+    assert res["state"] == "ok" and "603030" in res["rows"]
+    assert any(a.get("tab") == 1 and a["state"].startswith("http_error")
+               for a in res["attempts"])
+
+
+def test_collect_partial_tab_failure_marks_partial(monkeypatch):
+    """页签粒度部分失败：整体 ok 仍打 partial=true（自愈槽可重采补齐）。"""
+    db = FakeMblDb()
+
+    def fake_post(url, params):
+        if params["PidType"] == 1:
+            raise RuntimeError("tab1 boom")
+        return {"errcode": "0", "info": [_row("603030")]}
+
+    monkeypatch.setattr(M, "_post", fake_post)
+    out = M.collect_auction_bidding_direct(db, "2026-11-17")
+    assert out["state"] == "ok" and out["persistState"]["partial"] is True
+    doc = db.docs["2026-11-17"]
+    assert doc["partial"] is True and doc["n_rows"] >= 1
 
 
 def test_fetch_http_error_structured(monkeypatch):
@@ -180,7 +253,8 @@ def test_fetch_truncated_flag_on_page_exhaustion(monkeypatch):
     monkeypatch.setattr(M, "_post", lambda u, p: {
         "errcode": "0", "info": [_row(f"60{i:04d}") for i in range(100)]})
     res = M.fetch_morning_bidding_list()
-    assert res["state"] == "ok" and res["pages"] == M.MAX_PAGES and res["truncated"] is True
+    assert res["state"] == "ok" and res["pages"] == M.MAX_PAGES * len(M.MBL_TABS)
+    assert res["truncated"] is True
     # 正常末页 → truncated=False
     monkeypatch.setattr(M, "_post", lambda u, p: {
         "errcode": "0", "info": [_row("600001")]})
@@ -205,7 +279,7 @@ def test_collect_partial_rows_persisted_with_marker(monkeypatch):
     assert out["persistState"]["partial"] is True
     doc = db.docs["2026-11-17"]
     assert doc["partial"] is True and doc["state"] == "http_error:RuntimeError"
-    assert doc["n_rows"] == 100 and doc["pages"] == 1
+    assert doc["n_rows"] == 100 and doc["pages"] == 2 * len(M.MBL_TABS)
     assert doc["rows"]["600000"]["code"] == "600000", "首页部分数据保留在 partial 档"
 
 
@@ -246,8 +320,10 @@ def test_fetch_matched_mbl_params_and_info_key(monkeypatch):
     seen = {}
 
     def fake_post(url, params):
-        seen.update(params)
-        return {"errcode": "0", "info": [_row("603324")], "day": "2026-11-19"}
+        if params["PidType"] == 0:
+            seen.update(params)
+            return {"errcode": "0", "info": [_row("603324")], "day": "2026-11-19"}
+        return {"errcode": "0", "info": []}
 
     monkeypatch.setattr(M, "_post", fake_post)
     res = M.fetch_auction_matched_list()
@@ -334,13 +410,13 @@ def _patch_run(monkeypatch, db, dates):
 
 
 def test_run_matched_once_single_call_and_persist(monkeypatch):
-    """review B1/M5：多个缺档日也只发 1 次请求（目标=最近缺档日），当日命中即落库。"""
+    """多个缺档日也只直采 1 次（页签并集请求，目标=最近缺档日），当日命中即落库。"""
     db = FakeMatchedDb()
     db.docs["2026-11-18"] = {"_id": "2026-11-18", "rows": {}}   # 昨日已有档
     calls = _patch_run(monkeypatch, db, ["2026-11-17", "2026-11-18", "2026-11-19"])
     from backend.operations import schedule as S
     out = S.run_auction_matched_once(today="2026-11-19")
-    assert len(calls) == 1, "1 发/日：缺档多个也只外呼 1 次"
+    assert len(calls) == len(M.MBL_TABS), "1 次直采/日（多页签）：缺档多个也只直采 1 次"
     assert out["ok"] is True and out["matchedDays"][0]["state"] == "ok"
     assert "2026-11-19" in db.docs and db.docs["2026-11-19"]["day"] == "2026-11-19"
     assert "2026-11-17" not in db.docs, "更早缺档日不写错档（端点补不了，走 TDX 应急）"
@@ -353,7 +429,7 @@ def test_run_matched_once_stale_missing_no_pollution(monkeypatch):
     calls = _patch_run(monkeypatch, db, ["2026-11-18", "2026-11-19"])
     from backend.operations import schedule as S
     out = S.run_auction_matched_once(today="2026-11-19")
-    assert len(calls) == 1
+    assert len(calls) == len(M.MBL_TABS)
     assert out["ok"] is True and out["matchedDays"][0]["state"] == "day_mismatch"
     assert set(db.docs) == {"2026-11-19"}, "不把 11-19 数据错标成 11-18"
 
@@ -380,12 +456,12 @@ def test_run_matched_once_partial_refetch_only_with_flag(monkeypatch):
     out = S.run_auction_matched_once(today="2026-11-19")
     assert calls == [] and out["state"] == "no_missing", "早盘槽不动 partial 档"
     out2 = S.run_auction_matched_once(today="2026-11-19", refresh_partial=True)
-    assert len(calls) == 1 and out2["ok"] is True, "16:10 自愈槽重采 partial"
+    assert len(calls) == len(M.MBL_TABS) and out2["ok"] is True, "16:10 自愈槽重采 partial"
     assert db.docs["2026-11-19"]["partial"] is False, "覆写后好档"
     calls.clear()
     db.docs["2026-11-19"] = {"_id": "2026-11-19", "rows": {}, "truncated": True}
     S.run_auction_matched_once(today="2026-11-19", refresh_partial=True)
-    assert len(calls) == 1, "truncated 档同规重采"
+    assert len(calls) == len(M.MBL_TABS), "truncated 档同规重采"
     calls.clear()
     S.run_auction_matched_once(today="2026-11-19", refresh_partial=True)
     assert calls == [], "完好档零外呼"
@@ -403,7 +479,7 @@ def test_run_matched_once_today_not_in_calendar_still_targeted(monkeypatch):
         calls.append(params),
         {"errcode": "0", "info": [_row("603324")], "day": "2026-11-20"})[1])
     out = S.run_auction_matched_once(today="2026-11-20")
-    assert len(calls) == 1
+    assert len(calls) == len(M.MBL_TABS)
     assert out["matchedDays"][0]["date"] == "2026-11-20"
     assert out["matchedDays"][0]["state"] == "ok"
     assert "2026-11-20" in db.docs, "当日缺档直采落库"
@@ -476,7 +552,7 @@ def test_collect_matched_projection_pre_match_falls_through(monkeypatch):
         {"errcode": "0", "info": [_row("603324")], "day": "2026-11-20"})[1])
     db = FakeRawDb(_raw_doc("2026-11-20", "2026-11-20T09:24:50+08:00"))
     out = M.collect_auction_matched_direct(db, "2026-11-20")
-    assert len(calls) == 1 and out["mode"] == "direct_fetch"
+    assert len(calls) == len(M.MBL_TABS) and out["mode"] == "direct_fetch"
     assert db.docs["2026-11-20"]["mode"] == "direct_fetch"
 
 
@@ -502,7 +578,7 @@ def test_collect_matched_projection_day_mismatch_falls_through(monkeypatch):
     raw = _raw_doc("2026-11-19", "2026-11-19T09:26:20+08:00")
     db = FakeRawDb(raw)
     out = M.collect_auction_matched_direct(db, "2026-11-20")
-    assert len(calls) == 1 and out["state"] == "ok"
+    assert len(calls) == len(M.MBL_TABS) and out["state"] == "ok"
     assert db.docs["2026-11-20"]["mode"] == "direct_fetch"
 
 
@@ -576,7 +652,7 @@ def test_collect_matched_gate_no_frame_direct_fallback(monkeypatch):
     monkeypatch.setattr(M, "_post", fake_post)
     db = FakeFrameDb(frames=[_frame("2026-11-20T09:24:29+08:00")])
     out = M.collect_auction_matched_gate(db, "2026-11-20")
-    assert len(calls) == 1 and out["mode"] == "direct_fetch"
+    assert len(calls) == len(M.MBL_TABS) and out["mode"] == "direct_fetch"
     assert db.docs["2026-11-20"]["mode"] == "direct_fetch"
 
 

@@ -279,7 +279,7 @@ async function kplFetchBreadthHist(date){
 const AT = {doc: null, dates: [], nameMiss: 0, boardMiss: 0, boardMeta: null, unmapped: [], rootMeta: null,
             prevPctMiss: 0, priceMiss: 0, trialState: null,
             loading: false, error: null, fb: null, seq: 0, pollTimer: null,
-            sel: '', stockPage: 0, poolOnly: false, amtOnly: false, lastOnly: false, listView: 'trial', boardSort: {key: 'amt', dir: -1}, stockSort: {key: 'maxN', dir: -1},
+            sel: '', stockPage: 0, tabFilter: [], amtOnly: false, lastOnly: false, listView: 'trial', boardSort: {key: 'amt', dir: -1}, stockSort: {key: 'maxN', dir: -1},
             codeBoards: {}, jy: {doc: null, error: null, fb: null}};
 function atCode6(c){ const m = String(c || '').match(/(\d{6})\s*$/); return m ? m[1] : ''; }
 function atCanonical(n){ const m = (AT.rootMeta && AT.rootMeta.aliasMap) || {}; return m[String(n || '').trim()] || String(n || '').trim(); }
@@ -508,6 +508,32 @@ function frzPin(tbl, cols){
 }
 // 在池判定只看 end_time（≥09:25 归一 09:25:00=在池至撮合；早于=掉池时刻）
 function atMblInPool(r){ return String(r.end_time || '') === '09:25:00'; }
+// App 同款五页签（PidType）：默认不勾=显示多页签并集全集；勾选=只显示所选页签跟踪的个股。
+const MBL_TAB_DEFS = [
+  {id: 0, label: '涨停委买'},
+  {id: 1, label: '撮合成交>2000w'},
+  {id: 2, label: '近期热门股'},
+  {id: 3, label: '主力净额>1000w'},
+  {id: 4, label: '竞价砸盘'},
+];
+function atToggleTab(id, on){
+  const s = new Set(AT.tabFilter);
+  if (on) s.add(id); else s.delete(id);
+  AT.tabFilter = [...s];
+  AT.stockPage = 0; atRender();
+}
+function atRenderTabFilters(){
+  const el = $('atTabFilters'); if (!el) return;
+  const counts = (AT.doc && AT.doc.mblTabCounts) || {};
+  const has = Object.keys(counts).length > 0;
+  if (!has && AT.tabFilter.length) AT.tabFilter = [];   // 无成员数据日重置勾选，防禁用态下过滤器吞全量
+  el.innerHTML = MBL_TAB_DEFS.map(t => {
+    const on = AT.tabFilter.includes(t.id);
+    const n = counts[t.id];
+    const cnt = has ? (n == null ? 0 : n) : null;
+    return `<label class="kpl-sub" style="display:inline-flex;gap:4px;align-items:center;font-weight:400;cursor:pointer" title="${has ? '勾选只显示该页签跟踪的个股；不勾选=显示全部页签并集' : '当日无页签成员数据（历史帧未采集页签）'}"><input type="checkbox" ${on ? 'checked' : ''} ${has ? '' : 'disabled'} onchange="atToggleTab(${t.id}, this.checked)">${esc(t.label)}${cnt == null ? '' : `<span class="kpl-uni">${cnt}</span>`}</label>`;
+  }).join('');
+}
 function atAcceptCls(v, r){
   if (v == null) return '';
   if (v >= 10 && v <= 30 && r.jjAmtN != null && r.jjAmtN > 20000000) return 'kpl-up';
@@ -569,6 +595,7 @@ async function atLoad(){
 const AT_PCT_TIP = '竞价涨幅＝试盘结束时点的匹配涨幅：09:25 结束为撮合冻结值；09:20 前结束为撤单前的时点值。';
 function atRender(){
   if (STATE.view !== 'kpltrial') return;
+  atRenderTabFilters();
   const model = atBoardModel();
   const q = String(($('atPlateSearch') || {}).value || '').trim().toLowerCase();
   const sq = String(($('atStockSearch') || {}).value || '').trim().toLowerCase();
@@ -635,7 +662,7 @@ function atRender(){
   if (sq) rightRows = rightRows.filter(r =>
     kplStockHit(r.name, r.code, sq)
     || String(((AT.codeBoards[r.code6] || []).join('·')) || '').toLowerCase().includes(sq));
-  if (AT.poolOnly) rightRows = rightRows.filter(atMblInPool);
+  if (AT.tabFilter.length) rightRows = rightRows.filter(r => (r.mblTabs || []).some(t => AT.tabFilter.includes(t)));
   if (AT.amtOnly) rightRows = rightRows.filter(r => atNum(r.jj_amount) > 3000 * 10000);   // 未公布(null)不入选
   if (AT.lastOnly) rightRows = rightRows.filter(r => atNum(r.last_amount) > 2000 * 10000);
   $('atStockTitle').textContent = sel === '__noboard__' ? '未分板块'
@@ -731,7 +758,7 @@ function atRender(){
   }
   $('atStockTable').innerHTML = decorated.length ? html + '</tbody>'
     : '<tbody><tr><td class="empty">' + (sq ? '无匹配个股（搜索词无命中）'
-      : AT.doc ? ((sel && sel !== '__noboard__' && !rightRows.length) ? (AT.poolOnly ? '该板块今日无「MBL在池」个股（可取消勾选查看全部）' : '该板块今日无试盘个股（板块存在但成员未出涨停价试盘单）') : (AT.poolOnly ? '当日无「MBL在池」个股（掉池/榜外行已被过滤，可取消勾选查看全部）' : '试盘列表为空（当日全市场无试盘个股属合法事实）'))
+      : AT.doc ? ((sel && sel !== '__noboard__' && !rightRows.length) ? (AT.tabFilter.length ? '该板块今日无所选页签跟踪的个股（可取消勾选查看全部）' : '该板块今日无试盘个股（板块存在但成员未出涨停价试盘单）') : (AT.tabFilter.length ? '当日无所选页签跟踪的个股（可取消勾选查看全部）' : '试盘列表为空（当日全市场无试盘个股属合法事实）'))
       : '等待试盘日档到流') + '</td></tr></tbody>';
   frzPin($('atStockTable'), [0, 1]);   // 冻结 代码+名称
   const d = AT.doc || {};

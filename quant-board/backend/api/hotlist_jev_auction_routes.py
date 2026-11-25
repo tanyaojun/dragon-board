@@ -551,12 +551,36 @@ def get_auction_trial(date: str | None = None) -> dict[str, Any]:
                     n_price_miss += 1
         except Exception as exc:  # noqa: BLE001 — 补全失败不阻断主读口（fail-visible）
             quote_err = f"{type(exc).__name__}: {exc}"
+        # MBL 页签成员资格（对齐 App 多页签勾选过滤）：跨帧并集=该股曾被哪些
+        # 页签跟踪；历史帧无 tabs 字段→缺席（不伪装在池），读取异常结构化留痕。
+        mbl_tabs: dict[str, set] = {}
+        mbl_tabs_err: str | None = None
+        try:
+            from backend.operations.auction_bidding_direct import COLLECTION_MBL_SERIES
+            mdoc = db[COLLECTION_MBL_SERIES].find_one({"_id": served}) or {}
+            for fr in (mdoc.get("frames") or []):
+                for c6, tids in (fr.get("tabs") or {}).items():
+                    mbl_tabs.setdefault(str(c6)[-6:], set()).update(tids or [])
+        except Exception as exc:
+            mbl_tabs_err = f"{type(exc).__name__}: {exc}"
+            mbl_tabs = {}
+        for c, r in named_rows.items():
+            tids = mbl_tabs.get(str(c)[-6:])
+            if tids:
+                r["mblTabs"] = sorted(tids)
+        mbl_tab_counts: dict[int, int] = {}
+        for tids in mbl_tabs.values():
+            for t in tids:
+                mbl_tab_counts[t] = mbl_tab_counts.get(t, 0) + 1
         # 档元数据：序列 updated_at 作档龄（单主链，无历史 envelope）
         sdoc = db[COLLECTION_SERIES].find_one({"_id": served}, {"ticks": 0}) or {}
         doc = {"tradingDate": served, "source": "kpl_bidding_series_derived",
                "state": "ok", "savedAt": sdoc.get("updated_at"),
                "nRows": len(rows)}
         doc["rows"] = named_rows
+        doc["mblTabCounts"] = mbl_tab_counts
+        if mbl_tabs_err:
+            doc["mblTabsError"] = mbl_tabs_err
         result: dict[str, Any] = {"ok": True, "dates": dates, "doc": doc,
                                   "trialState": trial_state,
                                   "prevPctMissCount": n_prev_miss,
