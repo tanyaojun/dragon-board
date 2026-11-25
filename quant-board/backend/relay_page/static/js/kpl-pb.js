@@ -11,7 +11,7 @@ const PB = {sections: [], day: null, state: null, mode: 'realtime', error: null,
             secSort: {col: 2, dir: -1},  // 左表客户端排序：默认竞价爆量降序（App 同款）
             stocks: [], stockCount: 0, hasMore: false, stockLoading: false, stockSeq: 0,
             stocksKey: '', stocksStale: false, lastStockErrorLogged: '',
-            vipLocked: false, stockError: null};
+            vipLocked: false, stockError: null, stockSource: '', stockArchivedAt: ''};
 const PB_COL_NAMES = {2: '竞价爆量', 3: '异动金额', 5: '主力净额'};
 // 右表列定义：key=字段名 label=列名 serverType=服务端排序列（资产 PlateBiddingDynamicQuota）
 const PB_STOCK_COLS = [
@@ -51,7 +51,14 @@ function pbPollTick(){
   if (!PB.loading) pbLoad();
   if (!PB.stockLoading && PB.sel) pbLoadStocks();
 }
-function pbDateChange(){ PB.sel = ''; PB.selName = ''; PB.stocks = []; pbLoad(true); }
+function pbDateChange(){
+  // 选「今天」=实时语义（App 日期切换仅历史日，上游对 Day=今天拒答）：归一化回实时
+  const v = ($('pbDate').value || '').trim();
+  if (v && pbIsToday()) $('pbDate').value = '';
+  PB.sel = ''; PB.selName = ''; PB.stocks = [];
+  PB.stockError = null; PB.hasMore = false; PB.stocksKey = ''; PB.stocksStale = false;
+  pbLoad(true);
+}
 function pbBackToLatest(){ $('pbDate').value = ''; PB.sel = ''; PB.selName = ''; PB.stocks = []; pbLoad(true); }
 async function pbLoad(force){
   // force=true：用户切日期/回最新强制重拉（在途旧响应靠 seq 丢弃，不静默吞掉切日请求）
@@ -184,6 +191,8 @@ async function pbLoadStocks(append, force){
   PB.stockLoading = false;
   PB.stockError = (r && (r.ok === false || r.degraded)) ? (r.reason || '读口降级') : null;
   PB.vipLocked = !!(r && r.vip_locked);
+  PB.stockSource = (r && r.source) || '';
+  PB.stockArchivedAt = (r && r.archived_at) || '';
   if (PB.stockError && window.sbLog && PB.lastStockErrorLogged !== PB.stockError){
     sbLog('error', '[板块竞价·个股] ' + PB.stockError);
     PB.lastStockErrorLogged = PB.stockError;
@@ -210,9 +219,14 @@ function pbRenderStocks(){
   $('pbStats').textContent = '板块竞价';
   $('pbMoreBtn').style.display = PB.sel && PB.hasMore && !PB.stockLoading ? '' : 'none';
   const lock = PB.vipLocked || PB.state === 0;
+  const hist = !pbIsToday();
+  const archTag = hist && PB.stockSource === 'archive' && PB.stockArchivedAt
+    ? ` · 归档 ${String(PB.stockArchivedAt).slice(11, 16)}`
+    : (hist && PB.stockSource === 'upstream' ? ' · 上游无历史归档' : '');
   $('pbStockTitle').textContent = (PB.sel ? `${PB.selName} · 竞价个股` : '点左侧板块查看竞价个股')
     + (lock ? ' · VIP锁(State=0)' : '')
-    + (PB.stocksStale ? ' · 刷新失败，展示上次快照' : '');
+    + (PB.stocksStale ? ' · 刷新失败，展示上次快照' : '')
+    + archTag;
   const sq = ($('pbStockSearch').value || '').trim().toLowerCase();
   let rows = PB.stocks.slice();
   if (sq) rows = rows.filter(r => kplStockHit(r.name, r.stock_id, sq)
@@ -245,7 +259,9 @@ function pbRenderStocks(){
     : PB.stockLoading && !rows.length ? '加载中…'
     : PB.stockError ? '读口降级：' + PB.stockError
     : lock ? 'VIP 锁（State=0，上游仅回模糊名单）'
-    : (rows.length ? '' : (sq ? '无匹配个股（搜索词无命中）' : '该板块暂无竞价个股（金额档过滤或竞价未开始）'));
+    : (rows.length ? ''
+    : hist && PB.stockSource === 'upstream' ? '该日无自建归档（上游不提供历史个股，归档由盘中轮询累积）'
+    : (sq ? '无匹配个股（搜索词无命中）' : '该板块暂无竞价个股（金额档过滤或竞价未开始）'));
   $('pbStockTable').innerHTML = rows.length ? html + '</tbody>'
     : `<tbody><tr><td class="empty">${esc(emptyMsg)}</td></tr></tbody>`;
 }

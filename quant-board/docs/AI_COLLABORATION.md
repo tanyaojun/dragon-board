@@ -358,6 +358,12 @@ v3 + 审计 `2026-09-30-emotion-score-audit.md` + 校准 `2026-09-30-emotion-sco
   「竞价异动数据计算中」）/降级全部如实透出（错误/降级/VIP 锁走底部日志条与右表标题，
   状态栏固定四字「板块竞价」——用户裁决）。实弹与 App 同屏逐字段一致；合同唯一来源
   kpl-socket README §十四；全 mock 测试 31 用例。
+- **板块竞价个股历史=自建日档（2026-11-25）**：上游 GetBKJJBL 无历史归档（apphis+Day
+  任意历史日空 List，App 源码证明历史请求逐参一致，实测定案）；历史回放读
+  `kpl_plate_bidding_stocks` 日档（`kpl_plate_bidding_archiver.py`：服务层实时读
+  archive-on-read + 交易日 09:26 全市场扫盘/09:36 补漏，档内重过滤/重排序/翻页，
+  缺档回退上游如实标注 source）。前端右表历史模式标注「归档 HH:MM」或
+  「该日无自建归档」。
 - **实时无 2103 快照 → 本地存档回退（2026-11-08 现场修复）**：【炸板池/跌停池】实时模式的
   「暂无板块 / 等待 2103 快照到流」+ 状态栏 ×22 `no_daban_list_snapshot(pid_type=2)`。排查结论：
   数据集**有**数据（`kpl_daban_pool._id=2026-11-06` 的 zb_items=14/dt_items=15/bid_items=175），

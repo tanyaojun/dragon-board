@@ -217,6 +217,15 @@ async def on_startup() -> None:
             get_daban_pool_archiver().start()
         except Exception:
             logger.exception("daban pool archiver startup failed; continue startup")
+        # 板块竞价个股日档扫盘（交易日 09:26 全市场一轮 + 09:36 补漏；上游 GetBKJJBL
+        # 无历史归档，历史回放靠自建档；archive-on-read 在服务层实时读内顺带写）。
+        try:
+            from backend.services.kpl_plate_bidding_archiver import (
+                get_plate_bidding_archiver)
+
+            get_plate_bidding_archiver().start()
+        except Exception:
+            logger.exception("plate bidding archiver startup failed; continue startup")
     # KPL 题材个股人气缓存（2026-09 热度口径 = KPL 人气总和，tck2.js）：后台线程
     # 每 10 分钟全量刷新，启动即预热一轮。best-effort：失败不阻断启动，
     # 题材热度缺失会以 kpl_hotness_unavailable 标记暴露在前端。
@@ -367,6 +376,13 @@ async def on_shutdown() -> None:
     from backend.services.kpl_daban_archiver import close_daban_pool_archiver
 
     await close_daban_pool_archiver()
+    try:
+        from backend.services.kpl_plate_bidding_archiver import (
+            close_plate_bidding_archiver)
+
+        await close_plate_bidding_archiver()
+    except Exception:
+        pass
     # KPL 缓存只在 mongodb 模式启动（与 startup 对称）：非 mongo 部署不尝试
     # 停止，避免每次关闭都打印 "kpl hotness shutdown failed" 异常栈（审计 L4）。
     if get_settings().storage_backend == "mongodb":

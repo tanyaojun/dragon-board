@@ -21,6 +21,9 @@
   （1竞价量比/2实际流通/3竞价金额/4竞价涨幅/5竞价净额/6实时涨幅/7竞价换手/10所属板块）；
   Order：App 表头点击切换 0/1，基线 1；Isst/IsLB/IsZT：App 基线 1/0/0。
   State=0 为上游 VIP 锁（App 置模糊名单+解锁蒙层），PC 端如实透出不伪装。
+  上游无个股历史归档（apphis+Day 实测任意历史日空 List），历史回放走自建日档
+  kpl_plate_bidding_stocks（kpl_plate_bidding_archiver.py：archive-on-read +
+  交易日 09:26 扫盘/09:36 补漏，缺档回退上游如实标注）。
 - 全局参数五件套（DeviceID/apiv/PhoneOSNew/VerSion/Red）+ 凭据（UserID/Token）
   走 ``mapping_refresh.KPL_APP_BASE_PARAMS`` 公共出口，仅进请求参数不入库不落日志。
 
@@ -33,6 +36,7 @@ pytest 全 mock HTTP，不发真实请求。
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 import urllib.error
@@ -41,6 +45,8 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode
 
 from backend.services.theme.mapping_refresh import KPL_APP_BASE_PARAMS
+
+_LOG = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT_SECONDS = 15
 _MIN_INTERVAL_SECONDS = 2.0  # 单发间隔纪律（禁连发，kpl_ranking_service 同款）
@@ -243,6 +249,43 @@ def get_plate_bidding_change(date: str = "") -> Dict[str, Any]:
     return payload
 
 
+def _archive_read(plate_id: str, day: str, filter_: int, type_: int, order: int,
+                  index: int, count: int) -> Optional[Dict[str, Any]]:
+    """历史日读档（上游 GetBKJJBL 无历史归档，实测任意历史日空 List）；缺档回 None。"""
+    try:
+        from backend.data.repositories.repository_factory import (
+            get_runtime_mongodb_database)
+        from backend.services.kpl_plate_bidding_archiver import (
+            _apply_archive_query, load_stock_day)
+        row = load_stock_day(get_runtime_mongodb_database(), day, plate_id)
+    except Exception:
+        return None
+    if not row:
+        return None
+    items = _apply_archive_query(row.get("items") or [], filter_, type_,
+                                 order, index, count)
+    return {"ok": True, "plate_id": plate_id, "day": day,
+            "state": row.get("state"), "vip_locked": row.get("state") == 0,
+            "items": items, "source": "archive",
+            "archived_at": row.get("last_ts"),
+            "archive_filter": row.get("filter"), "archive_fetched_at": row.get("first_ts")}
+
+
+def _archive_write(plate_id: str, payload: Dict[str, Any]) -> None:
+    """实时读成功即归档（archive-on-read，页面被浏览的板块随轮询刷新）；
+    归档失败只记日志不阻断读路（历史回放缺档在读侧如实标注，fail-visible）。"""
+    try:
+        from backend.data.repositories.repository_factory import (
+            get_runtime_mongodb_database)
+        from backend.services.kpl_plate_bidding_archiver import archive_stock_snapshot
+        day = payload.get("day") or time.strftime("%Y-%m-%d")
+        if day and payload.get("items"):
+            archive_stock_snapshot(get_runtime_mongodb_database(), day,
+                                   plate_id, payload)
+    except Exception as exc:
+        _LOG.warning("plate_bidding archive write failed plate=%s: %s", plate_id, exc)
+
+
 def get_plate_bidding_stocks(plate_id: str, date: str = "", filter_: int = 1,
                              type_: int = 1, order: int = 1, index: int = 0,
                              count: int = STOCK_COUNT_DEFAULT,
@@ -268,6 +311,12 @@ def get_plate_bidding_stocks(plate_id: str, date: str = "", filter_: int = 1,
     cached = _cached(key)
     if cached is not None:
         return cached
+    if date:
+        archived = _archive_read(plate_id, date, filter_, type_, order, index, count)
+        if archived is not None:
+            archived.update({"filter": filter_, "type": type_, "order": order,
+                             "index": index, "count": count})
+            return archived
     params: Dict[str, Any] = {"a": "GetBKJJBL", "c": "StockBidYiDong",
                               "StockID": plate_id,
                               "filter": filter_, "Type": type_, "Order": order,
@@ -281,7 +330,14 @@ def get_plate_bidding_stocks(plate_id: str, date: str = "", filter_: int = 1,
     payload = parse_stock_payload(data, plate_id)
     payload.update({"filter": filter_, "type": type_, "order": order,
                     "index": index, "count": count})
-    # 空 List 不缓存：同空 payload 纪律，瞬时态不被 TTL 钉住
-    if payload["items"]:
-        _store(key, payload, _HISTORY_TTL_SECONDS if date else _REALTIME_TTL_SECONDS)
+    if not date:
+        payload["source"] = "upstream"
+        # 空 List 不缓存：同空 payload 纪律，瞬时态不被 TTL 钉住
+        if payload["items"]:
+            _store(key, payload, _REALTIME_TTL_SECONDS)
+            _archive_write(plate_id, payload)
+    else:
+        payload["source"] = "upstream"  # 历史回源空 List=上游无归档（实测），如实透出
+        if payload["items"]:
+            _store(key, payload, _HISTORY_TTL_SECONDS)
     return payload

@@ -1901,6 +1901,23 @@ relay_page HTML 守卫 11 + series 压缩日期依赖 1，HEAD worktree 同复�
   计算中」，否则「暂无数据」。`State=0` 为 VIP 锁（App 置模糊名单+解锁蒙层），
   PC 如实透出不伪装。State 字段缺失/空=未知（不判 VIP 锁）；非数值=结构化
   invalid_state 错误（不裸 500）。
+
+- **个股无上游历史归档（2026-11-25 实测定案）**：左表 GetBKJJ_W36 在 apphis 有历史
+  （带 Day 正常返回）；右表 GetBKJJBL 对任意历史日返回干净空 List
+  （`{"List":[],"State":1,"errcode":"0"}`，实测 11-24/11-20/11-13）。反编译源码确认
+  App 历史请求与本服务逐参一致（PlateBiddingPresenterImpl.U + zg.Q/N「日期是否今天」
+  + ox0.Y2 API_HISTORY 域切换），StockBidYiDong 端点族无历史变体——上游不提供
+  板块竞价个股历史。历史回放走自建日档 `kpl_plate_bidding_stocks`
+  （`kpl_plate_bidding_archiver.py`，仿 kpl_daban_pool 先例）：
+  - 写入方 1 archive-on-read：服务层实时个股读成功即按 (交易日,板块) upsert
+    （items 随最新帧刷新、first_ts 保留；归档失败只记日志不阻断读路）；
+  - 写入方 2 竞价后扫盘：交易日 09:26（竞价 09:25 收口）对当日 W36 全部板块
+    filter=0/count=200 全量各取一次 + 09:36 对缺档/空档补扫一次，两轮各一次/日，
+    日预算 ≤90 发（≥2s 间隔纪律内；空 List 也落档=终值无个股，补轮对空档再探）；
+  - 读口：带 date 先读档，档内按请求 filter/Type/Order 重过滤重排序 + 翻页
+    （竞价金额阈值/排序列客户端同语义重算），返回 source=archive+archived_at；
+    缺档回退上游 apphis（如实空 List + source=upstream），前端右表标题/空态
+    分别标注「归档 HH:MM」/「该日无自建归档」。
 - **板块竞价个股**：POST `c=StockBidYiDong&a=GetBKJJBL`，参数
   `StockID/filter/Type/Order/Isst/IsLB/IsZT/Index/STAT_SDK_TYPE`
   （**STAT_SDK_TYPE=页大小**：App 翻页 Y(i,20) 与可见窗重请求 fb() 两处同款，
