@@ -727,3 +727,39 @@ group_size}）单源判定口径：
   状态重判 injected（corpusFrozen=True 保语料）。
 - §3 预登记同步修订（红线 5）；前端值经既有读口 join 流通（无需改渲染）。
 - 影响面 operations 921 passed（trial_derive schema 既有漂移除外）。
+
+## 24. 晨间全量链零写入真凶：formTags None 键致 BSON 拒写（2026-11-25）
+
+### 24.1 病案与误判纠正
+
+晨间竞价龙头链「天天故障」、CLI 单股补跑从不故障。此前误判为 jev 上游间歇故障
+（TLS 重置）+ parse 崩溃——**错**。真凶与 jev 无关：jev 调用成功（板块档 ok），龙头档
+**写库瞬间被 BSON 拒绝**，9 龙头零写入→前端竞价龙头空＝「链不通」。
+
+### 24.2 根因（数据+源码双证）
+
+- 全量 force 重跑复现：`docErrors` 9 股全为 `bson.errors.InvalidDocument: documents
+  must have only string keys, key was None`；`leader_label_s≈4`（写库速败非模型耗时）。
+- 零 jev mock + 拦截 `replace_one` 递归扫描定位唯一 None 键：
+  `corpusState.trialStrengthState.formTags.<None>=172`。
+- 源头 `auction_strength.py`：`state["formTags"]={k:_ft.get(k,0) for k in
+  ("absorb","lock","flee",None)}`——**显式以 None 为键**计未定形态行。BSON 文档键须
+  字符串，None 键致整份龙头档 `replace_one` 拒写。
+- **晨间/CLI 分叉**：晨间全量走新鲜派生→trialStrengthState 含 formTags（None 键）→
+  写库失败；CLI `--codes --force` 复用冻结选择→trialStrengthState=`selection_frozen`
+  （无 formTags）→写库成功。故「只有 CLI 补跑不出故障」。
+- 旧测试全绿因 FakeDb 不做 BSON 编码，None 键漏网。
+
+### 24.3 修复
+
+- `formTags` None 键→字符串 `untagged`（未定形态行计数，业务语义不变）。
+- 新增 `test_roster_state_bson_encodable_no_none_key`：真实 `bson.encode(state)` 守卫
+  （None 键即抛 InvalidDocument）；两处 `formTags[None]` 断言改 `["untagged"]`。
+- 试盘冻结 schema 断言改引 `M._FROZEN_SCHEMA`（随常量不漂移）。
+
+### 24.4 验证
+
+- 零 jev mock 全量：leaderOk=9/9 degraded=0 docErrors={}。
+- **真实 jev 全量重跑**：ok=true leaderOkCount=9/9 degraded=0 docErrors=null，17 档全 ok；
+  DB formTags={absorb:7,lock:6,flee:65,untagged:172}，None 键不存在。
+- auction_strength + auction_leader_label 123 passed。

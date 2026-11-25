@@ -184,7 +184,23 @@ def test_roster_absorb_and_lock_selected():
     assert out[0]["trialStrength"]["formTag"] is None   # form 仅披露照样出榜
     # formTag 保留披露计数（选股退役但打标照算）
     assert state["formTags"]["flee"] == 1 and state["formTags"]["absorb"] == 2
-    assert state["formTags"]["lock"] == 1 and state["formTags"][None] == 1
+    assert state["formTags"]["lock"] == 1 and state["formTags"]["untagged"] == 1
+
+
+def test_roster_state_bson_encodable_no_none_key():
+    """根因回归：formTag=None 计数曾落 None 键→整份龙头档 replace_one 被 BSON 拒写
+    （晨间全量派生链 9 龙头零写入真凶；FakeDb 不做 BSON 编码故旧测试漏网）。
+    state 须可 bson.encode（文档键全字符串），untagged 计数保留。"""
+    import bson
+    db = FakeDb()
+    rows = _form_fixture(db, [
+        ("600101", "absorb", "机器人"),
+        ("600103", "none", "机器人", {"max_amount": 1e9}),
+    ])
+    out, state = AS.trial_strength_roster(db, DATE, rows)
+    assert state["formTags"]["untagged"] == 1
+    assert None not in state["formTags"]
+    bson.encode(state)   # None 键在此抛 InvalidDocument——零写入真凶的精确守卫
 
 
 def test_roster_sorted_by_peak_ratio():
@@ -407,7 +423,7 @@ def test_roster_process_no_terminal_undecidable():
     assert out == []
     assert state["terminalAbsentN"] == 2
     assert state["reason"] == "jj_undecidable_no_terminal"
-    assert state["formTags"][None] == 2
+    assert state["formTags"]["untagged"] == 2
 
 
 def test_roster_terminal_no_covered_absent():

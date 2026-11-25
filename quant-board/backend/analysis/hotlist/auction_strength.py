@@ -441,7 +441,10 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     # 透出供读口/审计面可见，非静默退役）
     state["guardsDisclosureOnly"] = ["saw", "slope", "wash"]
     _ft = Counter(r.get("formTag") for r in rows)
-    state["formTags"] = {k: _ft.get(k, 0) for k in ("absorb", "lock", "flee", None)}
+    # formTag=None（未定形态）计数落字符串键 untagged：BSON 文档键须为字符串，
+    # None 键致整份龙头档 replace_one 拒写（晨间全量派生链写库失败真凶）。
+    state["formTags"] = {("untagged" if k is None else k): _ft.get(k, 0)
+                         for k in ("absorb", "lock", "flee", None)}
     mapped = [r for r in rows if r.get("board")]
     state["mappedN"] = len(mapped)
     state["unmappedN"] = len(rows) - len(mapped)

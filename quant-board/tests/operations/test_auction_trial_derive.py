@@ -953,7 +953,7 @@ def test_load_trial_rows_freeze_readthrough(monkeypatch):
     rows, meta = M.load_trial_rows(db, "2026-11-17")
     assert rows and meta.get("frozen") is True          # 派生照旧 + 冻结成功披露
     fdoc = db["kpl_auction_trial_frozen"].find_one({"_id": "2026-11-17"})
-    assert fdoc and fdoc["tick_n_at_freeze"] == 3 and fdoc["schema"] == 1
+    assert fdoc and fdoc["tick_n_at_freeze"] == 3 and fdoc["schema"] == M._FROZEN_SCHEMA
     calls = []
     orig = M.derive_trial_rows_from_series
     monkeypatch.setattr(M, "derive_trial_rows_from_series",
