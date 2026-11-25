@@ -485,6 +485,9 @@ def run_theme_leader_label_once(today: str | None = None, *,
         return {"ok": False, "date": today,
                 "error": {"code": "theme_leader_timeout",
                           "message": f"timeout {_THEME_LEADER_TIMEOUT_SECONDS}s"}}
+    if proc.stderr and "Traceback" in proc.stderr:
+        _LOG.error("theme leader label 子进程 stderr 含异常堆栈（%s，run 仍 exit 0）：%.2000s",
+                   today, proc.stderr)
     if proc.returncode != 0:
         _LOG.error("theme leader label 子进程退出码 %s（%s）：%.400s",
                    proc.returncode, today, proc.stderr or proc.stdout or "")
@@ -642,6 +645,11 @@ def run_auction_leader_label_once(today: str | None = None, *,
         return {"ok": False, "date": today,
                 "error": {"code": "auction_leader_timeout",
                           "message": f"timeout {_AUCTION_LEADER_TIMEOUT_SECONDS}s"}}
+    # 子进程 stderr 堆栈上浮（2026-11-25 复盘）：单 doc 异常隔离后 run 仍 exit 0，
+    # traceback.print_exc 的 stderr 原被丢弃→晨间个股相全灭真凶不可考；含堆栈即留痕
+    if proc.stderr and "Traceback" in proc.stderr:
+        _LOG.error("auction leader label 子进程 stderr 含异常堆栈（%s，run 仍 exit 0）：%.2000s",
+                   today, proc.stderr)
     if proc.returncode != 0:
         _LOG.error("auction leader label 子进程退出码 %s（%s）：%.400s",
                    proc.returncode, today, proc.stderr or proc.stdout or "")
@@ -665,6 +673,7 @@ def run_auction_leader_label_once(today: str | None = None, *,
             # 板块相/个股相耗时，不再只看 total）
             "timings": result.get("timings"),
             "skippedDeadline": result.get("skippedDeadline"),
+            "docErrors": result.get("docErrors"),
             # C 冻结披露透传（review 2026-11-19）：不透则 run_state.lastResult
             # 看不到冻结态，save_failed 无从在调度审计面暴露（fail-visible）
             "selectionFrozen": result.get("selectionFrozen"),

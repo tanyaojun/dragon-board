@@ -1500,9 +1500,12 @@ def test_label_pool_exception_isolated(env, monkeypatch, capsys):
 
     monkeypatch.setattr(L, "_label_one", fake_label)
     items = [{"row": {"code": c}} for c in ("600100", "600101", "600102")]
-    r = L._label_pool(db, None, DATE, items, "backfill", None, [])
+    errors: dict = {}
+    r = L._label_pool(db, None, DATE, items, "backfill", None, [], errors)
     assert r == [(True, 1), (False, 0), (True, 1)]
     assert "boom" in capsys.readouterr().err   # traceback 留痕 fail-visible
+    # 异常身份进 errors（随 run 结果落 attemptHistory，不依赖 stderr，2026-11-25）
+    assert errors == {"600101": "RuntimeError: boom"}
 
 
 def test_run_dispatch_deadline_skips_all_dispatch(env):
@@ -1533,3 +1536,19 @@ def test_run_backfill_ignores_dispatch_deadline(env):
                 dispatch_deadline_hm="00:00:00")
     assert res["ok"] and len(calls) > 0
     assert res["skippedDeadline"] is None
+
+
+def test_run_doc_errors_persisted_in_result(env, monkeypatch):
+    """单 doc 异常身份进 run 结果 docErrors（→attemptHistory 永久落库）：
+    11-25 晨间个股相全灭真凶不可考（stderr 被丢弃）的根治断言。"""
+    db, calls = env
+
+    def fake_label(db_, col_, date_, b, **kw):
+        if (b.get("row") or {}).get("code") == "603135":
+            raise AttributeError("'str' object has no attribute 'get'")
+        return True, 1
+
+    monkeypatch.setattr(L, "_label_one", fake_label)
+    res = L.run(DATE, confirm_budget=True)
+    assert res["docErrors"] and "603135" in res["docErrors"]
+    assert "AttributeError" in res["docErrors"]["603135"]

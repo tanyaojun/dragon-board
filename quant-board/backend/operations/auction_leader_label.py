@@ -830,10 +830,14 @@ def _dispatch_deadline_ts(hm: str) -> float | None:
 
 def _label_pool(db, col, date: str, items: list[dict], sample_origin: str,
                 deadline_ts: float | None,
-                skipped: list[str]) -> list[tuple[bool, int] | None]:
+                skipped: list[str],
+                errors: dict[str, str] | None = None) -> list[tuple[bool, int] | None]:
     """两相共用有界并发派发（单源）：deadline 前逐 doc 检查（防重试周期拖过
     窗上界）；单 doc 异常隔离 traceback 留痕继续（degraded 计数，run 不弃）。
-    越线未开火 doc 返回 None（不计 degraded——未打标≠降级，skippedDeadline 披露）。"""
+    越线未开火 doc 返回 None（不计 degraded——未打标≠降级，skippedDeadline 披露）。
+    errors（2026-11-25 复盘）：异常身份 {code/board: "ExcType: msg"} 随 run 结果
+    落 attemptHistory——子进程 stderr 在 returncode=0 时被调度层丢弃，11-25 晨间
+    个股相 9 doc 全灭的真凶因此不可考；异常身份进 DB 后不依赖日志即可归因。"""
     if not items:
         return []
     results: list[tuple[bool, int] | None] = [None] * len(items)
@@ -845,8 +849,12 @@ def _label_pool(db, col, date: str, items: list[dict], sample_origin: str,
             return
         try:
             results[i] = _label_one(db, col, date, items[i], sample_origin=sample_origin)
-        except Exception:
+        except Exception as exc:
             traceback.print_exc()
+            if errors is not None:
+                key = str((items[i].get("row") or {}).get("code")
+                          or items[i].get("board") or f"#{i}")
+                errors[key] = f"{type(exc).__name__}: {exc}"[:300]
             results[i] = (False, 0)
 
     n = max(1, min(_label_concurrency(), len(items)))
@@ -1323,12 +1331,13 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     # （_label_pool 单源）；板块相完成后个股相注入判答再派发（依赖序保留）。
     ok_n = degraded_n = tokens = 0
     skipped_deadline: dict[str, list[str]] = {"sectors": [], "leaders": []}
+    doc_errors: dict[str, str] = {}
     deadline_ts = (_dispatch_deadline_ts(dispatch_deadline_hm)
                    if (dispatch_deadline_hm and sample_origin == SAMPLE_ORIGIN_LIVE)
                    else None)
     _label_t0 = time.monotonic()
     sector_results = _label_pool(db, col, date, built_sectors, sample_origin,
-                                 deadline_ts, skipped_deadline["sectors"])
+                                 deadline_ts, skipped_deadline["sectors"], doc_errors)
     timings["sector_label_s"] = round(time.monotonic() - _label_t0, 2)
     for b, res in zip(built_sectors, sector_results):
         if res is None:   # 硬截止越线未开火（skippedDeadline 披露，不计 degraded）
@@ -1355,7 +1364,7 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                 b["sectorJudgmentState"] = "sector_missing"
     _label_t0 = time.monotonic()
     leader_results = _label_pool(db, col, date, built_leaders, sample_origin,
-                                 deadline_ts, skipped_deadline["leaders"])
+                                 deadline_ts, skipped_deadline["leaders"], doc_errors)
     timings["leader_label_s"] = round(time.monotonic() - _label_t0, 2)
     for res in leader_results:
         if res is None:   # 硬截止越线未开火
@@ -1387,7 +1396,10 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
               # 硬截止越线披露（fail-visible：09:30 后不开火，宁缺不拖，2026-11-24）
               "skippedDeadline": (skipped_deadline
                                   if (skipped_deadline["sectors"] or skipped_deadline["leaders"])
-                                  else None)}
+                                  else None),
+              # 单 doc 异常身份（2026-11-25 复盘）：随 attemptHistory 永久落库，
+              # 不依赖子进程 stderr（returncode=0 时被丢弃）即可归因
+              "docErrors": doc_errors or None}
     return result
 
 

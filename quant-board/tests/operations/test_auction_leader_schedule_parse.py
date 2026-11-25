@@ -116,3 +116,18 @@ def test_theme_run_once_subprocess_failure_logs(monkeypatch, caplog):
         out = S.run_theme_leader_label_once("2026-11-24")
     assert out["ok"] is False and out["error"]["code"] == "theme_leader_failed"
     assert any("theme leader label 子进程退出码 2" in r.message for r in caplog.records)
+
+
+def test_run_once_success_surfaces_stderr_traceback(monkeypatch, caplog):
+    """run exit 0 但 stderr 含堆栈（单 doc 隔离吞掉的异常）→ logger.error 上浮
+    launcher 日志（2026-11-25 复盘：原被丢弃致晨间全灭真凶不可考）。"""
+    import subprocess as sp
+
+    stdout = RESULT_MARKER + '{"ok": true, "leaders": 9, "okCount": 9}\n'
+    monkeypatch.setattr(sp, "run", lambda *a, **kw: _FakeProc(
+        returncode=0, stdout=stdout, stderr="Traceback (most recent call last):\nAttributeError: x\n"))
+    monkeypatch.setattr(S, "is_trading_day_cached", lambda d: (True, "test"))
+    with caplog.at_level("ERROR", logger="backend.operations.schedule"):
+        out = S.run_auction_leader_label_once("2026-11-25")
+    assert out["ok"] is True
+    assert any("stderr 含异常堆栈" in r.message for r in caplog.records)

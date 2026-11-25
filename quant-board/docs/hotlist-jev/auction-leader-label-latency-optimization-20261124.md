@@ -74,3 +74,32 @@ lastResult，被 run2 成功覆写（attemptHistory 当时不存在）；②调�
 ②collector_main lifespan `basicConfig(INFO)`（uvicorn 不加 root handler，安全
 生效）——app 层观测不再盲；③attemptHistory（本轮主改动）永久留痕不再覆写。
 四条新测试断言双落点（error.message + caplog）。
+
+## 6. 11-25 晨间实测病案：个股相 9 doc 全灭（真凶待捕获）
+
+现象：09:25:43 槽 run ok=true，但 okCount=7（全板块）、degraded=9、**9 只个股 doc
+零落库**，前端竞价龙头空。attemptHistory/timings 已留痕（新代码生效）。
+
+归因进度（红线 9：不盲猜）：
+- 离线复现（真实 DB 只读 + 假 dispatch/parse）：9/9 通过 → 异常在**真实
+  dispatch/parse/gate 路径**，非 build/注入/写库骨架。
+- 手动重跑（真实 jev，冻结语料同日恢复，预登记包络内）：**9/9 ok**，前端读口
+  `/api/hotlist-jev/auction-leaders` 已恢复 9 只 → 晨间失败为 transient 或
+  时点相关，非确定性代码 bug。
+- **真凶 traceback 不可考**：单 doc 异常隔离把崩溃转成 (False,0)+traceback.print_exc
+  → 子进程 stderr；run exit 0 时调度层原丢弃 stderr → 证据湮灭。
+- 候选假设（未验证，禁据此改方案）：parse_jev_response 对非 dict 答案值
+  `a.get("type")` 可抛 AttributeError（上游瞬时畸形响应）；leader_label_s=3.29
+  与真实调用时延吻合（调用发生后才抛）。
+
+本轮根治（证据链，非方案重设计）：
+1. `_label_pool` 收集异常身份 `errors={code: "ExcType: msg"}` → run 结果
+   `docErrors` → schedule 透传 → **attemptHistory 永久落库**（不依赖 stderr）。
+2. schedule.py 两链：子进程 stderr 含 `Traceback` 即 logger.error 上浮（无论
+   exit code）→ launcher 日志可见。
+3. 新增 3 测试：pool errors 身份、run docErrors 落结果、exit 0 stderr 堆栈上浮。
+
+遗留待裁决（未实施）：晨间全灭后 ok=True 终态→调度不重试→整日需手动恢复。
+09:30 硬截止下 5min 重试落在窗外无效；若加「失败 doc 快速重试（~90s，仍在
+09:30 前）」需改 ok 语义（零 ok 龙头=run 失败）+重试节奏，属调度门控变更，
+按红线须用户裁决。
