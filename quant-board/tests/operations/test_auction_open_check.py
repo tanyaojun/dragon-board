@@ -114,6 +114,17 @@ def test_three_slots_confirmed_budget(env):
     assert db["kpl_api_calls"].docs[DATE]["calls"]["tencent_open_check"] == 3
 
 
+def test_third_slot_tick_margin_within_window(env):
+    """时序裕度回归：第 3 槽 09:31:05 距窗尾 09:32 仅 55s。循环 30s tick 最坏
+    相位（09:31:35 才处理）仍在窗内→ok；旧 60s tick 最坏（09:32:05）越窗→
+    out_of_window 漏第 3 槽（修复前相位依赖缺陷）。"""
+    db, calls = env
+    r = M.run_open_check_once(db, DATE, "09:31:05", now=_now(9, 31, 35))
+    assert r["state"] != "out_of_window" and r["ok"]
+    r2 = M.run_open_check_once(db, DATE, "09:31:05", now=_now(9, 32, 5))
+    assert r2["state"] == "out_of_window"
+
+
 def test_price_broke_open_unconfirmed(env):
     """002420 型崩塌：第 2 帧现价破开盘价×(1-2%) → unconfirmed（不改写 formTag）。"""
     db, calls = env

@@ -812,3 +812,43 @@ group_size}）单源判定口径：
 晨间观测到的两条断链均已根因定位+修复+实证：①打标链 formTags None 键 BSON 拒写
 （§24，真实全量 9/9 ok）；②盘初确认链候选 formTag KeyError（§25，9 候选恢复）。
 同类 bug 已系统扫描，非逐条挤牙膏。
+
+## 26. 三链全面复盘审计（2026-11-25，用户要求一字不漏）
+
+审计范围：竞价龙头打标链 / 竞价试盘采集链 / 盘前投喂确认链，入口→采集→派生→
+打标→写库→读口→确认逐段读穿。按已咬过我们的 bug 类排查（BSON 非法键 / 可选字段
+直接[] / fail-visible 硬门禁 / 写读 schema 漂移 / 时序窗口 / 退役死代码 / 并发幂等）。
+
+### 26.1 新发现第 3 个问题：盘前确认第 3 槽时序裕度不足（已修）
+
+窗 [09:30,09:32)，第 3 槽 09:31:05 距窗尾仅 55s；独立循环原 60s tick，最坏延迟≈60s，
+tick 相位不利时第 3 槽 09:32:0x 才处理→out_of_window 漏观测（相位依赖、非确定）。
+修：循环 sleep 60→30s（＜55s 裕度，最坏相位 09:31:35 处理仍在窗）。
+回归 `test_third_slot_tick_margin_within_window`：09:31:35 处理 ok；09:32:05（旧 60s
+最坏）out_of_window。
+
+### 26.2 逐段审计结论（验证安全，无 bug）
+
+- **试盘采集链**：derive_trial_rows_from_series 全 .get/_f + 结构化 state（series_read_failed/
+  no_series_archive/no_ztbuy_visible/plateSourceError 等），行键均 code 字符串；tick 时效窗
+  [09:15,09:27) 防御 + early/lateTicksFiltered 留痕；_freeze_due（历史首读/当日 09:25:30 地板+
+  静默 15s+09:28 硬兜底）/_save_frozen_trial（replace 幂等 + provenance）/load_trial_rows
+  （schema 校验 + 缓存读写失败透明降级）均 fail-visible。trio 投影 fact["bidding_amount"]
+  直接访问由 _fact_skeleton 合同恒含四键保证（安全）。
+- **打标链**：strength _classify 全 fnum/.get（原料缺 None 不硬判）；trial_strength_roster
+  ts_payload/out 行键均字符串（formTags None 键已删）；_label_one doc 键均字符串
+  （modelAnswers 源自 JSON 恒字符串键，非 Python None 键）；save_frozen_selection
+  fail-visible；子进程调度 stderr Traceback 上浮/超时/结果解析均 fail-visible；读口
+  _row_of 全 .get。
+- **盘前确认链**：独立 task + 槽幂等 + 按日重置；run_open_check_once 窗门/预算/节奏/
+  候选读失败均结构化透出；_judge 有效帧过滤后才会取 price/open（安全）。
+
+### 26.3 本轮三链问题总账（3 个，均已修+实证）
+
+| # | 链 | 真凶 | 修复 | 实证 |
+|---|---|---|---|---|
+| 1 | 打标 | formTags None 键 BSON 拒写 | 删退役死代码 | 真实全量 9/9 ok |
+| 2 | 盘前确认 | 候选 ts[formTag] KeyError | .get | 9 候选恢复+回归 |
+| 3 | 盘前确认 | 第 3 槽 60s tick＞55s 裕度 | sleep 30s | 裕度回归 |
+
+广域 1505 passed（operations+auction_strength+auction_leader_route+snapshot_collector）。

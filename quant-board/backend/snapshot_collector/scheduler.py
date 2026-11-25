@@ -1095,9 +1095,10 @@ async def run_auction_open_check_loop(sched: "SnapshotCollectorScheduler") -> No
     极端时第 3 槽缺席；本循环独立 task（同进程同 DB，单写者不变），打标阻塞
     不再波及观测窗。
 
-    合同原样迁移：60s tick 粒度（同闸门槽模式）；同槽幂等（重启补跑不重发，
-    done 按日重置）；窗门 [09:30,09:32) 与预算 ≤3 发/lastCallAt 节奏门控单源在
-    run_open_check_once（本循环只做槽位决策，窗外零外呼缺席披露不变）。
+    合同原样迁移：30s tick 粒度（第 3 槽 09:31:05 距窗尾 09:32 仅 55s，tick 须
+    ＜55s 保相位不利时仍caught；60s tick 最坏延迟≈60s 会漏第 3 槽）；同槽幂等
+    （重启补跑不重发，done 按日重置）；窗门 [09:30,09:32) 与预算 ≤3 发/lastCallAt
+    节奏门控单源在 run_open_check_once（本循环只做槽位决策，窗外零外呼缺席披露不变）。
     开关仅 AUCTION_OPEN_CHECK_ENABLED（解耦后不再继承 JIUYAN_ENABLED 门）。
     失败下一槽自愈；本层异常只留痕不退出（fail-visible）。"""
     from backend.snapshot_collector.trading_calendar import trading_date_from_ts
@@ -1115,7 +1116,7 @@ async def run_auction_open_check_loop(sched: "SnapshotCollectorScheduler") -> No
             raise
         except Exception:
             logger.exception("auction open check loop tick failed")
-        await asyncio.sleep(60)
+        await asyncio.sleep(30)
 
 
 async def _auction_open_check_tick(sched: "SnapshotCollectorScheduler",
