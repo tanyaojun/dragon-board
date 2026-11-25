@@ -275,11 +275,11 @@ async function kplFetchBreadthHist(date){
 // circulated_value 流通值≠bid 通道 real_float，禁止跨源派生
 // 10≤v≤30 且竞价成交额>2000万 红
 // 全程在池（end_time=09:25:00）黄；其他黑
-// 「只看MBL在池」默认开：仅保留 atMblInPool 行
+// 「只看MBL在池」默认关；竞价成交额>3000万/最终额>2000万筛选默认关
 const AT = {doc: null, dates: [], nameMiss: 0, boardMiss: 0, boardMeta: null, unmapped: [], rootMeta: null,
             prevPctMiss: 0, priceMiss: 0, trialState: null,
             loading: false, error: null, fb: null, seq: 0, pollTimer: null,
-            sel: '', stockPage: 0, poolOnly: true, listView: 'trial', boardSort: {key: 'amt', dir: -1}, stockSort: {key: 'maxN', dir: -1},
+            sel: '', stockPage: 0, poolOnly: false, amtOnly: false, lastOnly: false, listView: 'trial', boardSort: {key: 'amt', dir: -1}, stockSort: {key: 'maxN', dir: -1},
             codeBoards: {}, jy: {doc: null, error: null, fb: null}};
 function atCode6(c){ const m = String(c || '').match(/(\d{6})\s*$/); return m ? m[1] : ''; }
 function atCanonical(n){ const m = (AT.rootMeta && AT.rootMeta.aliasMap) || {}; return m[String(n || '').trim()] || String(n || '').trim(); }
@@ -636,6 +636,8 @@ function atRender(){
     kplStockHit(r.name, r.code, sq)
     || String(((AT.codeBoards[r.code6] || []).join('·')) || '').toLowerCase().includes(sq));
   if (AT.poolOnly) rightRows = rightRows.filter(atMblInPool);
+  if (AT.amtOnly) rightRows = rightRows.filter(r => atNum(r.jj_amount) > 3000 * 10000);   // 未公布(null)不入选
+  if (AT.lastOnly) rightRows = rightRows.filter(r => atNum(r.last_amount) > 2000 * 10000);
   $('atStockTitle').textContent = sel === '__noboard__' ? '未分板块'
     : sel ? sel + '板块' : '全部';
   const decorated = rightRows.map(r => {

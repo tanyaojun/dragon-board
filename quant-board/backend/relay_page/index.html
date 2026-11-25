@@ -366,7 +366,9 @@
             </span>
             <span id="atStockCtrls" style="display:inline-flex;align-items:center;gap:8px;flex:1;flex-wrap:wrap;min-width:0">
               <span class="kpl-sub" id="atStockTitle" style="font-weight:400">个股列表</span>
-              <label class="kpl-sub" style="display:inline-flex;gap:4px;align-items:center;font-weight:400;cursor:pointer" title="只显示竞价全程在池至 09:25 撮合的个股；掉池与榜外个股不显示"><input type="checkbox" id="atPoolOnly" checked onchange="AT.poolOnly=this.checked;AT.stockPage=0;atRender()">MBL在池</label>
+              <label class="kpl-sub" style="display:inline-flex;gap:4px;align-items:center;font-weight:400;cursor:pointer" title="只显示竞价全程在池至 09:25 撮合的个股；掉池与榜外个股不显示"><input type="checkbox" id="atPoolOnly" onchange="AT.poolOnly=this.checked;AT.stockPage=0;atRender()">MBL在池</label>
+              <label class="kpl-sub" style="display:inline-flex;gap:4px;align-items:center;font-weight:400;cursor:pointer" title="仅保留竞价成交额>3000万元的个股；竞价成交额未公布的个股不显示"><input type="checkbox" id="atAmtOnly" onchange="AT.amtOnly=this.checked;AT.stockPage=0;atRender()">竞价成交额>3000万</label>
+              <label class="kpl-sub" style="display:inline-flex;gap:4px;align-items:center;font-weight:400;cursor:pointer" title="仅保留最终额>2000万元的个股；最终额未公布的个股不显示"><input type="checkbox" id="atLastOnly" onchange="AT.lastOnly=this.checked;AT.stockPage=0;atRender()">最终额>2000万</label>
               <input class="lg-filter" id="atStockSearch" style="margin-left:auto;width:180px" placeholder="搜索名称/代码/首字母…" oninput="AT.stockPage=0;atRender()">
               <span id="atStockPager" style="display:inline-flex;gap:8px;align-items:center;font-weight:400"></span>
             </span>
