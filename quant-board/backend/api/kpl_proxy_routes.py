@@ -17,12 +17,14 @@ from typing import Optional
 
 import httpx
 import websockets
-from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
 from backend.core.settings import get_settings
 from backend.services import kpl_ranking_service, kpl_stock_fengkou
+from backend.services import kpl_plate_bidding
 from backend.services.kpl_ranking_service import KplRankingError
+from backend.services.kpl_plate_bidding import KplPlateBiddingError
 from backend.api.lhb_fallback import walk_back
 
 router = APIRouter(prefix="/api/kpl", tags=["kpl-socket"])
@@ -647,6 +649,42 @@ def radar(st: int = 60) -> JSONResponse:
         return JSONResponse(content=kpl_ranking_service.get_market_radar(st=st))
     except KplRankingError as exc:
         return JSONResponse(content=exc.to_payload(), status_code=502)
+
+
+@router.get("/plate-bidding")
+def plate_bidding(date: str = "") -> JSONResponse:
+    """板块竞价三段异动（App GetBKJJ_W36 复刻；date 空=实时 apphq，date=历史 apphis）。
+
+    同步 def：service 层是同步 urllib + 2s 节流 sleep，FastAPI 自动入线程池（同 /live 裁决）。
+    """
+    if date:
+        bad = _validate_date(date)
+        if bad is not None:
+            return bad
+    try:
+        return JSONResponse(content=kpl_plate_bidding.get_plate_bidding_change(date=date))
+    except KplPlateBiddingError as exc:
+        return JSONResponse(content=exc.to_payload(), status_code=502)
+
+
+@router.get("/plate-bidding-stocks")
+def plate_bidding_stocks(plate: str = "", date: str = "",
+                         filter_: int = Query(1, alias="filter"),
+                         type_: int = 1, order: int = 1, index: int = 0,
+                         count: int = kpl_plate_bidding.STOCK_COUNT_DEFAULT,
+                         isst: int = 1, is_lb: int = 0, is_zt: int = 0) -> JSONResponse:
+    """板块竞价个股（App GetBKJJBL 复刻；filter/type/order=App 同款列排序合同）。"""
+    if date:
+        bad = _validate_date(date)
+        if bad is not None:
+            return bad
+    try:
+        return JSONResponse(content=kpl_plate_bidding.get_plate_bidding_stocks(
+            plate_id=plate, date=date, filter_=filter_, type_=type_, order=order,
+            index=index, count=count, isst=isst, is_lb=is_lb, is_zt=is_zt))
+    except KplPlateBiddingError as exc:
+        status = 400 if exc.reason.startswith("invalid_") or exc.reason == "missing_plate" else 502
+        return JSONResponse(content=exc.to_payload(), status_code=status)
 
 
 @router.get("/sector-ranking")

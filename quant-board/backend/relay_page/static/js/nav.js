@@ -25,7 +25,7 @@ function setView(key){
   if (main === 'relay' && (prevMain !== 'relay' || prevRelayView !== STATE.relayView)) renderRelayTab();
   if (main === 'overview') ovIndexLoad();
   const kpiEl = $('kplMarketKpi');
-  const kplGroup = ['kpl', 'kpllive', DABAN_PAGE, 'kpltrial', 'kplfk'];
+  const kplGroup = ['kpl', 'kpllive', DABAN_PAGE, 'kpltrial', 'kplpb', 'kplfk'];
   if (kpiEl) kpiEl.style.display = kplGroup.includes(main) ? '' : 'none';
   if (main !== 'lianban') lbLeave();
   if (kplGroup.includes(main)){ kplViewEnter(); kplRenderMarketKpi(); kplFetchIndex(); }
@@ -36,6 +36,7 @@ function setView(key){
   if (main === 'kpllhb') kplLhbEnter(); else kplLhbLeave();
   if (main === 'kplreg') kplRegEnter();
   if (main === 'kpltrial') atEnter(); else atLeave();
+  if (main === 'kplpb') pbEnter(); else pbLeave();
   if (main === 'kplfk') fkEnter(); else fkLeave();
   if (main !== 'lianban' && SC.pollTimer){ clearInterval(SC.pollTimer); SC.pollTimer = null; }
   if (main !== 'lianban' && WL.pollTimer){ clearInterval(WL.pollTimer); WL.pollTimer = null; }

@@ -221,12 +221,12 @@ const RELAY_VIEWS = [['phase', '相位分线', '🎯'], ['bands', '分带观察'
                      ['detail', '情绪周期', '🌡️']];
 const NAV = [
   {group: '工作台', items: [['overview', '总览', '📊'], ['lianban', '连板行情', '🔗'], ['labels', '涨停复盘', '🏷️'], ['rise', '上涨复盘', '📈'], ['dieban', '下跌复盘', '📉']]},
-  {group: 'KPL 行情', items: [['kpl', '板块行情', '📋'], ['kplstock', '个股行情', '🧾'], ['kpltrial', '竞价试盘', '🎯'], ['kplfk', '最强风口', '💨'], ['kpllive', '直播', '📡'],['kpllhb', '龙虎榜', '🏆'],['kplreg', '监管风险', '🛡️']]},
+  {group: 'KPL 行情', items: [['kpl', '板块行情', '📋'], ['kplstock', '个股行情', '🧾'], ['kpltrial', '竞价试盘', '🎯'], ['kplpb', '板块竞价', '🔥'], ['kplfk', '最强风口', '💨'], ['kpllive', '直播', '📡'],['kpllhb', '龙虎榜', '🏆'],['kplreg', '监管风险', '🛡️']]},
   {group: '连板指数 · 日级判定', items: RELAY_VIEWS.map(v => ['relay/' + v[0], v[1], v[2]])},
 ];
 const VIEW_CRUMB = {overview: ['总览'], lianban: ['连板行情'], labels: ['涨停复盘'], dieban: ['下跌复盘'],
                     rise: ['上涨复盘'],
-                    kpl: ['板块行情'], kpllive: ['直播'], kplstock: ['个股行情'], kpltrial: ['竞价试盘'], kplfk: ['最强风口'], kpllhb: ['龙虎榜'], kplreg: ['监管风险'],
+                    kpl: ['板块行情'], kpllive: ['直播'], kplstock: ['个股行情'], kpltrial: ['竞价试盘'], kplpb: ['板块竞价'], kplfk: ['最强风口'], kpllhb: ['龙虎榜'], kplreg: ['监管风险'],
                     relay: ['连板指数', RELAY_VIEWS.reduce((m, v) => (m[v[0]] = v[1], m), {})]};
 // 模式枚举集中：新增模式只改 DABAN_VIEWS+DABAN_PAGES
 const DABAN_VIEWS = ['kplbid', 'kplsoon', 'kplvane', 'kplzt', 'kplzb', 'kpldt'];

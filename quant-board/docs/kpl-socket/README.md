@@ -1880,3 +1880,76 @@ death={'rebuild':2}、union 归零复长、inflight 复位；decay 探针 leak 2
 帧？TTL 唯一缩面？）——若找到根因机制，(i) 阈值重建退化为兕底。
 实跑：KPL 五文件 272 passed；全量 5502 passed, 6 skipped（12 failed 均预存：
 relay_page HTML 守卫 11 + series 压缩日期依赖 1，HEAD worktree 同复现，与本轮无关）。
+
+## 十四、板块竞价页（HTTP 读口复刻，2026-11-25）
+
+> 用户需求：在 JEV 叙事工作台 KPL 行情节点增加【板块竞价】页，复刻 App 板块竞价
+> （市场雷达/早盘竞价/板块竞价/最强风口/尾盘抢筹 底栏三页签之一）到 PC 端，
+> 前端展现参照【竞价试盘】页。**源码定性：App 该页是 HTTP 页面轮询，不是 socket
+> 订阅**——`PlateBiddingChangeFragment`（三段列表）与 `PlateBiddingActivity`
+> （板块个股下钻）均为 `MVPTimerTask` 页面可见期 3s 定时重请求（红线 9：读破译
+> 源码 `ox0.Y2`/`dg0.D`/两 Presenter 后照抄合同，零探针）。
+
+### 14.1 协议合同（反编译源码定案）
+
+- **三段异动列表**：POST `c=StockBidYiDong&a=GetBKJJ_W36`（实时 apphq 域；带 Day
+  走 apphis 域）。响应 `{List1, List2, List3, Day, State, errcode}`；
+  List1=今日新增竞价异动、List2=昨日爆发板块延续异动、List3=其他异动板块。
+  行=字符串数组：`[0]板块ID [1]板块名 [2]竞价爆量 [3]异动金额(元) [4]昨日强度
+  [5]主力净额(元,可负)`（列位=PlateChangeStockListAdapter 硬编码，App 同屏）。
+  空段文案客户端计算（dg0.S 同款）：当日 9:00-9:27 且三段全空 →「竞价异动数据
+  计算中」，否则「暂无数据」。`State=0` 为 VIP 锁（App 置模糊名单+解锁蒙层），
+  PC 如实透出不伪装。State 字段缺失/空=未知（不判 VIP 锁）；非数值=结构化
+  invalid_state 错误（不裸 500）。
+- **板块竞价个股**：POST `c=StockBidYiDong&a=GetBKJJBL`，参数
+  `StockID/filter/Type/Order/Isst/IsLB/IsZT/Index/STAT_SDK_TYPE`
+  （**STAT_SDK_TYPE=页大小**：App 翻页 Y(i,20) 与可见窗重请求 fb() 两处同款，
+  Presenter.U 直传）。filter：0=全部/1=大于100万/2=大于300万/3=大于800万
+  （PlateBiddingActivity rb100/rb300/rb800/rbAll）；Type=排序列 serverType
+  （资产 `PlateBiddingDynamicQuota`：1竞价量比/2实际流通/3竞价金额/4竞价涨幅/
+  5竞价净额/6实时涨幅/7竞价换手/10所属板块）；Order 0/1 表头点击切换，基线 1；
+  Isst/IsLB/IsZT App 基线 1/0/0。响应 `{List, Day, State}`，行=字符串数组：
+  `[0]代码 [1]名称 [3]实时涨幅% [4]竞价量比 [5]竞价金额(元) [6]竞价涨幅%
+  [7]竞价净额 [8]竞价换手 [9]实际流通 [10]所属板块 [11]labelType(≠0=融标)
+  [12]板块标签串(基金/北向) [13]连板天数`。
+- 全局五件套（DeviceID/apiv/PhoneOSNew/VerSion/Red）+ 凭据走
+  `mapping_refresh.KPL_APP_BASE_PARAMS` 公共出口（禁另拷）。
+
+### 14.2 实现（读口复刻，无 socket 面、无落库）
+
+- 服务层 `backend/services/kpl_plate_bidding.py`：两读口+解析+TTL 缓存
+  （实时 3s/历史 30s，空 payload 不缓存：errcode=0+全空=限频窗口/数据未生成
+  瞬时态，「计算中」窗口由前端文案承载）+ 全局单发间隔 ≥2s（kpl_ranking_service
+  同款纪律）；参数校验 fail-fast（filter/type/order/index/count/isst/is_lb/is_zt
+  白名单与面帽，非法 400，不发上游）。
+- 路由 `kpl_proxy_routes.py`：`GET /api/kpl/plate-bidding?date=`（date 空=实时）
+  与 `GET /api/kpl/plate-bidding-stocks?plate=&date=&filter=&type_=&order_=
+  &index=&count=`；:8008 relay 已有 `/api/kpl/*` 透传，前端直用。
+- 前端 `relay_page/static/js/kpl-pb.js` + index.html `#tab-kplpb`：布局沿用
+  竞价试盘页（左=三段分组异动板块表，行点击选板块；右=板块竞价个股表）。
+  左表排序=App 同款客户端三列切换（竞价爆量[2]/异动金额[3]/主力净额[5]，
+  爆量数值补「倍」后缀与 App 同屏一致）；右表排序=服务端合同（Type/Order 重请求）；
+  金额档 radio（全部/大于100万/大于300万/大于800万，默认 1=App 协议基线）；
+  加载更多=Index 续页（上游 items<count 即收敛）；日期切换=历史单发不轮询，
+  「回最新」恢复实时；切日期强制重拉（force），在途旧响应靠 seq 丢弃（防
+  loading 门静默吞掉切日请求；切板块/金额档/排序同款 force+stockSeq 丢弃，
+  同请求维度降级保留上次快照并在标题标注，跨维度必清防串板）；VIP 锁/降级/
+  空段文案如实透出（右表错误经底部日志条 sbLog 披露，页面隐藏时 3s 轮询
+  降为 60s 心跳）。
+- **频控预算（红线 10，App 源码证据）**：App=页面可见期 3s 定时重请求
+  （BaseTimerTaskFragment 默认 3000ms，滚动暂停/静止恢复）。PC：后端 TTL 兜前端
+  轮询——实时 3s（仅页面可见且交易时段 09:00-11:35/12:55-15:35，其余 60s 心跳，
+  历史不轮询），上游实际速率 ≤1 发/3s/端点；与 App 自身节奏同量级。
+- 实弹对拍（2026-11-25 盘后，App 同屏截图对照）：三段列表与个股行逐字段一致
+  （医药 801045 4倍/1.78亿/-1310万、机器人概念 801159 6倍/6.98亿/5711万；
+  特一药业 002728 竞价量比 3.52/竞价金额 357万/竞价涨幅 2.90%；历史 2026-11-24
+  43 板块到流）。浏览器验收（playwright-cli :8008）：左表三段分组/选中下钻/
+  金额档过滤（40→17）/列排序（服务端 ▼ 标记）/加载更多收敛（Index=40 上游 0 行）/
+  历史↔实时切换与日期框——全部通过，Console 零新增 JS 错误
+  （仅 :8000 重启窗口期 502/503 环境性瞬态）。状态栏固定四字「板块竞价」（用户裁决：
+  错误/降级/VIP 锁走底部日志条与右表标题披露，不占状态栏；长会话轮询不再累积拼接）。
+- 测试（全 mock 零真实 HTTP）：`backend/services/__tests__/test_kpl_plate_bidding.py`
+  31 用例（解析/空段文案窗/参数基线与白名单校验/State 未知语义/errcode/
+  TTL 缓存/空 payload 不缓存/HTTP 层异常结构化）+
+  `tests/api/test_kpl_proxy_routes.py` TestPlateBiddingReads 8 用例
+  （透传/日期校验/502/400）。

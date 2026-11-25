@@ -998,3 +998,80 @@ def test_merge_projection_failure_degrades_not_blocks(client, monkeypatch):
     assert body["ok"] is True
     assert body["trioState"]["state"] == "trio_failed:RuntimeError"
     assert body["items"][0]["bidding_net"] == 0.0
+
+
+class TestPlateBiddingReads:
+    """板块竞价读口（App GetBKJJ_W36/GetBKJJBL 复刻）：参数校验 + 服务层 mock 透出。"""
+
+    def test_change_realtime_ok(self, client, monkeypatch):
+        monkeypatch.setattr(
+            kpl_proxy_routes.kpl_plate_bidding, "get_plate_bidding_change",
+            lambda date: {"ok": True, "mode": "realtime", "day": "", "state": 1,
+                          "sections": [{"key": "today_new", "title": "今日新增竞价异动",
+                                        "empty": "", "items": [{"plate_id": "801045"}]}]})
+        r = client.get("/api/kpl/plate-bidding")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True and body["mode"] == "realtime"
+        assert body["sections"][0]["items"][0]["plate_id"] == "801045"
+
+    def test_change_history_date_passthrough(self, client, monkeypatch):
+        seen = {}
+        monkeypatch.setattr(
+            kpl_proxy_routes.kpl_plate_bidding, "get_plate_bidding_change",
+            lambda date: seen.update({"date": date}) or {"ok": True, "mode": "history",
+                                                         "sections": []})
+        r = client.get("/api/kpl/plate-bidding", params={"date": "2026-11-24"})
+        assert r.status_code == 200
+        assert seen["date"] == "2026-11-24"
+
+    def test_change_malformed_date_rejected_400(self, client):
+        assert client.get("/api/kpl/plate-bidding", params={"date": "20261124"}).status_code == 400
+
+    def test_change_service_error_structured_502(self, client, monkeypatch):
+        def _raise(date):
+            raise kpl_proxy_routes.KplPlateBiddingError("upstream_errcode", errcode="1020")
+        monkeypatch.setattr(kpl_proxy_routes.kpl_plate_bidding, "get_plate_bidding_change", _raise)
+        r = client.get("/api/kpl/plate-bidding")
+        assert r.status_code == 502
+        body = r.json()
+        assert body["ok"] is False and body["reason"] == "upstream_errcode"
+
+    def test_stocks_ok_with_params(self, client, monkeypatch):
+        seen = {}
+        monkeypatch.setattr(
+            kpl_proxy_routes.kpl_plate_bidding, "get_plate_bidding_stocks",
+            lambda **kw: seen.update(kw) or {"ok": True, "plate_id": kw["plate_id"],
+                                             "items": [{"stock_id": "002728"}]})
+        r = client.get("/api/kpl/plate-bidding-stocks",
+                       params={"plate": "801045", "filter": 2, "type_": 3, "order": 0,
+                               "index": 30, "count": 30})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["items"][0]["stock_id"] == "002728"
+        assert seen["plate_id"] == "801045" and seen["filter_"] == 2
+        assert seen["type_"] == 3 and seen["order"] == 0 and seen["index"] == 30
+
+    def test_stocks_missing_plate_400(self, client, monkeypatch):
+        monkeypatch.setattr(
+            kpl_proxy_routes.kpl_plate_bidding, "get_plate_bidding_stocks",
+            lambda **kw: (_ for _ in ()).throw(
+                kpl_proxy_routes.KplPlateBiddingError("missing_plate")))
+        assert client.get("/api/kpl/plate-bidding-stocks").status_code == 400
+
+    def test_stocks_invalid_filter_400(self, client, monkeypatch):
+        monkeypatch.setattr(
+            kpl_proxy_routes.kpl_plate_bidding, "get_plate_bidding_stocks",
+            lambda **kw: (_ for _ in ()).throw(
+                kpl_proxy_routes.KplPlateBiddingError("invalid_filter")))
+        assert client.get("/api/kpl/plate-bidding-stocks",
+                          params={"plate": "801045", "filter": 9}).status_code == 400
+
+    def test_stocks_upstream_error_502(self, client, monkeypatch):
+        monkeypatch.setattr(
+            kpl_proxy_routes.kpl_plate_bidding, "get_plate_bidding_stocks",
+            lambda **kw: (_ for _ in ()).throw(
+                kpl_proxy_routes.KplPlateBiddingError("upstream_unreachable")))
+        r = client.get("/api/kpl/plate-bidding-stocks", params={"plate": "801045"})
+        assert r.status_code == 502
+        assert r.json()["degraded"] is True

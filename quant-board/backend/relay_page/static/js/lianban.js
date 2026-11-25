@@ -299,7 +299,7 @@ function fitLayoutBottom(sel){
 }
 function lbFitHeight(){ fitLayoutBottom('#tab-lianban .kpl-layout'); }
 function kplFitHeight(sel){ fitLayoutBottom(sel || '#tab-kpl .kpl-layout'); }
-window.addEventListener('resize', () => { lbFitHeight(); kplFitHeight(); if (STATE.view === DABAN_PAGE) kplFitHeight('#tab-kplstock .kpl-layout'); if (STATE.view === 'kpltrial') kplFitHeight('#tab-kpltrial .kpl-layout'); });
+window.addEventListener('resize', () => { lbFitHeight(); kplFitHeight(); if (STATE.view === DABAN_PAGE) kplFitHeight('#tab-kplstock .kpl-layout'); if (STATE.view === 'kpltrial') kplFitHeight('#tab-kpltrial .kpl-layout'); if (STATE.view === 'kplpb') kplFitHeight('#tab-kplpb .kpl-layout'); });
 
 // 数据 GET /watchlist（仅当日实时；票涨幅=TDX 报价，60s 轮询）
 // 不接 WS 订阅（N10 未封板票不在连板订阅链）

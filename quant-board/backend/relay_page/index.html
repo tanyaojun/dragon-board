@@ -382,6 +382,41 @@
     </div>
   </section>
 
+  <section id="tab-kplpb" style="display:none">
+    <div class="ph-line" style="margin-bottom:14px"></div>
+    <div class="card">
+      <div class="flex" style="margin-bottom:10px">
+        <span class="kpl-sub kpl-uni" id="pbStats"></span>
+        <span style="flex:1"></span>
+        <input type="date" id="pbDate" onchange="pbDateChange()">
+        <button onclick="pbBackToLatest()">回最新</button>
+      </div>
+      <div class="kpl-layout">
+        <div class="card" style="padding:10px 12px">
+          <input class="lg-filter" id="pbPlateSearch" style="margin:0 0 8px" placeholder="过滤板块…" oninput="pbRender()">
+          <div class="kpl-wrap"><table id="pbPlateTable"></table></div>
+        </div>
+        <div class="card" style="padding:10px 12px">
+          <h3 style="margin-bottom:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span style="display:inline-flex;gap:10px;align-items:center;flex-wrap:wrap">
+              <span class="kpl-sub">金额档</span>
+              <label class="kpl-sub" style="display:inline-flex;gap:4px;align-items:center;font-weight:400;cursor:pointer"><input type="radio" name="pbFilter" value="0" onchange="pbSetFilter(0)">全部</label>
+              <label class="kpl-sub" style="display:inline-flex;gap:4px;align-items:center;font-weight:400;cursor:pointer"><input type="radio" name="pbFilter" value="1" checked onchange="pbSetFilter(1)">大于100万</label>
+              <label class="kpl-sub" style="display:inline-flex;gap:4px;align-items:center;font-weight:400;cursor:pointer"><input type="radio" name="pbFilter" value="2" onchange="pbSetFilter(2)">大于300万</label>
+              <label class="kpl-sub" style="display:inline-flex;gap:4px;align-items:center;font-weight:400;cursor:pointer"><input type="radio" name="pbFilter" value="3" onchange="pbSetFilter(3)">大于800万</label>
+            </span>
+            <span class="kpl-sub" id="pbStockTitle" style="font-weight:400">板块竞价个股</span>
+            <span style="margin-left:auto;display:inline-flex;gap:8px;align-items:center;font-weight:400">
+              <input class="lg-filter" id="pbStockSearch" style="width:180px" placeholder="搜索名称/代码/首字母…" oninput="pbRender()">
+              <button id="pbMoreBtn" style="display:none" onclick="pbLoadMore()">加载更多</button>
+            </span>
+          </h3>
+          <div class="kpl-wrap"><table id="pbStockTable"></table></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section id="tab-kplfk" style="display:none">
     <div class="ph-line" style="margin-bottom:14px"></div>
     <div class="card">
@@ -502,6 +537,7 @@
 <script src="/static/js/kpl-reg.js"></script>
 <script src="/static/js/kpl-daban-render.js"></script>
 <script src="/static/js/kpl-trial.js"></script>
+<script src="/static/js/kpl-pb.js"></script>
 <script src="/static/js/kpl-fk.js"></script>
 <script src="/static/js/app.js"></script>
 </body>
