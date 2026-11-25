@@ -704,6 +704,13 @@ group_size}）单源判定口径：
 3. **注入/sectorJudgmentState**：不再一刀切排除 trial——ABM 口径 trial 同推送源注入
    （有板块档即 injected）；root 回退 trial 仍 sector_missing。
 4. build_one sector_judgment/board_codes 同口径分流。
+5. **注入循环状态重判与冻结解耦**：原循环把叙事注入+状态重判都关在 `not corpusFrozen`
+   内，冻结档（codes+force 重跑复用晨间叙事）状态恒留晨间陈旧 sector_missing；且 leader
+   循环设状态时 sector_answers 尚未回填本轮新板块档。改为：root 回退 trial 排除后，
+   板块判定行幂等注入（`_inject_auction_sector_judgment` 先剔陈旧行）冻结档亦刷新
+   （冻结保护原始语料行，板块判定是 T−1 题材结构派生判答行非未来信息；trial-only
+   ABM 板晨间无板块档致冻结叙事缺该行，重跑补入），sectorJudgmentState 随当前板块档
+   在场与否重判（injected/sector_missing），chars/estimatedTokens 同步。
 
 效果：创源股份（AI应用 t1_group）获 AI应用 板块档 → 题材深度/延续性填值；宏英智能
 （物理AI t1_group）join 物理AI 板块档；root 回退 trial 保持 sector_missing（口径隔离
@@ -715,5 +722,8 @@ group_size}）单源判定口径：
   + injected + 叙事含板块判定行；root 回退 trial 同板有推送档仍 sector_missing 且不
   入板块档成员（口径隔离）。既有 root 回退用例（trial_root_strength/t1_final_missing）
   不受影响。
+- 新增 `test_frozen_rerun_abm_trial_backfills_sector_judgment`：晨间缺陷冻结档（缺板块
+  判定行+sector_missing）codes+force 重跑→板块档重建+冻结叙事幂等补入板块判定行+
+  状态重判 injected（corpusFrozen=True 保语料）。
 - §3 预登记同步修订（红线 5）；前端值经既有读口 join 流通（无需改渲染）。
 - 影响面 operations 921 passed（trial_derive schema 既有漂移除外）。

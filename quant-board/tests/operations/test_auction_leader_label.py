@@ -1694,6 +1694,45 @@ def test_trial_abm_caliber_gets_sector_judgment(env, monkeypatch):
             pass
 
 
+def test_frozen_rerun_abm_trial_backfills_sector_judgment(env, monkeypatch):
+    """冻结重跑残留修复：晨间 trial-only ABM 板无板块档→冻结叙事缺板块判定行、
+    sectorJudgmentState=sector_missing；codes+force 重跑重建板块档后，冻结叙事幂等
+    补入板块判定行 + 状态重判 injected（状态与冻结解耦，不再留陈旧 sector_missing）。"""
+    db, calls = env
+    monkeypatch.setattr(L, "trading_dates_before",
+                        lambda *a, **k: ["2026-11-11", "2026-11-12"])
+    db["jiuyan_action"].docs["2026-11-12:final"] = {
+        "_id": "2026-11-12:final", "tradingDate": "2026-11-12",
+        "fields": [{"name": "物理AI", "stocks": [{"code": "600102"}]}]}
+    rows = {"600100": _srow(jj_percent=7.0), "600102": _srow(jj_percent=9.0)}
+    boards = {"机器人": ["600100", "600102"]}
+    gen = _trial_strength_setup(monkeypatch, db, rows, boards)
+    next(gen)
+    try:
+        col = db[L.COLLECTION]
+        assert L.run(DATE, confirm_budget=True)["ok"]
+        # 模拟晨间缺陷冻结档：删 trial-only 板块档，叙事剔板块判定行、状态置 sector_missing
+        del col.docs[f"{DATE}:board:物理AI"]
+        d = col.docs[f"{DATE}:600102"]
+        d["narrative"] = "\n".join(ln for ln in d["narrative"].split("\n")
+                                   if not ln.startswith("板块判定："))
+        d["sectorJudgmentState"] = "sector_missing"
+        assert "板块判定：" not in d["narrative"]
+        # codes+force 重跑：复用冻结叙事 + 重建板块档 + 幂等补入
+        res = L.run(DATE, confirm_budget=True, codes={"600102"}, force=True)
+        assert res["ok"]
+        assert col.docs.get(f"{DATE}:board:物理AI") is not None
+        d2 = col.docs[f"{DATE}:600102"]
+        assert d2["corpusFrozen"] is True            # 冻结语料复用
+        assert d2["sectorJudgmentState"] == "injected"  # 状态重判不再陈旧
+        assert "板块判定：" in d2["narrative"]        # 幂等补入派生判答行
+    finally:
+        try:
+            next(gen)
+        except StopIteration:
+            pass
+
+
 def test_run_malformed_dict_value_writes_degraded(env, monkeypatch):
     """P1 回归：answers 是 dict 但值非 dict（str/list）——写侧值过滤后 degraded 档
     落库（非旧版 seal.get 崩溃零写入），ok=False 交重试。"""

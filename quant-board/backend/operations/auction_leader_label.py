@@ -1363,20 +1363,25 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             sector_answers[str(b["board"])] = b.get("answers") or {}
     for b in built_leaders:
         board = str((b.get("row") or {}).get("board") or "未归属")
-        # root 回退 trial 不注入（root 口径无 ABM 判答）；ABM 口径 trial 同推送源注入
         _brow = b.get("row") or {}
-        if (not b.get("corpusFrozen")
-                and not (_brow.get("boardSource") == BOARD_SOURCE_TRIAL
-                         and not _is_abm_trial(_brow))):
-            # 冻结叙事已含晨间注入，不二次注入；仍须重判（重跑=冻结语料+新判答）
-            line = sector_judgment_line(sector_answers.get(board))
-            if line:
-                b["narrative"] = _inject_auction_sector_judgment(b["narrative"], line)
-                b["sectorJudgmentState"] = "injected"
-            else:
-                b["narrative"] = "\n".join(ln for ln in b["narrative"].split("\n")
-                                           if not ln.startswith("板块判定："))
-                b["sectorJudgmentState"] = "sector_missing"
+        # root 回退 trial 不注入（root 口径无 ABM 判答）；ABM 口径 trial 同推送源注入
+        if (_brow.get("boardSource") == BOARD_SOURCE_TRIAL
+                and not _is_abm_trial(_brow)):
+            b["sectorJudgmentState"] = "sector_missing"
+            continue
+        # 板块判定行注入幂等（先剔陈旧行），冻结档亦刷新：冻结保护的是原始语料行，
+        # 板块判定是派生判答行（T−1 题材结构，非未来信息）；trial-only ABM 板晨间无
+        # 板块档致冻结叙事缺该行，重跑补入；状态随当前板块档在场与否重判（与冻结无关）。
+        line = sector_judgment_line(sector_answers.get(board))
+        if line:
+            b["narrative"] = _inject_auction_sector_judgment(b["narrative"], line)
+            b["sectorJudgmentState"] = "injected"
+        else:
+            b["narrative"] = "\n".join(ln for ln in b["narrative"].split("\n")
+                                       if not ln.startswith("板块判定："))
+            b["sectorJudgmentState"] = "sector_missing"
+        b["chars"] = len(b["narrative"])
+        b["estimatedTokens"] = estimate_tokens(b["chars"])
     _label_t0 = time.monotonic()
     leader_results = _label_pool(db, col, date, built_leaders, sample_origin,
                                  deadline_ts, skipped_deadline["leaders"], doc_errors)
