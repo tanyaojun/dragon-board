@@ -776,3 +776,39 @@ group_size}）单源判定口径：
 - **真实 jev 全量重跑**：ok=true leaderOkCount=9/9 degraded=0 docErrors=null，17 档全 ok；
   DB trialStrengthState 无 formTags/guardHits/lockTurnoverStats/guardsDisclosureOnly。
 - operations + auction_strength + auction_leader_route 904 passed；诊断脚本导入 OK。
+
+## 25. 盘初确认链独立真凶：候选 ts["formTag"] KeyError（2026-11-25）
+
+### 25.1 病案
+
+晨间 09:30+ 盘初确认三槽全失败 `candidates_read_failed:KeyError`（scheduler 日志）。
+**独立于 §24 formTags 写库 bug**——是另一条链（open_check）的另一个真凶。
+
+### 25.2 根因（实证）
+
+`auction_open_check._candidates` 构造候选：`"formTag": ts["formTag"]` 直接键访问。
+候选=冻结 selection 全出榜行（push∪trial）；**推送源行无 trialStrength.formTag**
+（form_tag 仅 trial 股有）→ KeyError。11-25 冻结选择 9 行=1 trial（有 formTag）+
+8 push（无）→ `_candidates` 招 KeyError，盘初确认链零候选全断。
+
+### 25.3 修复 + 同类 systematic 扫描
+
+- `ts["formTag"]` → `ts.get("formTag")`（formTag 仅披露不筛，push 股 None 是
+  fail-visible 正确态，不伪装）。
+- **同类隐患系统扫描**（回答「还有多少真凶」）：竞价链所有对 trialStrength/formTag
+  的直接 `[]` 访问逐一核查——auction_leader_label:1156 `tr["trialStrength"]["boardTrialN"]`
+  与读口 284/292 `tr["trialStrength"]` 均在 **trial-only 路径**（tr 必为 trial roster
+  行，trialStrength 恒在，安全）；唯一混合 push+trial 的直接访问 bug 即本条。
+
+### 25.4 验证
+
+- `_candidates(db,"2026-11-25")` 修复后返回 9 候选（push formTag=None），不再 KeyError。
+- 新增 `test_push_candidate_without_formtag_no_keyerror`：冻结档混 trial+push（无
+  trialStrength）→ run_open_check_once ok candidates_n=2，push 观测档 formTag=None。
+- open_check 18 passed；operations+auction_strength+auction_leader_route 905 passed。
+
+### 25.5 晨间两条断链 accounting
+
+晨间观测到的两条断链均已根因定位+修复+实证：①打标链 formTags None 键 BSON 拒写
+（§24，真实全量 9/9 ok）；②盘初确认链候选 formTag KeyError（§25，9 候选恢复）。
+同类 bug 已系统扫描，非逐条挤牙膏。

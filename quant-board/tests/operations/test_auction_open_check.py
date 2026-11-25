@@ -270,6 +270,25 @@ def test_candidates_cap_and_frozen_source(env):
     assert db[M.COLLECTION].docs[f"{DATE}:meta"]["candidateSource"] == "frozen_selection"
 
 
+def test_push_candidate_without_formtag_no_keyerror(env):
+    """根因回归：推送源候选行无 trialStrength.formTag（form_tag 仅 trial 股有），
+    旧 ts["formTag"] 直接键访问 KeyError→盘初确认链 candidates_read_failed 全断
+    （独立于 formTags 写库 bug）。改 .get 后 push 股 formTag=None 披露不筛。"""
+    db, calls = env
+    db[FREEZE_COL].docs[DATE] = {
+        "_id": DATE, "date": DATE,
+        "rows": [{"code": "600101", "trialStrength": {"formTag": "absorb", "lastAmount": 6e7}},
+                 {"code": "600300", "selectionSources": ["auction_push"]}]}
+    import backend.operations.auction_open_check as mod
+    mod._tencent_snapshot = lambda codes: {"ok": True, "items": {
+        c: {"price": 10.5, "open_price": 10.5, "buy1_price": 10.5, "buy1_vol": 30000}
+        for c in codes}, "missing": []}
+    r = M.run_open_check_once(db, DATE, "09:30:05", now=_now(9, 30, 5))
+    assert r["ok"] and r["candidates_n"] == 2
+    push_doc = db[M.COLLECTION].docs[f"{DATE}:600300"]
+    assert push_doc["formTag"] is None   # push 股无形态标签，披露 None 不伪装
+
+
 def test_qps_pacing_same_tick(env, monkeypatch):
     """评审 P1：同 tick 连发两槽 → lastCallAt 节奏门控有界 sleep（QPS≤1），
     请求数/结论不受影响；lastCallAt 落 meta 跨重启生效。"""

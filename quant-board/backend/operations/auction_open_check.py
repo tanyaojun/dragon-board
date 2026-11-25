@@ -121,7 +121,7 @@ def _candidates(db: Any, date: str) -> tuple[list[dict], str]:
         c6 = str(r.get("code") or "")[-6:]
         if not c6:
             continue
-        out.append({"code": c6, "formTag": ts["formTag"],
+        out.append({"code": c6, "formTag": ts.get("formTag"),
                     "last_amount": _f(ts.get("lastAmount"))
                     if ts.get("lastAmount") is not None else _f(r.get("last_amount"))})
         if len(out) >= MAX_CANDIDATES:
