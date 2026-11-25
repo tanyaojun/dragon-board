@@ -852,3 +852,35 @@ tick 相位不利时第 3 槽 09:32:0x 才处理→out_of_window 漏观测（相
 | 3 | 盘前确认 | 第 3 槽 60s tick＞55s 裕度 | sleep 30s | 裕度回归 |
 
 广域 1505 passed（operations+auction_strength+auction_leader_route+snapshot_collector）。
+
+## 27. 兜底方案：jev 不可用时试盘选股仍显示个股数据（2026-11-25，用户裁决）
+
+### 27.1 目标与现状审计
+
+目标：jev 模型不可用/网络间歇故障时，**优先保证试盘竞价选出龙头并在竞价龙头页
+显示个股数据**（判答可缺席）。现状审计：
+- 选股+冻结在 jev 派发**之前**（save_frozen_selection 早于 confirm-budget 门），纯库读
+  零 jev——选股本身早已与 jev 解耦。
+- 读口 get_auction_leaders 行源=labels∪推送 roster∪trial roster；龙头档缺席时 trial
+  roster 回退出 labelMissing 行带完整 trialStrength（`test_get_trial_roster_labelmissing`
+  锁定合同）。
+
+### 27.2 唯一缺口：前端过滤
+
+`leaders-al.js alRows()` 原 `filter(r => !r.labelMissing)` 把**所有**缺档行滤掉→jev 挂
+时读口回退的试盘选股行全被前端丢弃→页面空白。
+
+### 27.3 修复（前端最小兜底）
+
+- `alRows()` 改 `!r.labelMissing || r.trialStrength`：带 trialStrength 的试盘选股缺档行
+  入表；推送源缺档行（无 trialStrength，非试盘选股）仍不进表。
+- 竞价涨幅列兜底：auctionPct 缺时取 trialStrength.pct0925（09:25 撮合终值涨幅，同语义）。
+- 「未打标」琥珀徽章（行级）+「⚠ 模型不可用·N 只仅试盘数据」chip（工具条），明示
+  判答缺席原因；封板/催化/身位/深度/延续列 fail-visible 显「-」不伪装。
+
+### 27.4 验证
+
+- 真实浏览器（8008）注入合成 labelMissing trial 行：渲染「600999 兜底测试股 测试板块
+  [竞价形态][未打标] +9.98% -------- 待结算」——个股数据可见、判答缺席明示、pct 兜底生效。
+- relay 静态守卫 24 passed；node --check 语法 OK。截图留证。
+- 后端兜底合同既有测试锁定（读口 trial roster labelMissing 回退），本轮零后端改动。

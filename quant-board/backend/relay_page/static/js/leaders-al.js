@@ -21,7 +21,9 @@ const AL_CONT_BADGE = { strong_extend: 'b-red', weak_extend: 'b-amber', ending: 
 const AL_MIDPOINTS = { high_ge65: 0.75, mid_45_65: 0.55, low_25_45: 0.35, verylow_lt25: 0.125 };
 function alRows(){
   const all = (STATE.alData && STATE.alData.rows) || [];
-  return all.filter(r => !r.labelMissing);
+  // 兜底：jev 不可用/网络故障未打标的试盘选股行（labelMissing 但带 trialStrength）
+  // 仍入表，仅显示选股与竞价数据；推送源缺档行（无 trialStrength，非试盘选股）不进表
+  return all.filter(r => !r.labelMissing || r.trialStrength);
 }
 function alKey(r){ return (r.tradingDate || '') + ':' + (r.code || ''); }
 function alProb(row){
@@ -176,6 +178,7 @@ function alRenderBar(){
     + alSel('结局', 'outcome', [['sealed', '当日封板'], ['broken', '未封'], ['pending', '待结算']])
     + '<button onclick="alClear()">清除筛选</button>'
     + alCaliberChip()
+    + alFallbackChip()
     + '<span id="alPagerHost" style="margin-left:auto;display:inline-flex;align-items:center;gap:10px"></span>';
 }
 function alCaliberChip(){
@@ -186,6 +189,15 @@ function alCaliberChip(){
     return '<span class="chip" title="09:25 撮合公布值已齐（覆盖 ' + (g.coveredN || 0) + ' 只，缺 ' + (g.absentN || 0) + ' 只）">终值口径</span>';
   }
   return '<span class="chip" title="09:25 撮合公布值未到（缺 ' + (g.absentN || 0) + ' 只），按竞价过程观测出榜">过程口径·终值未到 ' + (g.absentN || 0) + ' 只缺席</span>';
+}
+function alFallbackChip(){
+  // 兜底提示：存在未打标的试盘选股行（jev 不可用）时明示，判答缺席仅看选股数据
+  const all = (STATE.alData && STATE.alData.rows) || [];
+  const n = all.filter(r => r.labelMissing && r.trialStrength).length;
+  if (!n) return '';
+  return '<span class="chip" style="color:#f59e0b;border-color:#f59e0b" title="jev 模型不可用/网络间歇故障：'
+    + n + ' 只试盘选股行未打标，仅显示选股与竞价数据，封板/催化/身位/深度/延续判答缺席">⚠ 模型不可用·'
+    + n + ' 只仅试盘数据</span>';
 }
 function alRenderRows(){
   const el = $('alTable'); if (!el) return;
@@ -251,7 +263,8 @@ function alRowHtml(r, f){
     AL_DEPTH_BADGE[r.themeSpeculationDepth] || 'b-gray');
   const contCell = badge(AL_CONT_CN[r.themeContinuation] || r.themeContinuation || '-',
     AL_CONT_BADGE[r.themeContinuation] || 'b-gray');
-  const pctTxt = alPctTxt(r.auctionPct);       // 竞价涨幅（bid 通道真竞价值）
+  const pctTxt = alPctTxt(r.auctionPct != null ? r.auctionPct
+    : (r.trialStrength ? r.trialStrength.pct0925 : null));   // 缺档兜底取撮合终值涨幅
   const rpctTxt = alPctTxt(r.realtimePct);     // 实时涨幅（推送芯片 pct）
   const evid = evidenceCellHtml(r, (r.corpusState || {}).prevDate);   // 监管徽章=T−1 收盘档
   const srcs = r.selectionSources || ['auction_push'];
@@ -268,6 +281,8 @@ function alRowHtml(r, f){
     ? ' <span class="badge b-green" title="' + esc(trialTxt || '竞价形态：承接型（买入主标）／锁死型（确认信号）') + '">竞价形态</span>' : '';
   const pushBad = (srcs.includes('auction_push') && r.auctionPushState && r.auctionPushState.entryN === 0)
     ? ' <span class="badge b-amber" title="当日 09:15 竞价推送缺失">推送缺席</span>' : '';
+  const unlabelBad = r.labelMissing
+    ? ' <span class="badge b-amber" title="jev 模型不可用/未打标：仅试盘选股与竞价数据，判答缺席">未打标</span>' : '';
   const bidBad = (r.corpusState && String(r.corpusState.bidLane || '').startsWith('missing'))
     ? ' <span class="badge b-amber" title="当日竞价数据缺失">竞价缺</span>' : '';
   // unconfirmed 红/absent 灰；tooltip 三帧明细+结论原因
@@ -294,7 +309,7 @@ function alRowHtml(r, f){
       + esc((r.tradingDate || '').slice(5)) + '</td>'
     + '<td>' + esc(r.code) + '</td>'
     + '<td>' + esc(r.name || '') + '</td>'
-    + '<td>' + esc(r.board || '未归属') + trialBad + pushBad + bidBad + ocBad + '</td>'
+    + '<td>' + esc(r.board || '未归属') + trialBad + unlabelBad + pushBad + bidBad + ocBad + '</td>'
     + '<td class="num" title="竞价涨幅（09:25 撮合价）">' + pctTxt + '</td>'
     + '<td class="num" title="实时涨幅（09:15 竞价推送）">' + rpctTxt + '</td>'
     + '<td class="num" title="封板概率＝模型四档概率加权换算"><b>' + p.text + '</b></td>'
