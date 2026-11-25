@@ -197,8 +197,9 @@ def test_non_pid8_pids_still_refresh(monkeypatch, in_window):
 def test_status_exposes_lane(svc):
     st = svc.status()["daban_refresh"]
     assert set(st.keys()) == {"enabled", "frames_sent", "last_ts",
-                              "send_drops", "window_active"}
+                              "send_drops", "window_active", "pages_by_pid"}
     assert st["enabled"] is True
+    assert st["pages_by_pid"] == {"8": 7, "0": 1, "6": 1, "1": 1, "2": 1, "3": 1}
     assert svc.status()["pending_group_frames"] == 0
 
 

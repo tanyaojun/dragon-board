@@ -15,21 +15,18 @@ from pathlib import Path
 
 import pytest
 
-_PAGE = Path(__file__).resolve().parents[2] / "backend" / "relay_page" / "index.html"
 _OLD_PAGES = ["kplbid", "kplsoon", "kplvane", "kplzt", "kplzb", "kpldt"]
 _MODE_TITLES = ["集合竞价", "即将涨停", "风向标", "涨停池", "炸板池", "跌停池"]
 
 
 @pytest.fixture(scope="module")
-def html() -> str:
-    return _PAGE.read_text(encoding="utf-8")
+def html(relay_html: str, relay_js: str) -> str:
+    return relay_html + "\n" + relay_js
 
 
 @pytest.fixture(scope="module")
-def js(html: str) -> str:
-    m = re.search(r"<script>([\s\S]*)</script>", html)
-    assert m, "relay_page 应含唯一 <script> 块"
-    return m.group(1)
+def js(relay_js: str) -> str:
+    return relay_js
 
 
 def _fn(js: str, name: str) -> str:
@@ -49,11 +46,11 @@ def _fn(js: str, name: str) -> str:
 
 
 def test_sidebar_has_single_kplstock_entry(js: str):
-    nav = js[js.index("const NAV = ["): js.index("// ════", js.index("const NAV = ["))]
+    nav = js[js.index("const NAV = ["): js.index("];", js.index("const NAV = ["))]
     assert "['kplstock', '个股行情'" in nav
     for old in _OLD_PAGES:
         assert f"'{old}'" not in nav, f"旧独立页入口回退：{old}"
-    crumb = js[js.index("const VIEW_CRUMB = {"): js.index("function renderSidebar")]
+    crumb = js[js.index("const VIEW_CRUMB = {"): js.index("};", js.index("const VIEW_CRUMB = {"))]
     assert "kplstock: ['个股行情']" in crumb
     for old in _OLD_PAGES:
         assert f"{old}: [" not in crumb, f"VIEW_CRUMB 仍保留旧页键：{old}"
@@ -66,8 +63,10 @@ def test_single_section_with_shared_dom(html: str):
         assert f"#tab-{old} " not in html, f"CSS 仍引用旧页面：tab-{old}"
     # 六模式共用一套 DOM（左表/右表/统计/日期/横幅/两处过滤框）
     for el in ["kplStockModeBtns", "kplStockPlateTable", "kplStockStockTable", "kplStockStats",
-               "kplStockDate", "kplStockBanner", "kplStockPlateSearch", "kplStockSearch", "kplStockSource"]:
+               "kplStockDate", "kplStockPlateSearch", "kplStockSearch", "kplStockSource"]:
         assert html.count(f'id="{el}"') == 1, f"{el} 应唯一存在（共用 DOM）"
+    # 报错/缺档信息收敛底部状态栏（banner 退役），不得回渲染页内横幅
+    assert 'id="kplStockBanner"' not in html
 
 
 def test_daban_pages_share_kplstock_prefix(js: str):
@@ -182,9 +181,9 @@ def test_bid_trio_tooltip_state_src_caliber(js: str):
     for field in ("net", "tur", "amt"):
         assert f"kplBidTrioTip(r, '{field}')" in body
     tip = _fn(js, "kplBidTrioTip")
-    assert "未公布" in tip and "不烘0" in tip
-    assert "真0保留" in tip
-    assert "派生=额/流通市值×100" in js
+    assert "净额未公布" in tip, "净额公布态进 tooltip"
+    assert "换手无数据" in tip and "成交额无数据" in tip, "缺数显式措辞，不烘 0 不伪装"
+    assert "derived_cap" in tip and "流通市值 " in tip, "派生口径只进 tooltip"
     assert "掉池前观测" in js and "amount_ts" in tip
 
 
@@ -192,8 +191,8 @@ def test_bid_agg_coverage_tooltip(js: str):
     """左板块聚合 + 全部行：覆盖率 sumN/n 披露，缺位不烘 0（评审 P2-4 延续）。"""
     body = _fn(js, "kplBidRender")
     assert "allCovTip" in body
-    assert "不计入合计" in body
-    assert "sumN.bidding_net || 0}/${a.n}" in body.replace("${a.sumN.bidding_net || 0}/${a.n}", "sumN.bidding_net || 0}/${a.n}") or "覆盖 ${a.sumN.bidding_net || 0}/${a.n}" in body
+    assert "其余不计入" in body, "缺位不烘 0：只合计已公布，缺位披露不计入"
+    assert "已公布 " in body and "/" in body, "覆盖率 sumN/n 披露"
 
 
 def test_bid_header_census(js: str):

@@ -12,12 +12,9 @@ from pathlib import Path
 
 import pytest
 
-_PAGE = Path(__file__).resolve().parents[2] / "backend" / "relay_page" / "index.html"
-
-
 @pytest.fixture(scope="module")
-def html() -> str:
-    return _PAGE.read_text(encoding="utf-8")
+def html(relay_html: str, relay_js: str) -> str:
+    return relay_html + "\n" + relay_js
 
 
 def _fn(html: str, name: str) -> str:

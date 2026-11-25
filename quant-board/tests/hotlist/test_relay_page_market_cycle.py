@@ -27,8 +27,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-HTML = (Path(__file__).resolve().parents[2]
-        / "backend" / "relay_page" / "index.html").read_text(encoding="utf-8")
+from tests.hotlist._relay_source import relay_page_source
+
+HTML = relay_page_source()
 
 
 def _fn(html: str, name: str) -> str:
@@ -106,7 +107,7 @@ def test_detail_table_fifteen_columns():
     # v10：周期强度题已删，列/词表/KPI 卡零残留（注释里的代际说明除外）
     assert "cycleIntensity" not in rt and "MC_INTENSITY_CN" not in HTML
     assert "<th>周期强度</th>" not in rt and "card('周期强度'" not in HTML
-    assert "v8 前旧代" in rt, "旧代档无融合题值须显式披露（代际区分非缺判）"
+    assert "该日无周期融合判定" in rt, "旧代档无融合题值须显式披露（代际区分非缺判）"
 
 
 # ── 3. 周期五列合并 + fail-visible ───────────────────────────────────────────
@@ -118,9 +119,9 @@ def test_cycle_columns_merged_by_trading_date():
     assert rt.count("cycleAnchorCell(") == 2, "主板/双创龙一两列都走 cycleAnchorCell"
     assert "cy.anchor && cy.anchor.main" in rt and "cy.anchor && cy.anchor.growth" in rt
     assert "CYCLE_EV_MARK" in rt, "事件列用四事件标记词表"
-    assert "cycMiss" in rt and "market-cycle 读口失败" in rt, \
+    assert "cycMiss" in rt and "周期数据暂不可用" in rt, \
         "未覆盖/读失败显 — 并 tooltip 注明原因（fail-visible 不伪 0）"
-    assert "周期列加载中，覆盖度未知" in rt and "周期列待取数" in rt, \
+    assert "周期数据加载中" in rt and "周期数据待加载" in rt, \
         "加载中/未取数不得提前断言「无存档」（评审 P2-1）"
     assert "relayCycleHint" in rt and "degradedCount" in rt, "覆盖度/降级日数页内披露"
 
@@ -185,6 +186,7 @@ def test_conf_helpers_behaviour(tmp_path):
         _const(HTML, "CONF_OK"),
         _arrow(HTML, "confTitle"),
         _arrow(HTML, "confAttr"),
+        _const(HTML, "bizTip"),
         "const STATE = { criteria: { relay_phase: { relay_heat: '判据全文X' } } };",
         _arrow(HTML, "critText"),
         _arrow(HTML, "critConfTip"),

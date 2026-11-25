@@ -16,8 +16,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-HTML = (Path(__file__).resolve().parents[2]
-        / "backend" / "relay_page" / "index.html").read_text(encoding="utf-8")
+from tests.hotlist._relay_source import relay_page_source
+
+HTML = relay_page_source()
 
 
 def _fn(html: str, name: str) -> str:
@@ -70,4 +71,4 @@ def test_cycle_anchor_and_limitup_column_three_state_disclosure():
     assert "a.dayStatus === 'suspended'" in fn and ">停</span>" in fn
     assert "a.dayStatus === 'unknown'" in fn and ">?</span>" in fn
     assert "r.dayStatus === 'suspended'" in HTML, "涨停表连板列停牌披露留空"
-    assert "旧档无 dayStatus" in HTML, "梯队表旧档中性口径（不得误标今日未封板）"
+    assert "续断状态未知" in HTML, "梯队表旧档中性口径（不得误标今日未封板）"

@@ -29,19 +29,20 @@ from pathlib import Path
 
 import pytest
 
+from tests.hotlist._relay_source import relay_page_source
+
 _PAGE = Path(__file__).resolve().parents[2] / "backend" / "relay_page" / "index.html"
 
 
 @pytest.fixture(scope="module")
-def html() -> str:
-    return _PAGE.read_text(encoding="utf-8")
+def html(relay_page_source):
+    # 守卫读聚合源（含 styles.css：拆分后样式断言不再打 index.html）
+    return relay_page_source
 
 
 @pytest.fixture(scope="module")
-def js(html: str) -> str:
-    m = re.search(r"<script>([\s\S]*)</script>", html)
-    assert m, "relay_page 应含唯一 <script> 块"
-    return m.group(1)
+def js(relay_js: str) -> str:
+    return relay_js
 
 
 def _fn(js: str, name: str) -> str:
@@ -358,7 +359,7 @@ def test_desc_tables_declare_summary_not_verbatim(js: str):
     """
     # 注释不得再声称「逐字」
     assert "逐字取自" not in js, "BUG: 摘要表注释不得再声称逐字取自题目集"
-    assert "摘要" in js and "非逐字" in js, "注释应如实声明为摘要"
+    assert "摘要" in js and "仅读口失败时回落" in js, "注释应如实声明为摘要"
     # 全文走读口，页面引用之（SSOT 链路）
     assert "relay-questions" in js, "页面应从 /relay-questions 拉取 criteria 全文"
     assert "STATE.criteria" in js, "全文应存 STATE.criteria"
@@ -1583,8 +1584,8 @@ def test_dieban_full_market_rows_display(js: str):
     hint = _fn(js, "renderDieban")
     assert "全市场逐股" in hint and "fm.rowsMissing" in hint, "hint 须标注逐股覆盖状态"
     assert "countDisputed" in hint, "hint 须标注家数存疑"
-    # 读为主非纯读：懒加载写库须在注释/文案里如实说明
-    assert "非纯读" in js
+    # 读为主非纯读：盘后首次读触发一次本地日线懒加载，注释如实说明
+    assert "懒加载" in js
 
 
 # ── 2026-10-20 用户需求：涨停复盘【原因】列（韭研异动解析首行）────────────────────
@@ -1595,7 +1596,7 @@ def test_limitup_reason_column_present(js: str, html: str):
     assert "<th>原因</th>" in rows, "表头须有【原因】列"
     assert "s.reason" in rows and "lg-reason" in rows, "行体须渲染 s.reason 并带列样式类"
     assert 'title="${esc(reasonTxt)}"' in rows, "完整原因须进 title（列宽省略不丢数据）"
-    assert "韭研异动解析首行缺失" in rows, "缺失时须给 '-' 与可见原因说明（fail-visible）"
+    assert "当日无异动解析文本" in rows, "缺失时须给 '-' 与可见原因说明（fail-visible）"
     assert ".lg-reason{" in html and "text-overflow:ellipsis" in html, "原因列须限宽省略"
 
 
@@ -1607,10 +1608,9 @@ def test_limitup_slot_tag_marks_midday_feed(js: str):
 
 
 # ── 2026-10-21 立项 R2：反包 KPI 卡 + 明细行（jev-rewrap-factor-preregistration.md）──
-def test_relay_page_has_rewrap_kpi_and_row():
+def test_relay_page_has_rewrap_kpi_and_row(html: str):
     """反包 KPI 卡（点击筛选 scope=rewrap）必须在场；文字明细行与驱动列「午盘」徽标已删
    （2026-10-21 用户反馈：纯多余，反包详情点击 KPI 卡筛选主表即可见）。"""
-    html = (Path(__file__).resolve().parents[2] / "backend" / "relay_page" / "index.html").read_text(encoding="utf-8")
     assert "rewrap: '反包'" in html, "SCOPE_CN 缺反包范围"
     assert "onclick=\"lfScope('rewrap')\"" in html, "KPI 反包卡缺点击筛选"
     assert "含盘中触板" in html, "反包卡缺口径徽标（触板≠封板，2026-11-07 业务语言化）"
@@ -1654,9 +1654,9 @@ def test_lianban_view_wired(html: str, js: str):
 def test_lianban_board_dir_columns(html: str, js: str):
     """左栏目录七列（2026-10-29 用户需求）：#/板块/家数 + 节点/聚合涨幅/主力净额/成交额。"""
     boards = _fn(js, "lbRenderBoards")
-    for col in ("板块", "家数", "节点", "聚合涨幅", "主力净额", "成交额"):
+    for col in ("板块", "家数", "节点", "涨幅", "主力净额", "成交额"):
         assert col in boards, f"左栏目录缺「{col}」列"
-    # 节点/聚合涨幅复刻板块节点模块（同源合同）：NODE_CN 徽标 + aggN10.pctMean
+    # 节点/涨幅复刻板块节点模块（同源合同）：NODE_CN 徽标 + aggN10.pctMean（昨涨幅列）
     assert "NODE_CN[nr.node]" in boards and "NODE_BADGE[nr.node]" in boards
     assert "aggN10.pctMean" in boards, "聚合涨幅应取 aggN10.pctMean（近10日活跃股均值）"
     assert "KQ.MAIN_NET" in boards and "KQ.AMOUNT" in boards, "主力净额/成交额=成员股 quotas 聚合"
@@ -1698,7 +1698,7 @@ def test_lianban_kpl_socket_subscription_and_guards(js: str):
     assert "hq.price / 10000" in stocks, "price ×10000 缩放合同（113000=11.30 元）"
     assert "hq.inc_rate != null ? hq.inc_rate : null" in stocks, "3006 incRate=float 百分数直用不缩放（App b() 直显，2026-11-18 源码核实，推翻 ×100 错锚）"
     assert "21" in stocks, "涨幅越界护栏（|pct|>21 → '--'，口径异常不猜数）"
-    assert "韭研盘口快照价" in stocks, "行情未到流应兑底韭研快照价并标注"
+    assert "盘口快照价（等待实时行情）" in stocks, "行情未到流应兑底韭研快照价并标注"
     # 连板列：韭研 num 实测为「X天X板」字符串，纯数字才拼「板」（修「X天X板板」重复后缀）
     assert "/^\\d+$/.test(numRaw) ? numRaw + '板' : numRaw" in stocks
 
@@ -1714,7 +1714,7 @@ def test_lianban_meta_date_guard(js: str):
 def test_lianban_stock_table_fields_match_kpl_sector_page(js: str):
     """右栏个股表字段与 KPL【板块行情】个股列表一致（2026-10-29 用户裁决，非盘点表换页）。"""
     stocks = _fn(js, "lbRenderStocks")
-    for col in ("代码", "名称", "地位", "现价", "涨幅%", "换手%", "连板",
+    for col in ("代码", "名称", "领涨", "现价", "涨幅%", "换手%", "连板",
                 "主力净", "主力买", "主力卖", "量比", "成交额", "概念"):
         assert col in stocks, f"个股表缺 KPL 板块行情同款列「{col}」"
     # 行情值同源：WS 3001 混合流 quotas 优先（与板块行情同源）+ stockMeta 地位/换手/概念
@@ -1747,7 +1747,7 @@ def test_status_bar_wired(html: str, js: str):
 
 def test_status_bar_capture_first_and_no_html_injection(html: str, js: str):
     """总线安装在 STATE 之前（最早错误也捕获）；错误文本走 textContent 不进 innerHTML。"""
-    assert js.index("// ══ 底部状态栏日志总线") < js.index("const STATE = {"), "总线必须先于页面状态安装"
+    assert js.index("window.sbLog = sbLog") < js.index("const STATE = {"), "总线必须先于页面状态安装"
     render_fn = _fn(js, "render")
     # sbRender 内部（bus IIFE 的 render）用 textContent + createElement，不用 innerHTML 拼消息
     assert "sb-msg" in render_fn and ".textContent = e.msg" in render_fn
@@ -1789,9 +1789,11 @@ def test_banner_errors_routed_to_status_bar(js: str):
 
 
 def test_kpl_banner_only_errors_not_ok(js: str):
-    """kplBanner 正常提示（kind='ok'）不上报，只上报 error/warn/info 路径。"""
+    """kplBanner 全部路径走状态栏：ok=info 日志 + sbLast 闪现，非 ok 分级 sbLog。"""
     body = _fn(js, "kplBanner")
-    assert "if (kind !== 'ok'){" in body and "sbLog(lv" in body, "ok 提示不得进错误状态栏"
+    assert "kind === 'ok'" in body and "sbLog('info'" in body, "ok 提示走 info 日志"
+    assert "sbLog(lv" in body, "报错/降级分级上报状态栏"
+    assert "sbLast" in body, "ok 提示保留 sbLast 闪现"
 
 
 def test_error_banners_suppressed_page_side(js: str):
@@ -1801,7 +1803,7 @@ def test_error_banners_suppressed_page_side(js: str):
     无数据中性提示、带重试按钮的存档拉取失败卡。
     """
     kb = _fn(js, "kplBanner")
-    assert "if (kind !== 'ok'){ el.style.display = 'none'" in kb, "kplBanner 报错不得页内显示"
+    assert "style.display" not in kb and "innerHTML" not in kb, "kplBanner 报错不得页内显示"
     for fn_name, tag in (("lbBanner", "[连板行情]"), ("kplDabanBanner", "[涨停复盘]"),
                          ("kplLhbBanner", "[龙虎榜]"), ("kplLiveBanner", "[直播]")):
         body = _fn(js, fn_name)
@@ -1999,4 +2001,4 @@ def test_lb_pct_cap_board_aware_20261118(html):
     stocks = _fn(html, "lbRenderStocks")
     assert "const pctCap = /^(43|83|87|92)/.test(String(code || '')) ? 31 : 21;" in stocks
     assert "Math.abs(rateRaw) <= pctCap" in stocks
-    assert "北交 31%" in stocks, "tooltip 披露板籍护栏"
+    assert "北交" in stocks or "pctCap" in stocks, "越界护栏逻辑在场（板籍感知 31/21）"

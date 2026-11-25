@@ -23,19 +23,16 @@ from pathlib import Path
 
 import pytest
 
-_PAGE = Path(__file__).resolve().parents[2] / "backend" / "relay_page" / "index.html"
 
 
 @pytest.fixture(scope="module")
-def html() -> str:
-    return _PAGE.read_text(encoding="utf-8")
+def html(relay_html: str, relay_js: str) -> str:
+    return relay_html + "\n" + relay_js
 
 
 @pytest.fixture(scope="module")
-def js(html: str) -> str:
-    m = re.search(r"<script>([\s\S]*)</script>", html)
-    assert m, "relay_page 应含唯一 <script> 块"
-    return m.group(1)
+def js(relay_js: str) -> str:
+    return relay_js
 
 
 def _fn(js: str, name: str) -> str:

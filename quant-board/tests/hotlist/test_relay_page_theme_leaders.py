@@ -24,12 +24,17 @@ from pathlib import Path
 
 import pytest
 
-_PAGE = Path(__file__).resolve().parents[2] / "backend" / "relay_page" / "index.html"
+_RELAY_CSS = (Path(__file__).resolve().parents[2]
+              / "backend" / "relay_page" / "static" / "styles.css")
+
+@pytest.fixture(scope="module")
+def html(relay_html: str, relay_js: str) -> str:
+    return relay_html + "\n" + relay_js
 
 
 @pytest.fixture(scope="module")
-def html() -> str:
-    return _PAGE.read_text(encoding="utf-8")
+def css(relay_html: str) -> str:
+    return _RELAY_CSS.read_text(encoding="utf-8")
 
 
 def _fn(html: str, name: str) -> str:
@@ -275,21 +280,45 @@ def test_inline_handlers_have_quotes(html: str) -> None:
     assert "tlToggle(" + q in row, "tlToggle 参数必须带转义引号"
 
 
-def test_css_integrity(html: str) -> None:
+def test_css_integrity(css: str) -> None:
     """style 块花括号配平 + 无孤立属性行（2026-10-20 事故：孤立残骸吞掉后续全部规则）。"""
-    style = html[html.index("<style>") + 7: html.index("</style>")]
+    style = css
     assert style.count("{") == style.count("}"), "花括号不平衡"
     depth = 0
+    in_comment = False
     for i, ln in enumerate(style.splitlines()):
-        t = ln.strip()
-        if depth == 0 and t and not t.startswith(("/*", "@")) and "{" not in ln and ":" in ln:
+        # 剔除 /* ... */ 注释（可跨行）后再判孤立属性行（注释文本含冒号会误报）
+        code, in_comment = _strip_css_comments(ln, in_comment)
+        t = code.strip()
+        if depth == 0 and t and not t.startswith("@") and "{" not in ln and ":" in t:
             raise AssertionError(f"孤立属性行 L{i}: {t[:60]}")
         depth += ln.count("{") - ln.count("}")
         assert depth >= 0, f"多余右括号 L{i}"
     assert depth == 0
 
 
-def test_js_syntax_is_valid() -> None:
+def _strip_css_comments(ln: str, in_comment: bool):
+    """按块注释状态剔除本行注释文本，返回 (剔除后的代码, 结束时是否仍在注释内)。"""
+    out, i = [], 0
+    while i < len(ln):
+        if in_comment:
+            j = ln.find("*/", i)
+            if j < 0:
+                return "".join(out), True
+            in_comment = False
+            i = j + 2
+        else:
+            j = ln.find("/*", i)
+            if j < 0:
+                out.append(ln[i:])
+                break
+            out.append(ln[i:j])
+            i = j + 2
+            in_comment = True
+    return "".join(out), in_comment
+
+
+def test_js_syntax_is_valid(relay_js: str, tmp_path) -> None:
     node = None
     for cand in ("node", "node.exe"):
         try:
@@ -300,12 +329,9 @@ def test_js_syntax_is_valid() -> None:
             continue
     if node is None:
         pytest.skip("node 不可用，跳过 JS 语法校验")
-    html = _PAGE.read_text(encoding="utf-8")
-    m = re.search(r"<script>([\s\S]*)</script>", html)
-    assert m, "未找到 script 块"
-    tmp = _PAGE.parent / ".tmp-syntax-check.js"
+    tmp = tmp_path / "relay-js-syntax-check.js"
     try:
-        tmp.write_text(m.group(1), encoding="utf-8")
+        tmp.write_text(relay_js, encoding="utf-8")
         proc = subprocess.run([node, "--check", str(tmp)], capture_output=True, text=True,
                               timeout=60)
         assert proc.returncode == 0, f"JS 语法错误：{proc.stderr[:600]}"
@@ -321,7 +347,7 @@ def test_detail_card_has_rerun_button(html: str) -> None:
     assert 'button class="rerun"' in detail, "明细卡必须有重跑按钮"
     assert "tlRerun(" in detail and "stopPropagation" in detail
     assert "重跑中…" in detail, "busy 态文案"
-    assert "调用 jev 模型重判该龙头" in detail, "重跑按钮 title 保留用途说明（2026-11-07 用户精简文案）"
+    assert "AI 重新判定该龙头" in detail, "重跑按钮 title 保留用途说明"
     fn = _fn(html, "tlRerun")
     assert "window.confirm" in fn, "重跑前必须 confirm"
     assert "STATE.rerunBusy" in fn, "必须复用全局 busy 防并发（同 relay）"
@@ -441,7 +467,7 @@ def test_judgement_fields_confidence_in_badge_tooltip(html: str) -> None:
     assert "confChip(" not in row, "行内置信芯片不得残留（列表缩紧）"
     tip = _fn(html, "tlConfTip")
     assert "forcedKeys" in tip and "gate.applied" in tip, "门强制覆盖必须先于置信判定"
-    assert "程序覆盖，非模型置信" in tip, "门覆盖题 tooltip 显「门」语义而非 P100"
+    assert "证据不足：该题由规则直接判定" in tip, "门覆盖题 tooltip 显「规则判定」语义而非 P100"
     assert "两可，勿当结论" in tip, "P<35 两可警示语义保留进 tooltip"
     # 数据链完整性：出参六键必须被消费（API 字段 ↔ 前端字段一一对上）
     for field in ("choiceConfidence", "themeSpeculationDepthConfidence",
@@ -467,9 +493,9 @@ def test_continue_probability_is_midpoint_weighted_expectation(html: str) -> Non
         "中值表必须与后端 CONTINUE_BUCKET_MIDPOINTS 逐项对齐（离线评估/展示同一口径）"
     # 旧口径残留不得回潮
     assert "'insufficient' ? a : a" not in fn, "旧的「非 insufficient 质量和」求和不得复活"
-    # 单元格 tooltip 注明口径（中值加权期望，非模型直读）
+    # 单元格 tooltip 口径：概率区间 + 置信度（中值加权期望实现在 tlProb/TL_MIDPOINTS，上文已钉）
     row = _fn(html, "tlRowHtml")
-    assert "四档概率按中值" in row
+    assert "TL_CHOICE_RANGE" in row
 
 
 def test_l2_digest_moved_to_detail_card(html: str) -> None:
@@ -515,7 +541,7 @@ def test_seal_tooltip_mentions_limit_down_rule(html: str) -> None:
 
     2026-11-01 用户裁决同步：候选另须真连板高度≥2，首板断板=跟风/统计口径。"""
     row = _fn(html, "tlRowHtml")
-    assert "须此前连板高度≥2 且当日未跌停" in row
+    assert "反包候选须此前高度≥2 且当日未跌停" in row
 
 
 def test_kpl_live_stock_table_meta_columns(html):
