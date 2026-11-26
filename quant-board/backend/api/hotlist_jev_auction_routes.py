@@ -604,6 +604,37 @@ def get_auction_trial(date: str | None = None) -> dict[str, Any]:
         return {"ok": False, "degraded": True, "reason": f"auction_trial_read_failed: {exc}"}
 
 
+# ══════════ 竞价冻结板块节点读口（sector-nodes auction 方案 B，2026-11-26）══════════
+# 预登记 docs/hotlist-jev/sector-nodes-auction-preregistration-20261126.md；
+# 冻结门 9:27:00（快照 9:26:35 由 8001 落库）；读触发结算写冻结档（load_trial_rows
+# 同款 write-behind 先例）；判定/取数单源 operations/auction_sector_nodes。
+
+
+@router.get("/auction-sector-nodes")
+def get_auction_sector_nodes(date: str | None = None) -> dict[str, Any]:
+    """竞价冻结板块节点读口：冻结档直取 / 过窗结算落库 / 未过窗 not_due（纯读零外呼）。"""
+    date = (date or "").strip()
+    try:
+        db = repository_factory.get_runtime_mongodb_database()
+    except Exception as exc:
+        return {"ok": False, "degraded": True, "reason": f"mongodb_unavailable: {exc}"}
+    try:
+        from backend.operations.auction_sector_nodes import (
+            load_auction_sector_nodes,
+        )
+        doc, state = load_auction_sector_nodes(db, date)
+    except Exception as exc:
+        return {"ok": False, "degraded": True,
+                "reason": f"auction_sector_nodes_read_failed: {exc}"}
+    result: dict[str, Any] = {"ok": True, "date": date,
+                              **(state if isinstance(state, dict) else {})}
+    if doc:
+        result["doc"] = doc
+    elif result.get("state") in ("settled", "frozen"):
+        pass
+    return result
+
+
 # ══════════ 竞价过程事实序列读口（2026-11-16，用户裁决「页面实时看竞价过程」）══════════
 # 数据源 = kpl_bidding_series 日档（collector 单写者推送即全量落库；2026-11-18
 # 窗门控+节流已拆，§3.9；竞价语义窗过滤在本读口派生层，计数留痕）；纯库读零外呼。

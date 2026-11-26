@@ -39,8 +39,7 @@ def test_trial_board_table_has_node_column(html):
     assert "lbThSort('节点', 'node', AT.boardSort, 'atBoardSortBy'" in html, \
         "竞价试盘板块列表【节点】列"
     assert "function atNodeCellHtml(" in html
-    fn_start = html.index("function atNodeCellHtml(")
-    fn = html[fn_start:html.index("}", html.index("{", fn_start)) + 1]
+    fn = html[html.index("function atNodeCellHtml("):html.index("function frzPin(")]
     assert "lbPrevNodeOf(nr, AT.nodesFb)" in fn, "与连板行情同口径同源"
     assert "AT.nodesRows[row.board] = row;" in html, "sector-nodes 读口单源取数"
     assert "昨日（T-1）节点不可考" in fn, "prevNode 缺 fail-visible 显 --"
@@ -54,3 +53,19 @@ def test_trial_stock_table_has_board_column(html):
         "板块归属取 AT.codeBoards 多归属并集"
     assert "skey === 'board' ? String(a.boardStr || '')" in html, "板块列排序键"
     assert "r.boardStr ? esc(r.boardStr) : '--'" in html, "未分板块显 -- 不伪装"
+
+
+def test_trial_board_node_auction_freeze(html):
+    """竞价冻结节点（sector-nodes auction 方案 B，2026-11-26 用户裁决）：
+    当日 9:27 冻结档有值优先展示；unknown/缺档回落 T-1 收盘节点不冒充。"""
+    assert "/api/hotlist-jev/auction-sector-nodes" in html, "竞价冻结节点读口接入"
+    assert "AT.auctionRows[row.board] = row;" in html, "冻结档 rows 单源取数"
+    assert "AUCTION_NODE_CN = { auction_wzs: '竞价先手'" in html, "方案 B 枚举"
+    assert "auction_ice: 'b-red'" in html, "冰点档徽章"
+    fn_start = html.index("function atNodeCellHtml(")
+    fn = html[fn_start:html.index("function frzPin(")]
+    assert "AUCTION_NODE_CN[ar.node]" in fn, "冻结档优先渲染"
+    assert "竞价冻结节点（9:27 定档）" in fn, "tooltip 口径标注"
+    # 冻结档缺/unknown 时仍回落 T-1（lbPrevNodeOf 分支保留）
+    assert "lbPrevNodeOf(nr, AT.nodesFb)" in fn, "回落 T-1 收盘定档"
+    assert "AUCTION_NODE_ORD[ar.node]" in html, "节点列排序键含竞价档"

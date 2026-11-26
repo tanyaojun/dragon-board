@@ -425,6 +425,21 @@ async def lifespan(app: FastAPI):
 
         renew_task = asyncio.create_task(_renew_lock())
         catchup_task = asyncio.create_task(_catchup_missing_slots(settings))
+        # 全市场竞价快照落库任务（sector-nodes auction 原料，2026-11-26 用户裁决：
+        # 9:26:35 落库、冻结窗口 9:27:00；幂等单写者=本任务）
+        auction_snap_stop: asyncio.Event = asyncio.Event()
+
+        async def _auction_snapshot_loop() -> None:
+            from backend.data.repositories.repository_factory import (
+                get_runtime_mongodb_database,
+            )
+            from backend.operations.auction_market_snapshot import (
+                run_auction_snapshot_loop,
+            )
+            await run_auction_snapshot_loop(get_runtime_mongodb_database(),
+                                            stop_event=auction_snap_stop)
+
+        auction_snap_task = asyncio.create_task(_auction_snapshot_loop())
         yield
     finally:
         for task in (renew_task, catchup_task):
@@ -432,6 +447,10 @@ async def lifespan(app: FastAPI):
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+        auction_snap_stop.set()
+        auction_snap_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await auction_snap_task
         # 2026-09-15 重构：analyze 落库已内联为采集主链的同步后处理链
         # （service._run_post_persist_chain，落帧 → analyze → 槽位情绪 → EOD），
         # 后台 analysis_worker 退役，进程退出无需再排空分析队列。

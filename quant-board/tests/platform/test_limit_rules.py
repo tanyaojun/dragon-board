@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from backend.core.limit_rules import (
     is_limit_down_pct,
+    is_limit_up_pct,
     limit_down_price,
     limit_ratio,
     limit_threshold_pct,
@@ -73,3 +74,16 @@ def test_is_limit_down_pct_by_board():
     assert is_limit_down_pct(None, "600000") is False   # 非数值不伪造
     assert is_limit_down_pct("junk", "600000") is False
     assert is_limit_down_pct(True, "600000") is False   # bool 是 int 子类，显式拒绝
+
+
+def test_is_limit_up_pct_by_board():
+    """竞价涨停判定线（sector-nodes auction 单源；与 is_limit_down 对称）。"""
+    assert is_limit_up_pct(9.8, "600000") is True
+    assert is_limit_up_pct(9.7, "600000") is False
+    assert is_limit_up_pct(19.8, "300750") is True
+    assert is_limit_up_pct(29.8, "920001") is True
+    assert is_limit_up_pct(10.0, "600000") is True
+    assert is_limit_up_pct(10.0, "300750") is False   # 创业板 10% 不是涨停
+    assert is_limit_up_pct(None, "600000") is False   # 非数值不伪造
+    assert is_limit_up_pct("junk", "600000") is False
+    assert is_limit_up_pct(True, "600000") is False   # bool 是 int 子类，显式拒绝

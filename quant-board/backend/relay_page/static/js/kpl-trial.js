@@ -277,7 +277,7 @@ async function kplFetchBreadthHist(date){
 // 全程在池（end_time=09:25:00）黄；其他黑
 // 「只看MBL在池」默认关；竞价成交额>3000万/最终额>2000万筛选默认关
 const AT = {doc: null, dates: [], nameMiss: 0, boardMiss: 0, boardMeta: null, unmapped: [], rootMeta: null,
-            nodesRows: {}, nodesFb: null,
+            nodesRows: {}, nodesFb: null, auctionRows: {}, auctionState: null,
             prevPctMiss: 0, priceMiss: 0, trialState: null,
             loading: false, error: null, fb: null, seq: 0, pollTimer: null,
             sel: '', stockPage: 0, tabFilter: [], amtOnly: false, lastOnly: false, listView: 'trial', boardSort: {key: 'amt', dir: -1}, stockSort: {key: 'maxN', dir: -1},
@@ -486,8 +486,19 @@ function atBoardModel(){
   return {boards, unboarded};
 }
 function atNum(v){ const n = typeof v === 'number' ? v : parseFloat(v); return Number.isFinite(n) ? n : null; }
-// 板块节点单元格（与连板行情同口径同源：lbPrevNodeOf 解析 T-1 定档值，不拿当日节点冒充）
+// 竞价冻结节点（sector-nodes auction 方案 B，2026-11-26 预登记）：9:27 定档，
+// 当日档有值时优先于 T-1 收盘节点展示；unknown/缺档回落 T-1 行为不冒充
+const AUCTION_NODE_CN = { auction_wzs: '竞价先手', auction_ice: '竞价冰点', auction_strong: '竞价强承接' };
+const AUCTION_NODE_BADGE = { auction_wzs: 'b-green', auction_ice: 'b-red', auction_strong: 'b-blue' };
+const AUCTION_NODE_ORD = { auction_wzs: 0, auction_ice: 1, auction_strong: 2 };
+// 板块节点单元格：优先竞价冻结节点（当日 9:27 定档，tooltip 带判据）；否则 T-1 收盘定档（同连板行情口径）
 function atNodeCellHtml(name){
+  const ar = AT.auctionRows[name];
+  if (ar && ar.node && AUCTION_NODE_CN[ar.node]){
+    const tips = [].concat(Array.isArray(ar.basis) ? ar.basis : [], Array.isArray(ar.notes) ? ar.notes : []).join('；');
+    const prevTxt = ar.prevNode ? (NODE_CN[ar.prevNode] || ar.prevNode) : '';
+    return `<span class="badge ${AUCTION_NODE_BADGE[ar.node] || 'b-gray'}" title="${esc('竞价冻结节点（9:27 定档）' + (prevTxt ? ' · 昨日 ' + prevTxt : '') + (tips ? ' · ' + tips : ''))}">${esc(AUCTION_NODE_CN[ar.node] || ar.node)}</span>`;
+  }
   const nr = AT.nodesRows[name];
   const pNode = lbPrevNodeOf(nr, AT.nodesFb);
   if (!nr) return '<span style="color:var(--muted2)" title="当日板块节点池无该板块">--</span>';
@@ -583,6 +594,12 @@ async function atLoad(){
     for (const row of ((nr.doc && nr.doc.rows) || [])) AT.nodesRows[row.board] = row;
     AT.nodesFb = (nr && nr.dateFallback) || null;
   } catch (e) { if (seq === AT.seq){ AT.nodesRows = {}; AT.nodesFb = null; } }
+  try {
+    const an = await jget('/api/hotlist-jev/auction-sector-nodes' + (date ? '?date=' + encodeURIComponent(date) : ''));
+    AT.auctionRows = {};
+    for (const row of ((an.doc && an.doc.rows) || [])) AT.auctionRows[row.board] = row;
+    AT.auctionState = an.state || null;
+  } catch (e) { if (seq === AT.seq){ AT.auctionRows = {}; AT.auctionState = null; } }
   if (seq !== AT.seq) return;
   AT.loading = false;
   AT.dates = (r && r.dates) || [];
@@ -634,7 +651,7 @@ function atRender(){
   };
   let pn = 0;
   if (!q) pn++, ph += aggRow('', atRows(), {idx: '--', label: esc('全部'), node: '<span style="color:var(--muted2)">--</span>'});
-  const nodeOrdOf = b => { const p = lbPrevNodeOf(AT.nodesRows[b.name], AT.nodesFb); return p != null && NODE_ORD[p] != null ? NODE_ORD[p] : null; };
+  const nodeOrdOf = b => { const ar = AT.auctionRows[b.name]; if (ar && ar.node && AUCTION_NODE_ORD[ar.node] != null) return AUCTION_NODE_ORD[ar.node]; const p = lbPrevNodeOf(AT.nodesRows[b.name], AT.nodesFb); return p != null && NODE_ORD[p] != null ? NODE_ORD[p] : null; };
   let bsort = [...model.boards];
   bsort.sort((a, b) => {
     const k = AT.boardSort.key, d = AT.boardSort.dir;

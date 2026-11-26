@@ -16,6 +16,7 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from backend.analysis.hotlist.jev_driver_ammo import DEFAULT_DATASET_ID
+from backend.core.limit_rules import is_limit_down_pct
 from backend.analysis.hotlist.theme_leader_ammo import (rank_board_stocks,
                                                         segment_of,
                                                         space_leaders_by_segment)
@@ -225,7 +226,8 @@ def day_leader_rows(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID,
                         f"{_seg}轨10日涨幅全缺，龙一按首封时间降级选出（fail-visible）")
             # v12 定稿（用户 2026-10-28 三轮裁决）：height=当日 streak 与近 3 日历史高度取大
             # （真连板/断板反包/断板不反包三种情况均参与空间板判定）；断板不反包且今日
-            # 跌停（主板 ≤-9.9%/双创 ≤-19.9%）剔除（「未跌停」条件，fail-visible 披露）
+            # 跌停剔除（「未跌停」条件，fail-visible 披露）；阈值单源 limit_rules
+            # （tolerance 0.1pp：主板 -9.9%/双创 -19.9%/北交 -29.9%，旧硬编码漏北交）
             hist_by_code: dict[str, int] = {}
             for c in pool_prev.get(board, []):
                 h = c.get("histStreak")
@@ -239,9 +241,8 @@ def day_leader_rows(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID,
                 kept_unsealed: set[str] = set()
                 for c in unsealed:
                     chg = changes.get(c["code"])
-                    seg = segment_of(c["code"])
-                    thr = -19.9 if seg == "growth" else -9.9
-                    if isinstance(chg, (int, float)) and chg <= thr:
+                    if isinstance(chg, (int, float)) and is_limit_down_pct(chg, c["code"],
+                                                                           tolerance_pct=0.1):
                         limit_down_excluded.append(
                             f"{c.get('name') or c['code']}({chg:+.1f}%)")
                     else:

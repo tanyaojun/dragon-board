@@ -51,6 +51,14 @@ def limit_threshold_pct(code: object, tolerance_pct: float = LIMIT_TOLERANCE_PCT
     return limit_ratio(code) * 100 - tolerance_pct
 
 
+def is_limit_up_pct(pct_change: object, code: object,
+                    tolerance_pct: float = LIMIT_TOLERANCE_PCT) -> bool:
+    """pctChange 是否达到涨停判定线（百分点，含容差；非数值一律 False，不伪造）。"""
+    if not isinstance(pct_change, (int, float)) or isinstance(pct_change, bool):
+        return False
+    return pct_change >= limit_threshold_pct(code, tolerance_pct)
+
+
 def is_limit_down_pct(pct_change: object, code: object,
                       tolerance_pct: float = LIMIT_TOLERANCE_PCT) -> bool:
     """pctChange 是否达到跌停判定线（非数值一律 False，不伪造）。"""
