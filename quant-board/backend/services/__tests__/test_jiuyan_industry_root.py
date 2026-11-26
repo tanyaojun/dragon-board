@@ -159,6 +159,16 @@ def test_pcb_passive_alias_merge_ai_yingjian():
     assert mir.canonical_root("被动元器件", alias) == "AI硬件"
 
 
+def test_guangkeji_alias_merge_bandaoti():
+    """光刻机归入半导体（2026-11-26 用户裁决；打标链全角变体「光刻机（胶）」
+    一并归一防拆两行）。"""
+    alias = mir.ROOT_ALIAS_SEED
+    assert alias["光刻机"] == "半导体"
+    assert alias["光刻机(胶)"] == "半导体"
+    assert alias["光刻机（胶）"] == "半导体"
+    assert mir.canonical_root("光刻机（胶）", alias) == "半导体"
+
+
 def test_rebuild_threshold_and_manual_protection():
     db = _fake_db()
     out = mir.rebuild_roots(db)
