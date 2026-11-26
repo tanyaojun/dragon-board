@@ -1,4 +1,108 @@
 const OVI = { seq: 0, minute: null, live: null };
+const OVLB = { seq: 0, data: null, sel: -1, win: 60 };
+
+// 连板强度日线图（App 市场情绪页 MoodLbStrengthChart 复刻）：红线 strong 固定 0-100 轴，
+// 绿柱 df_num 同轴直画（App 两序列同强制 0-100），25/75 虚线参考带；
+// 图例值跟随高亮点（默认最新，悬停换点）；tip=上游温馨提示原文。
+async function ovLbLoad(){
+  const seq = ++OVLB.seq;
+  try {
+    const d = await jget(KPL_API + '/mood-lb-strength?limit=1000');
+    if (seq !== OVLB.seq) return;
+    if (!d.ok) throw new Error(d.reason || 'degraded');
+    OVLB.data = d; OVLB.sel = -1;
+    drawOvLb();
+  } catch (e) {
+    if (seq !== OVLB.seq) return;
+    $('ovLbChart').innerHTML = `<div class="empty">连板强度读取失败：${esc(e && e.message ? e.message : '?')}（30s 后自动重试）</div>`;
+    // 失败态同步清图例/日期/注/foot：不残留上次成功值冒充当前态
+    $('ovLbV1').textContent = '--'; $('ovLbV2').textContent = '--';
+    $('ovLbDate').textContent = '--'; $('ovLbNote').textContent = '';
+    $('ovLbFoot').textContent = '';
+  }
+}
+
+function ovLbSetWin(n){ OVLB.win = n; $('ovLbWin').textContent = n === 1000 ? '全部' : n; drawOvLb(); }
+function ovLbCycleWin(){
+  const order = [60, 120, 250, 1000];
+  const next = order[(order.indexOf(OVLB.win) + 1) % order.length];
+  OVLB.sel = -1; ovLbSetWin(next);
+}
+
+function drawOvLb(){
+  const d = OVLB.data;
+  const all = (d && d.items) || [];
+  if (!all.length){
+    $('ovLbChart').innerHTML = `<div class="empty">连板强度序列不可用：${esc(d && d.reason || '无数据')}（30s 后自动重试）</div>`;
+    return;
+  }
+  const items = all.slice(-OVLB.win);
+  const n = items.length;
+  const W = 720, H = 300, PL = 34, PR = 14, PT = 14, PB = 24;
+  const PW = W - PL - PR, PH = H - PT - PB;
+  const x = i => PL + (n <= 1 ? PW / 2 : i * PW / (n - 1));
+  const y = v => PT + (1 - Math.max(0, Math.min(100, v)) / 100) * PH;
+  const sel = OVLB.sel >= 0 ? OVLB.sel : n - 1;   // 高亮点：默认最新（App 同款）
+  // 网格 0/25/50/75/100 + 25/75 参考虚线（App AxisLimit）
+  let grid = '', labels = '';
+  for (const v of [0, 25, 50, 75, 100]){
+    const yy = y(v);
+    grid += `<line x1="${PL}" y1="${yy}" x2="${W - PR}" y2="${yy}" stroke="#f1f5f9"/>`;
+    labels += `<text x="${PL - 6}" y="${yy + 4}" text-anchor="end" font-size="10" fill="#94a3b8">${v}</text>`;
+  }
+  for (const v of [25, 75]) grid += `<line x1="${PL}" y1="${y(v)}" x2="${W - PR}" y2="${y(v)}" stroke="#cbe6fd" stroke-dasharray="4 4"/>`;
+  // 绿柱 df_num（同 0-100 轴直画；缺值不烘 0=无柱）+ 红线 strong（缺口断笔另起，不桥接不烘 0）
+  const bw = Math.max(2, PW / n * 0.5);
+  let bars = '', line = '', pen = false, lastIdx = -2, dots = '';
+  items.forEach((it, i) => {
+    if (it.df_num != null && it.df_num > 0) bars += `<rect x="${x(i) - bw / 2}" y="${y(it.df_num)}" width="${bw}" height="${y(0) - y(it.df_num)}" fill="#2ecc71" opacity="0.8"/>`;
+    if (it.strong != null){
+      line += `${pen && i - lastIdx === 1 ? 'L' : 'M'}${x(i)},${y(it.strong)}`;
+      pen = true; lastIdx = i;
+    }
+  });
+  items.forEach((it, i) => {
+    if (it.strong == null) return;
+    dots += `<circle cx="${x(i)}" cy="${y(it.strong)}" r="${i === sel ? 4.5 : 2.5}" fill="#e93030"/>`;
+  });
+  // X 轴 5 个均布日期刻度（MM-dd，App 同款）
+  for (let k = 0; k < 5; k++){
+    const i = Math.round(k * (n - 1) / 4);
+    const day = items[i].day || '';
+    labels += `<text x="${x(i)}" y="${H - 6}" text-anchor="${k === 0 ? 'start' : k === 4 ? 'end' : 'middle'}" font-size="10" fill="#94a3b8">${esc(day.slice(5, 10))}</text>`;
+  }
+  // 悬停换高亮点（App 触摸高亮同款）：mousemove 找最近点
+  const hover = `<rect x="${PL}" y="${PT}" width="${PW}" height="${PH}" fill="transparent"
+    onmousemove="ovLbHover(event)" onmouseleave="ovLbHover(null)"/>`;
+  $('ovLbChart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">${grid}${bars}
+    <path d="${line}" fill="none" stroke="#e93030" stroke-width="1.6"/>${dots}${labels}${hover}</svg>`;
+  ovLbLegend(sel);
+}
+
+function ovLbHover(ev){
+  const items = ((OVLB.data && OVLB.data.items) || []).slice(-OVLB.win);
+  if (!items.length || !ev){ OVLB.sel = -1; drawOvLb(); return; }
+  // viewBox 坐标归一：svg 包围盒实宽 × viewBox 宽（免 offsetX 相对目标元素的浏览器差异）
+  const svg = ev.target.closest('svg');
+  const r = svg.getBoundingClientRect();
+  const relX = (ev.clientX - r.left) / r.width * 720;
+  const W = 720, PL = 34, PR = 14, PW = W - PL - PR, n = items.length;
+  const i = Math.max(0, Math.min(n - 1, Math.round((relX - PL) / (n <= 1 ? PW : PW / (n - 1)))));
+  if (i !== OVLB.sel){ OVLB.sel = i; drawOvLb(); }
+}
+
+function ovLbLegend(i){
+  const items = ((OVLB.data && OVLB.data.items) || []).slice(-OVLB.win);
+  const it = items[i];
+  if (!it){ $('ovLbV1').textContent = '--'; $('ovLbV2').textContent = '--'; $('ovLbDate').textContent = '--'; return; }
+  $('ovLbV1').textContent = it.strong == null ? '--' : it.strong;
+  $('ovLbV2').textContent = it.df_num == null ? '--' : it.df_num;
+  $('ovLbDate').textContent = it.day || '--';
+  const d = OVLB.data;
+  $('ovLbNote').textContent = d && d.tip ? '注: ' + d.tip : '';
+  const lt = d && d.latest;
+  $('ovLbFoot').textContent = `最新 ${lt && lt.day || '--'} · 涨停 ${lt && lt.ztjs != null ? lt.ztjs : '--'} 家 · 连板高度 ${lt && lt.lbgd != null ? lt.lbgd : '--'} · 共 ${d && d.count || 0} 个交易日 · ChangeStatistics 上游快照`;
+}
 
 function ovIndexLoad(){
   const seq = ++OVI.seq;

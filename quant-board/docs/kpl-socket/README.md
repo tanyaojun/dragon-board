@@ -1970,3 +1970,48 @@ relay_page HTML 守卫 11 + series 压缩日期依赖 1，HEAD worktree 同复�
   TTL 缓存/空 payload 不缓存/HTTP 层异常结构化）+
   `tests/api/test_kpl_proxy_routes.py` TestPlateBiddingReads 8 用例
   （透传/日期校验/502/400）。
+
+## 十五、市场情绪页「连板强度」读口复刻（2026-11-26）
+
+> 用户需求：KPL App 市场情绪页「连板强度」区块复刻到 JEV 叙事工作台（:8008）总览页
+> 【今日连板情绪】下方。**源码定性：历史图 = HTTP 读口（非 socket）**——
+> `MoodPresenterImpl.Q0 → u61.p`（红线 9：读破译源码照抄合同，一发探针仅验证响应形态）。
+
+### 15.1 协议合同（反编译源码定案 + 探针核样）
+
+- **端点**：POST apphis `a=ChangeStatistics&c=HisHomeDingPan&Index=0&st=1000`
+  + 全局五件套 + 凭据（`mapping_refresh.KPL_APP_BASE_PARAMS` 公共出口，只取
+  UserID/DeviceID/Token 三键——整包展开会把 `a/c` 洗成 InfoGet/Theme → 1020）。
+- **参数名 `st` 实锤**：`Config.STAT_SDK_TYPE` 常量值 = `"st"`（反编译 Config.java），
+  apifox 社区文档互证；传字面量 `STAT_SDK_TYPE=1000` 一律 1020（HisDaBanList 同款白名单纪律）。
+- **响应**：`{errcode, errmsg, tip, ttag, info: [{Day, strong(连板强度0-100),
+  df_num(大幅回撤家数), lbgd(连板高度), ztjs(涨停家数)}]}`，info **倒序**（最新在前）
+  ~1000 行，数值为字符串。**当日盘中点含在内**（2026-11-26 探针 strong=50/df_num=9
+  与 App 市场情绪页同屏精确一致）。tip=上游温馨提示原文（过热 75+/过冷 25- 注）。
+- **App 当日实时**：socket 2111 `QxZDStatLineChartResp{strong,withdrawNum,ZtNum,
+  continueHigh,date,tip}` 推送合并当日点（MoodFragment.Zi，仅 date>=图尾才合并）；
+  订阅请求体=空 Resp。**PC 端不新增 socket 订阅面**（HTTP 已含当日点，30s TTL 快照
+  分钟级新鲜度足够）；渲染口径：strong 缺值断笔不桥接，df_num 缺值无柱（均不烘 0）。`CMD_ZD_STAT_LINE=2111` 协议常量在库，未订阅未解析（后续如需
+  秒级实时另行裁决）。
+- **渲染合同（MoodLbStrengthChart 反编译）**：红线 strong（点+线）与绿柱 df_num
+  同图，**两序列同强制 0-100 轴**（df_num 直画，家数小→柱矮）；25/75/100 参考虚线；
+  初始视口 50 点（PC 取 60 交易日同档）；图例值跟随高亮点（默认最新）。
+
+### 15.2 实现
+
+- 服务层 `kpl_ranking_service.get_mood_lb_strength`（30s TTL 随 _CACHE_TTL_SECONDS、fail-visible：
+  errcode 结构化/空序列不进缓存下轮重试/缺字段 None 不烘 0/limit 取最近 N 正序切片）；
+- 路由 `GET /api/kpl/mood-lb-strength?limit=60`（:8000 本地处理；limit 1-1000，
+  非法 400；:8008 页面直用）；
+- 前端总览页新增卡（App 同款图例/日期/注释/交互）：`relay_page/index.html` +
+  `overview.js ovLbLoad/drawOvLb/ovLbHover/ovLbLegend`（SVG，悬停换高亮点、点击标题
+  切时间窗 60/120/250/全部、mouseleave 复位最新），随总览页 30s 轮询。
+
+### 15.3 测试与验收
+
+- `test_kpl_mood_lb_strength.py` 9 用例 + `TestMoodLbStrengthRoute` 4 用例
+  （全 mock 零真实 HTTP）；relay_page 静态守卫 204 passed。
+- 浏览器验收（playwright-cli :8008，2026-11-26）：卡片位于【今日连板情绪】下方，
+  图例 50/9、日期 2026-11-26 与 App 同屏一致；悬停高亮（中点 2026-10-15 值跟随 +
+  单放大点）、窗口切换 60→120→250→全部（1000 点渲染）、mouseleave 复位最新、
+  tip/foot 行齐全；Console 仅环境性错误（favicon 404、:8000 重启窗口期 502 瞬态）。

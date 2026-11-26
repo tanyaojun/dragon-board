@@ -432,6 +432,63 @@ def get_daban_head_info(date: str) -> Dict[str, Any]:
     return payload
 
 
+def parse_lb_strength_row(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """ChangeStatistics 单行 {Day,strong,df_num,lbgd,ztjs} → 具名字段 + raw 原样。
+
+    上游数值为字符串（Gson 反序列化 App 侧转 int）；缺字段/不可解析 → None（不烘 0），
+    消费端按缺值显 --（fail-visible）。"""
+    def _int(v: Any) -> Optional[int]:
+        try:
+            return int(str(v).strip())
+        except (TypeError, ValueError):
+            return None
+    row = {
+        "day": str(raw.get("Day") or "").strip(),
+        "strong": _int(raw.get("strong")),
+        "df_num": _int(raw.get("df_num")),
+        "lbgd": _int(raw.get("lbgd")),
+        "ztjs": _int(raw.get("ztjs")),
+    }
+    row["raw"] = dict(raw)
+    return row
+
+
+def get_mood_lb_strength(limit: int = 1000) -> Dict[str, Any]:
+    """连板强度日线序列（App 市场情绪页「连板强度」图数据源复刻）。
+
+    合同：POST apphis a=ChangeStatistics&c=HisHomeDingPan&Index=0&st=1000（
+    st=App 侧统计端点页大小参数名）；响应 {errcode, errmsg, tip, ttag,
+    info:[{Day, strong(连板强度0-100), df_num(大幅回撤家数), lbgd(连板高度),
+    ztjs(涨停家数)}]}，info 倒序（最新在前），数值为字符串。当日盘中点含在序列内
+    （App 的当日秒级实时走 socket 2111 推送，本读口为 TTL 快照，分钟级新鲜度）。
+    tip=上游温馨提示原文（连板强度过热/过冷注释），原样透出。
+    """
+    key = "moodlb"
+    cached = _cached(key)
+    if cached is not None:
+        return {**cached, "items": cached["items"][-limit:] if limit > 0 else []}
+    creds = {k: KPL_APP_BASE_PARAMS[k] for k in ("UserID", "DeviceID", "Token")}
+    data = _post_form(
+        _HOST_HISTORY,
+        {"a": "ChangeStatistics", "c": "HisHomeDingPan", "Index": "0", "st": "1000",
+         "apiv": "w48", "VerSion": "6.3.20.2", "PhoneOSNew": 1, "Red": 0, **creds},
+        _UA_STOCKS)
+    _check_errcode(data)
+    rows = data.get("info") or []
+    if not rows:
+        # 空序列不伪装（fail-visible）：不进缓存，轮询下一轮自然重试
+        raise KplRankingError("upstream_empty_list",
+                              note="上游返回空序列（限频窗口/数据未生成瞬时态）")
+    items = [parse_lb_strength_row(r) for r in rows if isinstance(r, dict)]
+    tip = str(data.get("tip") or "").strip()
+    payload = {"ok": True, "count": len(items), "tip": tip,
+               # 上游倒序 → 正序（oldest→newest，图表渲染直接可用）
+               "items": items[::-1],
+               "latest": items[0] if items else None}
+    _store(key, payload)
+    return {**payload, "items": payload["items"][-limit:] if limit > 0 else []}
+
+
 # ── 市场雷达/直播流（2026-10-28）：a=Radar&c=HomeDingPan（apiv=w38，仅实时） ──
 # 反汇编来源：apifox 社区接口文档（239636155）+ 2026-10-28 直连实测（apphwhq 域，
 # 无 Token/UserID 亦可）；响应 {list:[...], num, date, time, ttag, errcode}，

@@ -1075,3 +1075,42 @@ class TestPlateBiddingReads:
         r = client.get("/api/kpl/plate-bidding-stocks", params={"plate": "801045"})
         assert r.status_code == 502
         assert r.json()["degraded"] is True
+
+
+class TestMoodLbStrengthRoute:
+    """连板强度日线读口（ChangeStatistics 复刻，App 市场情绪页同源）：limit 校验 + 服务 mock。"""
+
+    def test_ok_passthrough(self, client, monkeypatch):
+        monkeypatch.setattr(
+            kpl_proxy_routes.kpl_ranking_service, "get_mood_lb_strength",
+            lambda limit: {"ok": True, "count": 3, "tip": "温馨提示",
+                           "items": [{"day": "2026-11-26", "strong": 50, "df_num": 9}],
+                           "latest": {"day": "2026-11-26", "strong": 50, "df_num": 9}})
+        r = client.get("/api/kpl/mood-lb-strength")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True and body["count"] == 3
+        assert body["latest"]["strong"] == 50
+
+    def test_limit_passed_to_service(self, client, monkeypatch):
+        seen = {}
+        monkeypatch.setattr(
+            kpl_proxy_routes.kpl_ranking_service, "get_mood_lb_strength",
+            lambda limit: seen.update({"limit": limit}) or {"ok": True, "items": [], "count": 0})
+        r = client.get("/api/kpl/mood-lb-strength", params={"limit": 120})
+        assert r.status_code == 200
+        assert seen["limit"] == 120
+
+    def test_invalid_limit_400(self, client):
+        assert client.get("/api/kpl/mood-lb-strength", params={"limit": 0}).status_code == 400
+        assert client.get("/api/kpl/mood-lb-strength", params={"limit": 1001}).status_code == 400
+
+    def test_upstream_error_structured_502(self, client, monkeypatch):
+        def _raise(limit):
+            raise kpl_proxy_routes.KplRankingError("upstream_empty_list")
+        monkeypatch.setattr(
+            kpl_proxy_routes.kpl_ranking_service, "get_mood_lb_strength", _raise)
+        r = client.get("/api/kpl/mood-lb-strength")
+        assert r.status_code == 502
+        body = r.json()
+        assert body["ok"] is False and body["reason"] == "upstream_empty_list"

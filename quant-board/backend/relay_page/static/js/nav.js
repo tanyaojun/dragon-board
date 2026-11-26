@@ -23,7 +23,7 @@ function setView(key){
   window.scrollTo({top: 0});
   renderCharts();
   if (main === 'relay' && (prevMain !== 'relay' || prevRelayView !== STATE.relayView)) renderRelayTab();
-  if (main === 'overview') ovIndexLoad();
+  if (main === 'overview') { ovIndexLoad(); ovLbLoad(); }
   const kpiEl = $('kplMarketKpi');
   const kplGroup = ['kpl', 'kpllive', DABAN_PAGE, 'kpltrial', 'kplpb', 'kplfk'];
   if (kpiEl) kpiEl.style.display = kplGroup.includes(main) ? '' : 'none';

@@ -40,6 +40,18 @@
       <div>
         <div class="card"><h3>📅 日级（收盘）</h3><div id="eodCovNote"></div><table id="eodTable"></table></div>
         <div class="card" style="margin-top:14px"><h3>🧮 今日连板情绪</h3><div id="relayMini" class="empty">加载中…</div></div>
+        <div class="card" style="margin-top:14px"><h3>📊 连板强度 <span class="hint" style="cursor:pointer" onclick="ovLbCycleWin()" title="点击切换时间窗：60/120/250/全部">App 市场情绪页同源 · 近 <span id="ovLbWin">60</span> 个交易日</span></h3>
+          <div class="flex" style="margin-bottom:8px;align-items:baseline">
+            <span class="legend" style="gap:14px;font-size:12px">
+              <span><i style="background:#e93030;height:3px"></i>连板强度: <b id="ovLbV1">--</b></span>
+              <span><i style="background:#2ecc71;height:9px"></i>大幅回撤: <b id="ovLbV2">--</b></span>
+            </span>
+            <span style="margin-left:auto;font-size:12px;color:var(--muted)" id="ovLbDate">--</span>
+          </div>
+          <div id="ovLbChart" class="empty">加载中…</div>
+          <div id="ovLbNote" style="font-size:11px;color:var(--muted);margin-top:6px"></div>
+          <div id="ovLbFoot" style="font-size:11px;color:var(--muted2);margin-top:4px"></div>
+        </div>
       </div>
     </div>
     <div class="card" style="margin-top:14px"><h3>📈 大盘走势 · 上证指数分时

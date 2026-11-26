@@ -570,6 +570,24 @@ async def daban_head(date: str = "") -> JSONResponse:
         return JSONResponse(content=exc.to_payload(), status_code=502)
 
 
+@router.get("/mood-lb-strength")
+def mood_lb_strength(limit: int = 60) -> JSONResponse:
+    """连板强度日线序列（ChangeStatistics HTTP，App 市场情绪页同源）：连板强度/大幅回撤/涨停家数。
+
+    同步 def（理由同 daban-list-history）：上游单发 + 30s TTL 缓存（随
+    _CACHE_TTL_SECONDS）内直回；limit=返回最近 N 个交易日（正序 oldest→newest），
+    合法域 1-1000。"""
+    if not (1 <= limit <= 1000):
+        return JSONResponse(
+            content={"ok": False, "degraded": True, "reason": "invalid_limit",
+                     "note": "limit 取值域 1-1000"},
+            status_code=400)
+    try:
+        return JSONResponse(content=kpl_ranking_service.get_mood_lb_strength(limit))
+    except KplRankingError as exc:
+        return JSONResponse(content=exc.to_payload(), status_code=502)
+
+
 @router.get("/voice/status")
 async def voice_status() -> JSONResponse:
     """VoiceWorker 状态探测（tools/VoiceWorker 本地 32145）。

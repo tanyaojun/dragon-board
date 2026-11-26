@@ -255,6 +255,11 @@ v3 + 审计 `2026-09-30-emotion-score-audit.md` + 校准 `2026-09-30-emotion-sco
   [7]-[9]主力流入流出净额，东财接口交叉对照精确匹配）；signsvc readline 阻塞已改守护读线程
   +deadline 取行；WS 中继已有 mock 测试。条件性遗留：261/262 反作弊轮（服务器从未下发，触发再接）
   与 token 失效轮换（详见 kpl-socket 文档 §四/§八）。
+- **市场情绪页「连板强度」读口复刻（2026-11-26）**：HTTP `ChangeStatistics`
+  （apphis，参数名 `st`=Config.STAT_SDK_TYPE 常量实锤，字面量 STAT_SDK_TYPE 一律 1020）
+  → `GET /api/kpl/mood-lb-strength` → :8008 总览页【今日连板情绪】下方卡片
+  （红线 strong/绿柱 df_num 同 0-100 轴，悬停高亮/时间窗切换，30s 轮询）；
+  当日盘中点含在 HTTP 内，未新增 socket 2111 订阅面（详见 README §十五）。
 - **凭据红线（2026-10-27 提交前脱敏）**：KPL_USER_ID/KPL_TOKEN 代码零默认值（默认游客 userId=0），
   正式账户值只走环境变量注入（本地参考值存 gitignored 的 `.tmp_review/kpl_credentials.env`）；
   任何 KPL 凭据/token/盐值不得入仓。
