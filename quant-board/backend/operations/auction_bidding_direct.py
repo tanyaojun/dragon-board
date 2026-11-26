@@ -145,7 +145,7 @@ def _fetch_mbl_union(page_size: int, max_pages: int, *, valid_guard: bool = Fals
     """多页签并集（code 去重、先见页签优先）；单页签失败不阻断其余（fail-visible）。"""
     all_rows: dict[str, dict] = {}
     tabs_of: dict[str, list[int]] = {}
-    tab_counts: dict[int, int] = {}
+    tab_counts: dict[str, int] = {}
     attempts: list[dict] = []
     meta: dict[str, Any] = {}
     truncated = False
@@ -156,7 +156,7 @@ def _fetch_mbl_union(page_size: int, max_pages: int, *, valid_guard: bool = Fals
         tab = _fetch_mbl_tab(pid_type, type_, order, page_size, max_pages,
                              valid_guard=valid_guard, list_fallback=list_fallback)
         tab_rows = tab.get("rows") or {}
-        tab_counts[pid_type] = len(tab_rows)
+        tab_counts[str(pid_type)] = len(tab_rows)
         for c6, rec in tab_rows.items():
             all_rows.setdefault(c6, rec)
             tabs_of.setdefault(c6, []).append(pid_type)

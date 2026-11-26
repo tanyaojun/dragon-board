@@ -19,6 +19,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from backend.operations import auction_bidding_direct as M
 
 
+def _assert_bson_keys(obj: object) -> None:
+    """BSON 键位对齐守卫：任意层级 dict 键必须为串（pymongo 同拒绝非串键）。"""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            assert isinstance(k, str), f"BSON 非串键: {k!r}"
+            _assert_bson_keys(v)
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            _assert_bson_keys(v)
+
+
 class FakeMblDb:
     def __init__(self):
         self.docs: dict[str, dict] = {}
@@ -27,6 +38,7 @@ class FakeMblDb:
         return self
 
     def replace_one(self, q, doc, upsert=False):
+        _assert_bson_keys(doc)
         self.docs[q["_id"]] = doc
 
     def find_one(self, q, projection=None):
@@ -90,7 +102,7 @@ def test_fetch_multi_tab_union_keeps_dropped_leader(monkeypatch):
     assert res["state"] == "ok"
     assert set(res["rows"]) == {"603030", "600814"}, "掉出涨停委买的龙头由撮合成交页签保留"
     assert res["tabs"]["600814"] == [1] and res["tabs"]["603030"] == [0]
-    assert res["tabCounts"][0] == 1 and res["tabCounts"][1] == 1
+    assert res["tabCounts"]["0"] == 1 and res["tabCounts"]["1"] == 1
 
 
 def test_mbl_frame_persists_tab_membership(monkeypatch):
@@ -100,11 +112,11 @@ def test_mbl_frame_persists_tab_membership(monkeypatch):
     monkeypatch.setattr(M, "fetch_morning_bidding_list", lambda **k: {
         "state": "ok", "n_rows": 1, "day": "2026-11-25",
         "rows": {"600814": {"code": "600814", "raw": [1]}},
-        "tabs": {"600814": [1]}, "tabCounts": {0: 0, 1: 1}})
+        "tabs": {"600814": [1]}, "tabCounts": {"0": 0, "1": 1}})
     out = M.collect_mbl_frame_series(db, "2026-11-25", dt.datetime(2026, 11, 25, 9, 26, 0))
     assert out["state"] == "ok"
     fr = db.docs["2026-11-25"]["frames"][0]
-    assert fr["tabs"] == {"600814": [1]} and fr["tabCounts"][1] == 1
+    assert fr["tabs"] == {"600814": [1]} and fr["tabCounts"]["1"] == 1
 
 
 def test_fetch_union_partial_flag_on_tab_failure(monkeypatch):
@@ -194,6 +206,7 @@ def _fake_series_db():
         def update_one(self, q, upd, upsert=False):
             doc = self.docs.setdefault(q["_id"], {"_id": q["_id"], "frames": []})
             for fr in upd["$push"]["frames"]["$each"]:
+                _assert_bson_keys(fr)
                 doc["frames"].append(fr)
             doc["frames"] = doc["frames"][-15:]
             doc["updatedAt"] = upd["$set"]["updatedAt"]
