@@ -39,7 +39,9 @@ def test_subview_section_and_tab(html):
         assert f'id="{el}"' in html
     # 2026-11-13 用户裁决：报错/缺档信息不打页内横幅，收底部状态栏
     assert 'id="alBanner"' not in html and 'id="tlBanner"' not in html
-    assert "leaderStatusNotice('[竞价龙头] '" in _fn(html, "alRenderBanner")
+    # （多行格式化容忍：调用参数换行后子串匹配按去空白比对）
+    al_banner = re.sub(r"\s+", "", _fn(html, "alRenderBanner"))
+    assert "leaderStatusNotice('[竞价龙头]'" in al_banner
     helper = _fn(html, "leaderStatusNotice")
     assert "sbLog(level, msg)" in helper and "no_data" in helper
     assert "lf-warn" not in helper, "状态栏路由不得回渲染页内黄条"
@@ -249,13 +251,11 @@ def test_trial_jj_tooltip_business_semantics_20261119(html):
 
 
 def test_trial_caliber_disclosure_20261120(html):
-    """分层出榜（任务 C）：逐行 tooltip 披露终值/过程口径；筛选栏闸门 chip
-    （终值未到显式 X 只缺席）；过程口径独立命名不混终值列。"""
-    assert "function alCaliberChip()" in html
-    assert "过程口径·终值未到 " in html and "只缺席" in html
-    assert "过程口径·终值未到 " in html and "只缺席" in html
-    fn = _fn(html, "alRenderBar")
-    assert "alCaliberChip()" in fn
+    """分层出榜口径披露退役（2026-11-26 用户裁决：删除多余提示）——筛选栏闸门 chip
+    （alCaliberChip / 过程口径·终值未到 N 只缺席）整链移除，守卫钉住不回潮。"""
+    assert "function alCaliberChip()" not in html, "口径 chip 已退役"
+    assert "过程口径·终值未到 " not in html, "口径 chip 文案已退役"
+    assert "alCaliberChip" not in html
 
 
 def test_tencent_open_supplement_disclosure_20261120(html):

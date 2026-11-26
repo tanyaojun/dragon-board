@@ -1,4 +1,4 @@
-const LB = { doc: null, dates: [], loading: false, error: null, selected: null, nodesRows: {}, seq: 0,
+const LB = { doc: null, dates: [], loading: false, error: null, selected: null, nodesRows: {}, nodesFb: null, seq: 0,
              pollTimer: null, quoteTimer: null, stockPage: 0,
              pulseRows: {}, pulseStored: false, pulseReason: null,
              boardSort: { key: null, dir: -1 }, stockSort: { key: null, dir: -1 } };
@@ -42,7 +42,8 @@ async function lbLoad(){
     const nr = await jget('/api/hotlist-jev/sector-nodes?days=5' + (date ? '&date=' + encodeURIComponent(date) : ''));
     LB.nodesRows = {};
     for (const row of ((nr.doc && nr.doc.rows) || [])) LB.nodesRows[row.board] = row;
-  } catch (e) { if (seq === LB.seq) LB.nodesRows = {}; }
+    LB.nodesFb = nr.dateFallback || null;
+  } catch (e) { if (seq === LB.seq){ LB.nodesRows = {}; LB.nodesFb = null; } }
   try {
     const pr = await jget('/api/hotlist-jev/sector-pulse' + (date ? '?date=' + encodeURIComponent(date) : ''));
     const pm = lbPulseMap(pr);
@@ -118,6 +119,14 @@ function lbSortToggle(st, key){
   if (st.key === key) st.dir = -st.dir;
   else { st.key = key; st.dir = -1; }
 }
+// 昨节点＝T-1 板块情绪节点（与连板行情/竞价试盘同口径）：选中日档案在场→row.prevNode
+// （T-1 定档值）；回退档（served<requested，盘中典型态）→row.node 本身即最近可得 T-1。
+// prevNode 缺（板块改名/池缺）→null（不可考，不拿当日节点冒充）。
+function lbPrevNodeOf(nr, fb){
+  if (!nr) return null;
+  const v = fb ? nr.node : nr.prevNode;
+  return v == null ? null : v;
+}
 function lbBoardSortBy(key){ lbSortToggle(LB.boardSort, key); lbRenderBoards(); }
 function lbStockSortBy(key){ lbSortToggle(LB.stockSort, key); LB.stockPage = 0; lbRenderStocks(); }
 function lbCmpVals(a, b){
@@ -167,9 +176,12 @@ function lbRenderBoards(){
     + '</tr></thead>';
   const rows = fields.map((f) => {
     const nr = LB.nodesRows[f.name];
-    const nodeCell = nr
-      ? `<span class="badge ${NODE_BADGE[nr.node] || 'b-gray'}" title="${esc(NODE_TIP[nr.node] || '')}">${esc(NODE_CN[nr.node] || nr.node || '--')}</span>`
-      : '<span style="color:var(--muted2)" title="当日板块池无该板块">--</span>';
+    const pNode = lbPrevNodeOf(nr, LB.nodesFb);
+    const nodeCell = !nr
+      ? '<span style="color:var(--muted2)" title="当日板块池无该板块">--</span>'
+      : (pNode
+        ? `<span class="badge ${NODE_BADGE[pNode] || 'b-gray'}" title="${esc((NODE_TIP[pNode] || '') + (LB.nodesFb ? ' · 实际档期 ' + LB.nodesFb.served : ''))}">${esc(NODE_CN[pNode] || pNode)}</span>`
+        : '<span style="color:var(--muted2)" title="昨日（T-1）节点不可考：档案无该板块昨日节点">--</span>');
     const aggP = nr && nr.aggN10 && nr.aggN10.pctMean != null ? nr.aggN10.pctMean : null;
     const aggTip = nr && nr.aggN10
       ? '近10日活跃股平均涨幅（成员' + nr.aggN10.memberN + '只 · 有行情' + nr.aggN10.quotedN
@@ -231,7 +243,7 @@ function lbRenderBoards(){
              sortVals: {
                name: f.name || '',
                count: (f.stocks || []).length,
-               ynode: nr ? (NODE_ORD[nr.node] != null ? NODE_ORD[nr.node] : null) : null,
+               ynode: pNode ? (NODE_ORD[pNode] != null ? NODE_ORD[pNode] : null) : null,
                nnode: isCand ? (pr.hint ? 2 : 1) : null,   // 弱转强>候选观察>非候选（恒末尾）
                aggP, pctT, redP,
                vol: vr,

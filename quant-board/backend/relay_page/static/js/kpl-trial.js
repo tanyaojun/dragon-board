@@ -277,6 +277,7 @@ async function kplFetchBreadthHist(date){
 // 全程在池（end_time=09:25:00）黄；其他黑
 // 「只看MBL在池」默认关；竞价成交额>3000万/最终额>2000万筛选默认关
 const AT = {doc: null, dates: [], nameMiss: 0, boardMiss: 0, boardMeta: null, unmapped: [], rootMeta: null,
+            nodesRows: {}, nodesFb: null,
             prevPctMiss: 0, priceMiss: 0, trialState: null,
             loading: false, error: null, fb: null, seq: 0, pollTimer: null,
             sel: '', stockPage: 0, tabFilter: [], amtOnly: false, lastOnly: false, listView: 'trial', boardSort: {key: 'amt', dir: -1}, stockSort: {key: 'maxN', dir: -1},
@@ -485,6 +486,14 @@ function atBoardModel(){
   return {boards, unboarded};
 }
 function atNum(v){ const n = typeof v === 'number' ? v : parseFloat(v); return Number.isFinite(n) ? n : null; }
+// 板块节点单元格（与连板行情同口径同源：lbPrevNodeOf 解析 T-1 定档值，不拿当日节点冒充）
+function atNodeCellHtml(name){
+  const nr = AT.nodesRows[name];
+  const pNode = lbPrevNodeOf(nr, AT.nodesFb);
+  if (!nr) return '<span style="color:var(--muted2)" title="当日板块节点池无该板块">--</span>';
+  if (!pNode) return '<span style="color:var(--muted2)" title="昨日（T-1）节点不可考：档案无该板块昨日节点">--</span>';
+  return `<span class="badge ${NODE_BADGE[pNode] || 'b-gray'}" title="${esc((NODE_TIP[pNode] || '') + (AT.nodesFb ? ' · 实际档期 ' + AT.nodesFb.served : ''))}">${esc(NODE_CN[pNode] || pNode)}</span>`;
+}
 // 冻结列：渲染后按实际列宽写 left；表隐藏（offsetWidth=0 不可测）时跳过，
 // 切回视图后由 atSetView 补测；cols=冻结列序号数组
 function frzPin(tbl, cols){
@@ -568,6 +577,12 @@ async function atLoad(){
   catch (e) { r = {ok: false, degraded: true, reason: '读口失败：' + (e && e.message ? e.message : e)}; }
   try { jy = await jget('/api/hotlist-jev/jiuyan-action' + qs); }
   catch (e) { jy = {ok: false, degraded: true, reason: '读口失败：' + (e && e.message ? e.message : e)}; }
+  try {
+    const nr = await jget('/api/hotlist-jev/sector-nodes?days=5' + (date ? '&date=' + encodeURIComponent(date) : ''));
+    AT.nodesRows = {};
+    for (const row of ((nr.doc && nr.doc.rows) || [])) AT.nodesRows[row.board] = row;
+    AT.nodesFb = (nr && nr.dateFallback) || null;
+  } catch (e) { if (seq === AT.seq){ AT.nodesRows = {}; AT.nodesFb = null; } }
   if (seq !== AT.seq) return;
   AT.loading = false;
   AT.dates = (r && r.dates) || [];
@@ -602,6 +617,7 @@ function atRender(){
   const sel = AT.sel;
   let ph = '<thead><tr><th>#</th>'
     + lbThSort('板块', 'name', AT.boardSort, 'atBoardSortBy')
+    + lbThSort('节点', 'node', AT.boardSort, 'atBoardSortBy', '昨日（T-1）板块情绪节点，与连板行情板块列表同口径同源。')
     + lbThSort('试盘', 'n', AT.boardSort, 'atBoardSortBy')
     + lbThSort('开盘涨幅均值', 'pct', AT.boardSort, 'atBoardSortBy', '开盘涨幅均值＝板块成员 09:25 开盘涨幅的平均（缺值不计入）；与右表 09:15 竞价涨幅不同时点。')
     + lbThSort('竞价成交额合计', 'amt', AT.boardSort, 'atBoardSortBy')
@@ -610,21 +626,24 @@ function atRender(){
   const aggRow = (name, members, extra) => {
     const a = atAgg(members);
     return `<tr${sel === name ? ' class="on"' : ''} onclick="atSelect('${js(name)}')">`
-      + `<td class="kpl-uni">${extra.idx}</td><td>${extra.label}</td>`
+      + `<td class="kpl-uni">${extra.idx}</td><td>${extra.label}</td><td>${extra.node}</td>`
       + `<td class="kpl-uni" title="试盘家数＝该板块竞价试盘的个股数量（一股属多板块各计一次${name === '' ? '；全部行按个股去重' : ''}）。">${members.length}</td>`
       + `<td class="kpl-uni ${kcls(a.pct)}">${atPct(a.pct)}</td>`
       + `<td class="kpl-uni">${a.amt != null ? kfmtAmt(a.amt) : '--'}</td>`
       + `<td class="kpl-uni">${atPct(a.tur)}</td></tr>`;
   };
   let pn = 0;
-  if (!q) pn++, ph += aggRow('', atRows(), {idx: '--', label: esc('全部')});
+  if (!q) pn++, ph += aggRow('', atRows(), {idx: '--', label: esc('全部'), node: '<span style="color:var(--muted2)">--</span>'});
+  const nodeOrdOf = b => { const p = lbPrevNodeOf(AT.nodesRows[b.name], AT.nodesFb); return p != null && NODE_ORD[p] != null ? NODE_ORD[p] : null; };
   let bsort = [...model.boards];
   bsort.sort((a, b) => {
     const k = AT.boardSort.key, d = AT.boardSort.dir;
     const va = k === 'name' ? a.name : k === 'n' ? a.members.length
+      : k === 'node' ? nodeOrdOf(a)
       : k === 'pct' ? atAgg(a.members).pct : k === 'amt' ? atAgg(a.members).amt
       : atAgg(a.members).tur;
     const vb = k === 'name' ? b.name : k === 'n' ? b.members.length
+      : k === 'node' ? nodeOrdOf(b)
       : k === 'pct' ? atAgg(b.members).pct : k === 'amt' ? atAgg(b.members).amt
       : atAgg(b.members).tur;
     if (k !== 'name') {
@@ -637,7 +656,7 @@ function atRender(){
   for (const b of bsort){
     if (q && !b.name.toLowerCase().includes(q)) continue;
     pn++;
-    ph += aggRow(b.name, b.members, {idx: pn, label: esc(b.name)});
+    ph += aggRow(b.name, b.members, {idx: pn, label: esc(b.name), node: atNodeCellHtml(b.name)});
   }
   if (model.unboarded.length && (!q || '未分板块'.includes(q))){
     pn++;
@@ -647,7 +666,7 @@ function atRender(){
     const label = `<span class="badge" style="background:#f1f5f9;color:#475569" title="${tip}">未分板块</span>`;
     const a = atAgg(model.unboarded);
     ph += `<tr${sel === '__noboard__' ? ' class="on"' : ''} onclick="atSelect('__noboard__')">`
-      + `<td class="kpl-uni">${pn}</td><td>${label}</td><td class="kpl-uni">${model.unboarded.length}</td>`
+      + `<td class="kpl-uni">${pn}</td><td>${label}</td><td><span style="color:var(--muted2)">--</span></td><td class="kpl-uni">${model.unboarded.length}</td>`
       + `<td class="kpl-uni ${kcls(a.pct)}">${atPct(a.pct)}</td>`
       + `<td class="kpl-uni">${a.amt != null ? kfmtAmt(a.amt) : '--'}</td><td class="kpl-uni">${atPct(a.tur)}</td></tr>`;
   }
@@ -669,6 +688,7 @@ function atRender(){
     : sel ? sel + '板块' : '全部';
   const decorated = rightRows.map(r => {
     return {...r, jjPctN: atNum(r.jj_percent), jjTurN: atNum(r.jj_turnover),
+            boardStr: (AT.codeBoards[r.code6] || []).join('·'),
             jjAmtN: atNum(r.jj_amount), priceN: atNum(r.price),
             acceptN: (atNum(r.jj_amount) != null && atNum(r.max_amount) > 0)
               ? atNum(r.jj_amount) / atNum(r.max_amount) * 100 : null,
@@ -684,9 +704,11 @@ function atRender(){
   const skey = AT.stockSort.key, sdir = AT.stockSort.dir;
   decorated.sort((a, b) => {
     const va = skey === 'code' ? a.code : skey === 'name' ? (a.name || a.jyName || '')
+      : skey === 'board' ? String(a.boardStr || '')
       : skey === 'end' ? String(a.end_time || '') : skey === 'start' ? String(a.start_time || '')
       : skey === 'bk' ? String(a.bk_name || '') : (a[skey] ?? null);
     const vb = skey === 'code' ? b.code : skey === 'name' ? (b.name || b.jyName || '')
+      : skey === 'board' ? String(b.boardStr || '')
       : skey === 'end' ? String(b.end_time || '') : skey === 'start' ? String(b.start_time || '')
       : skey === 'bk' ? String(b.bk_name || '') : (b[skey] ?? null);
     if (va == null && vb == null) return String(a.code).localeCompare(String(b.code));
@@ -716,6 +738,7 @@ function atRender(){
     : k === 'maxN' ? '峰值额＝试盘期间委买金额峰值（元）。'
     : '最终额＝试盘结束前最后的委买金额（元）。';
   let html = '<thead><tr><th>代码</th><th>名称</th>'
+    + lbThSort('板块', 'board', AT.stockSort, 'atStockSortBy', '板块归属（韭研粗桶口径，多归属·分隔；未分板块显 --）。')
     + lbThSort('竞价涨幅', 'aucPctN', AT.stockSort, 'atStockSortBy')
     + lbThSort('开盘涨幅', 'openPctN', AT.stockSort, 'atStockSortBy')
     + lbThSort('竞价换手', 'jjTurN', AT.stockSort, 'atStockSortBy')
@@ -739,6 +762,7 @@ function atRender(){
       : '名称无数据。';
     html += `<tr><td class="kpl-uni">${esc(r.code || '--')}</td>`
       + `<td${nameTip ? ` title="${esc(nameTip)}"` : ''}>${esc(name)}</td>`
+      + `<td class="kpl-sub" title="板块归属（韭研粗桶口径，多归属·分隔；未分板块显 --）">${r.boardStr ? esc(r.boardStr) : '--'}</td>`
       + `<td class="kpl-uni ${kcls(r.aucPctN)}" title="${esc(pctTip)}">${atPct(r.aucPctN)}</td>`
       + `<td class="kpl-uni ${kcls(r.openPctN)}" title="开盘涨幅＝09:25 撮合开盘价相对昨收；无撮合数据时按当日开盘价推算${r.openPrN != null ? '（开盘价 ' + r.openPrN + '）' : ''}">${atPct(r.openPctN)}</td>`
       + `<td class="kpl-uni" title="${atDerived ? '竞价换手＝09:25 撮合成交量占流通股本比例；无撮合公布时按成交额÷流通市值估算' : '竞价换手＝试盘结束时点的撮合换手率'}">${atPct(r.jjTurN)}</td>`

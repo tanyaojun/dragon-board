@@ -86,6 +86,18 @@ def test_votes_merged_by_alias():
     assert "公告" not in s["top3"]
 
 
+def test_agriculture_alias_main_name_da_nongye():
+    """农业主名＝大农业（与韭研产业树一级节点名一致）：打标链组名
+    农林牧渔/农业/大农业 归一后与 unmapped 节点兜底名同行，不拆两行。"""
+    alias = mir.ROOT_ALIAS_SEED
+    assert alias["农业"] == "大农业"
+    assert alias["农林牧渔"] == "大农业"
+    assert "大农业" not in alias, "主名自身不得再映射到旧主名"
+    assert mir.canonical_root("农林牧渔", alias) == "大农业"
+    assert mir.canonical_root("农业", alias) == "大农业"
+    assert mir.canonical_root("大农业", alias) == "大农业"
+
+
 def test_rebuild_threshold_and_manual_protection():
     db = _fake_db()
     out = mir.rebuild_roots(db)

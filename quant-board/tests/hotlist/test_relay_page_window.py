@@ -1657,7 +1657,11 @@ def test_lianban_board_dir_columns(html: str, js: str):
     for col in ("板块", "家数", "节点", "涨幅", "主力净额", "成交额"):
         assert col in boards, f"左栏目录缺「{col}」列"
     # 节点/涨幅复刻板块节点模块（同源合同）：NODE_CN 徽标 + aggN10.pctMean（昨涨幅列）
-    assert "NODE_CN[nr.node]" in boards and "NODE_BADGE[nr.node]" in boards
+    # 2026-11-26 用户裁决：昨节点＝T-1 定档值（lbPrevNodeOf 解析 prevNode，档案当日
+    # 节点不冒充昨节点），原 NODE_CN[nr.node] 旧口径退役
+    assert "NODE_CN[pNode]" in boards and "NODE_BADGE[pNode]" in boards
+    assert "NODE_BADGE[nr.node]" not in boards, "昨节点禁拿档案当日节点冒充"
+    assert "lbPrevNodeOf(nr, LB.nodesFb)" in boards, "昨节点走 T-1 解析单实现"
     assert "aggN10.pctMean" in boards, "聚合涨幅应取 aggN10.pctMean（近10日活跃股均值）"
     assert "KQ.MAIN_NET" in boards and "KQ.AMOUNT" in boards, "主力净额/成交额=成员股 quotas 聚合"
     # 节点数据源：sector-nodes 读口（lbLoad 拉取，按 board 名匹配）
@@ -1781,7 +1785,10 @@ def test_banner_errors_routed_to_status_bar(js: str):
     assert "sbLog('error', '[板块节点]" in js or "sbLog('warn', '[板块节点]" in js, \
         "[板块节点] 报错分支未挂状态栏"
     # 2026-11-13 用户裁决：龙头两视图告警收 leaderStatusNotice 单实现（tag 传参 + sbLog(level, msg)）
-    assert "leaderStatusNotice('[题材龙头] '" in js and "leaderStatusNotice('[竞价龙头] '" in js
+    # （2026-11-26：调用参数换行格式化容忍，去空白后比对）
+    _js_compact = re.sub(r"\s+", "", js)
+    assert "leaderStatusNotice('[题材龙头]'" in _js_compact
+    assert "leaderStatusNotice('[竞价龙头]'" in _js_compact
     assert "sbLog(level, msg)" in _fn(js, "leaderStatusNotice")
     assert "[连板行情] 盘中读数读口失败" in js, "pulse 读口失败须随 lbLoad 挂状态栏"
     for tag in ('[下跌复盘]', '[上涨复盘]'):
