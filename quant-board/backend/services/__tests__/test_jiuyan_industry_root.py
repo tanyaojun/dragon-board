@@ -98,6 +98,28 @@ def test_agriculture_alias_main_name_da_nongye():
     assert mir.canonical_root("大农业", alias) == "大农业"
 
 
+def test_suanli_alias_merge_guochan_suanli():
+    """国产算力归并算力（2026-11-26 用户裁决：打标链组名「国产算力」是算力的
+    分支表述）：与归属/桥接产出的「算力」同日同行，不拆两行。"""
+    alias = mir.ROOT_ALIAS_SEED
+    assert alias["国产算力"] == "算力"
+    assert alias["算力租赁"] == "算力"
+    assert "算力" not in alias, "主名自身不得再映射"
+    assert mir.canonical_root("国产算力", alias) == "算力"
+
+
+def test_jiashi_alias_main_name_wujiashi():
+    """驾驶系主名＝无人驾驶（2026-11-26 用户裁决：智能驾驶/无人驾驶厂商/无人驾驶
+    同归无人驾驶板块，不拆多行）。"""
+    alias = mir.ROOT_ALIAS_SEED
+    assert alias["智能驾驶"] == "无人驾驶"
+    assert alias["无人驾驶厂商"] == "无人驾驶"
+    assert "无人驾驶" not in alias, "主名自身不得再映射"
+    assert mir.canonical_root("智能驾驶", alias) == "无人驾驶"
+    assert mir.canonical_root("无人驾驶厂商", alias) == "无人驾驶"
+    assert mir.canonical_root("无人驾驶", alias) == "无人驾驶"
+
+
 def test_rebuild_threshold_and_manual_protection():
     db = _fake_db()
     out = mir.rebuild_roots(db)
