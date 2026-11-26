@@ -129,6 +129,14 @@ def test_corning_alias_merge_guangtongxin():
     assert mir.canonical_root("康宁概念", alias) == "光通信"
 
 
+def test_jiadian_alias_merge_da_xiaofei():
+    """家电归入大消费（2026-11-26 用户裁决：家电是大消费分支）。"""
+    alias = mir.ROOT_ALIAS_SEED
+    assert alias["家电"] == "大消费"
+    assert alias["消费"] == "大消费"
+    assert mir.canonical_root("家电", alias) == "大消费"
+
+
 def test_rebuild_threshold_and_manual_protection():
     db = _fake_db()
     out = mir.rebuild_roots(db)
