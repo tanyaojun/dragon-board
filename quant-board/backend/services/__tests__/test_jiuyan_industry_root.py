@@ -140,6 +140,14 @@ def test_jiadian_alias_merge_da_xiaofei():
     assert mir.canonical_root("家电", alias) == "大消费"
 
 
+def test_gutai_dianchi_alias_merge_dianchi_chanyelian():
+    """固态电池归入电池产业链（2026-11-26 用户裁决：固态电池是电池产业链分支；
+    固态电池同时是产业树一级节点，unmapped 兑底经同义别名归一）。"""
+    alias = mir.ROOT_ALIAS_SEED
+    assert alias["固态电池"] == "电池产业链"
+    assert mir.canonical_root("固态电池", alias) == "电池产业链"
+
+
 def test_rebuild_threshold_and_manual_protection():
     db = _fake_db()
     out = mir.rebuild_roots(db)
