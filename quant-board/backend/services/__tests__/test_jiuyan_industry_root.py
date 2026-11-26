@@ -148,6 +148,17 @@ def test_gutai_dianchi_alias_merge_dianchi_chanyelian():
     assert mir.canonical_root("固态电池", alias) == "电池产业链"
 
 
+def test_pcb_passive_alias_merge_ai_yingjian():
+    """PCB/被动元件归入AI硬件（2026-11-26 用户裁决；树节点 AI PCB 与打标链 PCB
+    同概念一并归一防拆两行）。"""
+    alias = mir.ROOT_ALIAS_SEED
+    assert alias["PCB"] == "AI硬件"
+    assert alias["AI PCB"] == "AI硬件"
+    assert alias["被动元件"] == "AI硬件"
+    assert alias["被动元器件"] == "AI硬件"
+    assert mir.canonical_root("被动元器件", alias) == "AI硬件"
+
+
 def test_rebuild_threshold_and_manual_protection():
     db = _fake_db()
     out = mir.rebuild_roots(db)
