@@ -1,14 +1,13 @@
 # -*- coding: utf-8 -*-
-"""竞价冻结板块节点（sector-nodes auction，方案 B，2026-11-26 用户裁决）。
+"""竞价冻结板块节点（sector-nodes auction）结算与读口。
 
-预登记：docs/hotlist-jev/sector-nodes-auction-preregistration-20261126.md。
 单一事实源分轨：收盘定档=sector_nodes v5（16:20 盘后链）不动；本模块=9:27:00
 冻结的竞价口径节点（集合 `hotlist_jev_auction_sector_nodes`，
 `_id={date}:AUCTION_SECTOR_NODES`，确定性输出幂等覆盖）。
 
-原料单源（预登记 §二）：kpl_auction_matched（池内竞价终值权威）→
-market_quotes_auction（9:26:35 全市场快照落库，池外补源）→ T-1 SECTOR_NODES
-rows（prev_node/n1/prev_first/龙一）→ _promotion_stats（昨日二分封板池）→
+原料单源：kpl_auction_matched（池内竞价终值权威）→ market_quotes_auction
+（9:26:35 全市场快照落库，池外补源）→ T-1 SECTOR_NODES rows
+（prev_node/n1/prev_first/龙一）→ _promotion_stats（昨日二分封板池）→
 jiuyan_board.board_index（板块成员宇宙，产业树一级单点归属粗桶主名）。
 涨停判定线=core/limit_rules 单源（9.8/19.8/29.8），禁硬编码。
 """
@@ -17,16 +16,17 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from backend.analysis.hotlist.jev_driver_ammo import DEFAULT_DATASET_ID
 from backend.analysis.hotlist.sector_nodes_auction import (
     AUCTION_NODE_VERSION,
     classify_auction_board_day,
 )
-from backend.core.limit_rules import is_limit_up_pct, limit_threshold_pct
+from backend.core.limit_rules import is_limit_up_pct
 from backend.operations.auction_market_snapshot import load_auction_snapshot
 
 COLLECTION = "hotlist_jev_auction_sector_nodes"
 
-# 冻结窗口（用户裁决 2）：9:26:35 快照落库 → 9:27:00 起可冻结
+# 冻结门：9:26:35 快照落库 → 9:27:00 起可冻结
 _FREEZE_GATE = (9, 27, 0)
 
 
@@ -131,7 +131,7 @@ def settle_auction_sector_nodes(db: Any, date: str) -> dict[str, Any]:
         t = str(s or "").strip()
         return alias.get(t, t)
 
-    # 行集 = T-1 rows 板块 ∪ 当日试盘归属行集（预登记 §二，用户裁决 3）
+    # 行集 = T-1 rows 板块 ∪ 当日试盘归属行集
     boards: set[str] = set(prev_rows)
     try:
         from backend.operations.auction_trial_derive import load_trial_rows
@@ -157,9 +157,13 @@ def settle_auction_sector_nodes(db: Any, date: str) -> dict[str, Any]:
         from backend.operations.jev_label_jiuyan import trading_dates_before
         prev_dates = trading_dates_before(db, date, 1)
         if prev_dates:
-            stats = _promotion_stats(db, prev_dates[-1], date)
-            base_codes = {str(c)[-6:] for c in stats.get("base") or []}
-            meta["promPrevDate"] = prev_dates[-1]
+            stats = _promotion_stats(db, prev_dates[-1], date,
+                                     dataset_id=DEFAULT_DATASET_ID)
+            if stats.get("ok"):
+                base_codes = {str(c)[-6:] for c in stats.get("base") or []}
+                meta["promPrevDate"] = prev_dates[-1]
+            else:
+                meta["promPoolError"] = stats.get("reason") or "昨日封板池不可算"
     except Exception as exc:  # noqa: BLE001 — 池缺 → 晋级/首板判据不命中
         meta["promPoolError"] = f"{type(exc).__name__}: {exc}"
     base_by_board: dict[str, set[str]] = {}
@@ -173,14 +177,17 @@ def settle_auction_sector_nodes(db: Any, date: str) -> dict[str, Any]:
     meta["promBaseUnattributedN"] = base_unattributed
 
     # 全宇宙单遍扫描：n0a / first_a / 竞价成交额观察位 / 源计数
-    # 可考性约定：宇宙内有成员且行情可考 → n0a=0 是真 0（可判冰点）；
-    # 宇宙内无成员或行情全缺 → n0a=None（不可考，不伪 0）
+    # 可考性约定：宇宙内成员行情全可考 → n0a=0 是真 0（可判冰点）；
+    # 有成员但部分行情缺 → n0a=0 不可证伪为真 0（冰点不判，防伪 0）；
+    # 宇宙内无成员 → n0a=None（不可考，不伪 0）
     n0a: dict[str, int] = {}
     n_seen: dict[str, int] = {}
+    n_members: dict[str, int] = {}
     first_a: dict[str, int] = {}
     amount_obs: dict[str, float] = {}
     n_pct_miss = n_src_matched = n_src_snapshot = 0
     for code, b in b_idx.items():
+        n_members[b] = n_members.get(b, 0) + 1
         pct, src = _auction_pct_of(code, matched_rows, snap_rows)
         if pct is None:
             n_pct_miss += 1
@@ -207,7 +214,7 @@ def settle_auction_sector_nodes(db: Any, date: str) -> dict[str, Any]:
                  "boardIndexUniverseN": len(b_idx),
                  "amountObsNote": "竞价成交额观察位，不进判据"})
 
-    # 逐板块判定（判据见预登记 §三；node=None=不贴标回落收盘定档）
+    # 逐板块判定（判据见判据表；node=None=不贴标回落收盘定档）
     rows: list[dict[str, Any]] = []
     n_unknown = 0
     for b in sorted(boards):
@@ -226,19 +233,29 @@ def settle_auction_sector_nodes(db: Any, date: str) -> dict[str, Any]:
         if isinstance(shape, dict) and isinstance(shape.get("first"), int):
             prev_first = int(shape["first"])
         prom_a = _prom_a_of(b, base_by_board, matched_rows, snap_rows)
+        n0a_b = n0a.get(b)
+        b_miss = n_members.get(b, 0) - n_seen.get(b, 0)
+        # 冰点安全门：n0a=0 须成员行情全可考；部分缺时 0 不可证伪（防伪 0 冰点），
+        # 按不可考走（wzs/strong 为下界判据，缺员只会低估，保守成立，注记披露）
+        if n0a_b == 0 and b_miss > 0:
+            n0a_b = None
         res = classify_auction_board_day(
-            prev_node=prev_node, n1=n1, n0a=n0a.get(b), prom_a=prom_a,
+            prev_node=prev_node, n1=n1, n0a=n0a_b, prom_a=prom_a,
             first_a=first_a.get(b), leader_sealed=leader_sealed,
             prev_first=prev_first)
+        if b_miss > 0:
+            res["notes"].append(
+                f"成员行情缺 {b_miss} 家（竞价涨停家数可能低估）")
         if res["node"] == "unknown":
             n_unknown += 1
         rows.append({
             "board": b, "node": res["node"], "basis": res["basis"],
             "notes": res["notes"], "prevNode": prev_node, "n1": n1,
-            "n0a": n0a.get(b), "promA": prom_a, "firstA": first_a.get(b),
+            "n0a": n0a_b, "promA": prom_a, "firstA": first_a.get(b),
             "leaderSealed": leader_sealed,
             "leader": {"code": lcode, "name": leader.get("name")} if lcode else None,
             "prevFirst": prev_first, "amountObs": amount_obs.get(b),
+            "pctMiss": b_miss,
         })
     status = "ok" if (snap_rows and b_idx and not meta.get("trialRowsetError")) \
         else "degraded"

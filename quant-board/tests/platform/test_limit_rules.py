@@ -76,6 +76,15 @@ def test_is_limit_down_pct_by_board():
     assert is_limit_down_pct(True, "600000") is False   # bool 是 int 子类，显式拒绝
 
 
+def test_limit_ratio_exchange_prefix_normalized():
+    """带交易所前缀的代码归一末 6 位（sh600715 主板 / sz300750 双创 / bj920001 北交）。"""
+    assert limit_ratio("sh600715") == 0.10
+    assert limit_ratio("sz300750") == 0.20
+    assert limit_ratio("bj920001") == 0.30
+    assert is_limit_up_pct(10.0, "sz300750") is False   # 前缀不误落主板线
+    assert is_limit_up_pct(10.0, "sh600000") is True
+
+
 def test_is_limit_up_pct_by_board():
     """竞价涨停判定线（sector-nodes auction 单源；与 is_limit_down 对称）。"""
     assert is_limit_up_pct(9.8, "600000") is True

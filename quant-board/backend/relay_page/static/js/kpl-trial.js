@@ -486,11 +486,11 @@ function atBoardModel(){
   return {boards, unboarded};
 }
 function atNum(v){ const n = typeof v === 'number' ? v : parseFloat(v); return Number.isFinite(n) ? n : null; }
-// 竞价冻结节点（sector-nodes auction 方案 B，2026-11-26 预登记）：9:27 定档，
-// 当日档有值时优先于 T-1 收盘节点展示；unknown/缺档回落 T-1 行为不冒充
-const AUCTION_NODE_CN = { auction_wzs: '竞价先手', auction_ice: '竞价冰点', auction_strong: '竞价强承接' };
-const AUCTION_NODE_BADGE = { auction_wzs: 'b-green', auction_ice: 'b-red', auction_strong: 'b-blue' };
-const AUCTION_NODE_ORD = { auction_wzs: 0, auction_ice: 1, auction_strong: 2 };
+// 竞价冻结节点（sector-nodes auction）：9:27 定档，当日档有值时优先于 T-1 收盘节点
+// 展示；unknown 显式「不可判」并透出原因；缺档回落 T-1，不冒充
+const AUCTION_NODE_CN = { auction_wzs: '竞价先手', auction_ice: '竞价冰点', auction_strong: '竞价强承接', unknown: '不可判' };
+const AUCTION_NODE_BADGE = { auction_wzs: 'b-green', auction_ice: 'b-red', auction_strong: 'b-blue', unknown: 'b-gray' };
+const AUCTION_NODE_ORD = { auction_wzs: 0, auction_ice: 1, auction_strong: 2, unknown: 9 };
 // 板块节点单元格：优先竞价冻结节点（当日 9:27 定档，tooltip 带判据）；否则 T-1 收盘定档（同连板行情口径）
 function atNodeCellHtml(name){
   const ar = AT.auctionRows[name];
@@ -599,7 +599,13 @@ async function atLoad(){
     AT.auctionRows = {};
     for (const row of ((an.doc && an.doc.rows) || [])) AT.auctionRows[row.board] = row;
     AT.auctionState = an.state || null;
-  } catch (e) { if (seq === AT.seq){ AT.auctionRows = {}; AT.auctionState = null; } }
+    AT.auctionError = (an.ok === false || an.degraded) ? (an.reason || an.error || '读口降级') : null;
+  } catch (e) {
+    if (seq === AT.seq){
+      AT.auctionRows = {}; AT.auctionState = null;
+      AT.auctionError = '读口失败：' + (e && e.message ? e.message : e);
+    }
+  }
   if (seq !== AT.seq) return;
   AT.loading = false;
   AT.dates = (r && r.dates) || [];
@@ -634,7 +640,7 @@ function atRender(){
   const sel = AT.sel;
   let ph = '<thead><tr><th>#</th>'
     + lbThSort('板块', 'name', AT.boardSort, 'atBoardSortBy')
-    + lbThSort('节点', 'node', AT.boardSort, 'atBoardSortBy', '昨日（T-1）板块情绪节点，与连板行情板块列表同口径同源。')
+    + lbThSort('节点', 'node', AT.boardSort, 'atBoardSortBy', '当日 9:27 竞价冻结节点优先（先手/冰点/强承接/不可判，tooltip 带判据）；无竞价档或未冻结时回落昨日（T-1）收盘定档节点，与连板行情板块列表同口径同源。')
     + lbThSort('试盘', 'n', AT.boardSort, 'atBoardSortBy')
     + lbThSort('开盘涨幅均值', 'pct', AT.boardSort, 'atBoardSortBy', '开盘涨幅均值＝板块成员 09:25 开盘涨幅的平均（缺值不计入）；与右表 09:15 竞价涨幅不同时点。')
     + lbThSort('竞价成交额合计', 'amt', AT.boardSort, 'atBoardSortBy')
@@ -821,7 +827,11 @@ function atRender(){
         ? ` · 0915首帧 ${AT.trialState.seriesFirst0915N}` : '');
   $('atStats').textContent += (AT.unmapped && AT.unmapped.length)
     ? ' · 桥未收录 ' + AT.unmapped.length + ' 词' : '';
+  if (AT.auctionState === 'not_due') $('atStats').textContent += ' · 竞价节点未冻结（9:27 后定档）';
+  else if (AT.auctionState === 'settled_unpersisted') $('atStats').textContent += ' · 竞价节点原料未闭合（未固化）';
+  else if (AT.auctionError) $('atStats').textContent += ' · 竞价节点读口降级';
   if (AT.error && window.sbLog) sbLog('error', '[竞价试盘] ' + AT.error);
   if (AT.jy.error && window.sbLog) sbLog('error', '[竞价试盘] 韭研打标链：' + AT.jy.error);
+  if (AT.auctionError && window.sbLog) sbLog('error', '[竞价试盘] 竞价冻结节点：' + AT.auctionError);
   kplFitHeight('#tab-kpltrial .kpl-layout');
 }

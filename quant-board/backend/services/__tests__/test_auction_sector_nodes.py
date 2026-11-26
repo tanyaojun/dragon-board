@@ -75,7 +75,8 @@ def patch_heavy(monkeypatch):
                         lambda db, date: ({}, {"state": "ok"}))
     import backend.operations.jev_relay_index as jri
     monkeypatch.setattr(jri, "_promotion_stats",
-                        lambda db, prev_date, date: {"base": ["600002", "000002"]})
+                        lambda db, prev_date, date, dataset_id: {
+                            "ok": True, "base": ["600002", "000002"]})
     import backend.operations.jev_label_jiuyan as jl
     monkeypatch.setattr(jl, "trading_dates_before",
                         lambda db, date, n, **kw: ["2026-11-25"])
@@ -140,9 +141,53 @@ def test_snapshot_missing_degrades_fail_visible(patch_heavy):
     assert row["n0a"] == 1  # 只有池内 matched 可考
     assert doc["meta"]["pctMissN"] == 2
     assert doc["meta"].get("snapshotMissing")
+    assert row["pctMiss"] == 1   # 600100 池外快照缺
     assert doc["status"] == "degraded"
     assert asn._persistable(doc) is False
     assert not db[asn.COLLECTION].replaced
+
+
+def test_partial_miss_blocks_fake_ice(patch_heavy):
+    """部分成员行情缺时 n0a=0 不可证伪为真 0 → 冰点不判（unknown），行级 pctMiss 披露。"""
+    db = _fake_db()
+    db["hotlist_jev_sector_nodes"].docs[0]["rows"][0].update(
+        {"node": "mainline", "count": 5})
+    db["kpl_auction_matched"].docs[0]["rows"]["600002"] = {"pct": 1.5, "amount": 1e6}
+    db["market_quotes_auction"].docs = []   # 600100 行情缺（部分缺员，非全缺）
+    doc = asn.settle_auction_sector_nodes(db, "2026-11-26")
+    row = next(r for r in doc["rows"] if r["board"] == "算力")
+    assert row["node"] == "unknown"
+    assert row["n0a"] is None and row["pctMiss"] == 1
+    assert any("成员行情缺 1 家" in n for n in row["notes"])
+
+
+def test_leader_unresolvable_strong_prev_unknown(patch_heavy):
+    """龙一不在行情档 → leader_sealed 不可考：昨日强势+0 家走 unknown（不伪冰点）。"""
+    db = _fake_db()
+    db["hotlist_jev_sector_nodes"].docs[0]["rows"][0].update(
+        {"node": "mainline", "count": 5, "leader": {"code": "999999", "name": "龙一"}})
+    db["kpl_auction_matched"].docs[0]["rows"]["600002"] = {"pct": 1.5, "amount": 1e6}
+    db["market_quotes_auction"].docs[0]["rows"]["600100"] = {"pct": 1.0, "amount": 2e6}
+    doc = asn.settle_auction_sector_nodes(db, "2026-11-26")
+    row = next(r for r in doc["rows"] if r["board"] == "算力")
+    assert row["node"] == "unknown"
+    assert row["leaderSealed"] is None
+    assert any("冰点不可判" in n for n in row["notes"])
+
+
+def test_prom_pool_not_ok_disclosed(patch_heavy):
+    """封板池 ok=False（如韭研 final 缺）→ promPoolError 披露，promA 不可算不伪 0。"""
+    import backend.operations.jev_relay_index as jri
+    from backend.operations import auction_sector_nodes as _a
+    db = _fake_db()
+    # patch_heavy 已替换 jri._promotion_stats；直接在 settle 的 import 源上再打 4 参版
+    import unittest.mock as mock
+    with mock.patch.object(jri, "_promotion_stats",
+                           lambda db, pd, d, dataset_id: {"ok": False, "reason": "韭研 final 缺失"}):
+        doc = asn.settle_auction_sector_nodes(db, "2026-11-26")
+    assert doc["meta"].get("promPoolError") == "韭研 final 缺失"
+    row = next(r for r in doc["rows"] if r["board"] == "算力")
+    assert row["promA"] is None
 
 
 def test_freeze_gate(monkeypatch):

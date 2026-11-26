@@ -17,13 +17,22 @@ from __future__ import annotations
 LIMIT_TOLERANCE_PCT = 0.2
 
 
+def _code6(code: object) -> str:
+    """代码归一：带交易所前缀（sh600715/sz300750/bj920001 等）取末 6 位数字。"""
+    value = str(code or "").strip()
+    if len(value) > 6 and value[-6:].isdigit():
+        value = value[-6:]
+    return value
+
+
 def limit_ratio(code: object) -> float:
     """板块涨跌幅限制（精确比例）：主板 0.10 / 创业板·科创板 0.20 / 北交所 0.30。
 
     前缀口径：688/689→科创板；30 开头→创业板；43/8 开头/92→北交所；其余→主板。
-    6 位数字自动 zfill；无 ST 特判（2026-09 新规，与前端 StockUtils 一致）。
+    输入可带交易所前缀（取末 6 位归一）；6 位数字自动 zfill；无 ST 特判
+    （2026-09 新规，与前端 StockUtils 一致）。
     """
-    value = str(code or "").strip()
+    value = _code6(code)
     if value.isdigit():
         value = value.zfill(6)
     if value.startswith(("688", "689")) or value.startswith("30"):

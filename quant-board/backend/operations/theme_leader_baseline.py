@@ -224,10 +224,10 @@ def day_leader_rows(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID,
                                       for c in _seg_c):
                     meta.setdefault("spaceTrackGaps", {}).setdefault(board, []).append(
                         f"{_seg}轨10日涨幅全缺，龙一按首封时间降级选出（fail-visible）")
-            # v12 定稿（用户 2026-10-28 三轮裁决）：height=当日 streak 与近 3 日历史高度取大
+            # v12 定稿：height=当日 streak 与近 3 日历史高度取大
             # （真连板/断板反包/断板不反包三种情况均参与空间板判定）；断板不反包且今日
             # 跌停剔除（「未跌停」条件，fail-visible 披露）；阈值单源 limit_rules
-            # （tolerance 0.1pp：主板 -9.9%/双创 -19.9%/北交 -29.9%，旧硬编码漏北交）
+            # （tolerance 0.1pp：主板 -9.9%/双创 -19.9%/北交 -29.9%）
             hist_by_code: dict[str, int] = {}
             for c in pool_prev.get(board, []):
                 h = c.get("histStreak")

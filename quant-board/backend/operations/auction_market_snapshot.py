@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
-"""全市场竞价快照落库（sector-nodes auction 原料，2026-11-26 预登记 §二）。
+"""全市场竞价快照落库（sector-nodes auction 原料）。
 
-用户裁决 2026-11-26：9:26:35 竞价快照落库、冻结窗口 9:27:00。竞价冻结节点
-判定需要**当日全市场**竞价涨幅（board_index 全成分宇宙），KPL 池内股走
-kpl_auction_matched 权威终值，池外股走腾讯补源——共享 Redis 行情快照是滚动
+竞价冻结节点判定需要**当日全市场**竞价涨幅（board_index 全成分宇宙），KPL 池内
+股走 kpl_auction_matched 权威终值，池外股走腾讯补源——共享 Redis 行情快照是滚动
 现价，9:30 后读取就不再是竞价口径，故采集进程在 9:26:35 将其抄写落库
 （`market_quotes_auction`，{_id=date, rows{code:{price,pct,amount}}}）。
 
-抄写零上游外呼（快照已在 Redis，红线 9）；落库幂等覆盖；迟到补采带 late 标记。
+抄写零上游外呼（快照已在 Redis，红线 9）；落库幂等覆盖；迟到补采带 late 标记；
+非交易日跳过（交易日历单源 snapshot_collector.trading_calendar）。
 """
 from __future__ import annotations
 
@@ -20,10 +20,12 @@ logger = logging.getLogger(__name__)
 
 COLLECTION_AUCTION_QUOTES = "market_quotes_auction"
 
-# 抄写窗口：9:26:35 起（快照=撮合完成后行情），9:35 止（迟到超窗不落，
-# 该日冻结节点池外成员全 unknown，fail-visible）
+# 抄写窗口：9:26:35 起（快照=撮合完成后行情），9:35 后现价偏离竞价口径、
+# 补采至 9:40 止（late 标记；超窗不落，该日冻结节点池外成员全 unknown，
+# fail-visible 由冻结判定链披露）
 _CAPTURE_START = (9, 26, 35)
-_CAPTURE_END = (9, 35, 0)
+_CAPTURE_END = (9, 40, 0)
+_LATE_MARK = (9, 27, 0)
 _RETRY_SECONDS = 15.0
 
 
@@ -91,9 +93,10 @@ async def run_auction_snapshot_loop(db: Any, *, stop_event: asyncio.Event
                                     ) -> None:
     """采集进程常驻任务：交易日 9:26:35 落库全市场竞价快照（幂等，已有档不重采）。
 
-    窗口 [9:26:35, 9:35:00) 内每 _RETRY_SECONDS 尝试一次；窗口外睡眠到
-    明日窗口；落库成功/窗口超时即退出当日循环（迟到未落=该日节点池外成员
-    unknown，fail-visible 由冻结判定链披露）。
+    窗口 [9:26:35, 9:40:00) 内每 _RETRY_SECONDS 尝试一次（9:27 后补采带
+    late 标记）；非交易日跳过（交易日历不可用时 fail-open 保守采集）；窗口外
+    睡眠到明日窗口；落库成功/窗口超时即退出当日循环（迟到未落=该日节点池外
+    成员 unknown，fail-visible 由冻结判定链披露）。
     """
     while not stop_event.is_set():
         now = shanghai_now()
@@ -102,6 +105,17 @@ async def run_auction_snapshot_loop(db: Any, *, stop_event: asyncio.Event
                             second=_CAPTURE_START[2], microsecond=0)
         end = now.replace(hour=_CAPTURE_END[0], minute=_CAPTURE_END[1],
                           second=_CAPTURE_END[2], microsecond=0)
+        late_mark = now.replace(hour=_LATE_MARK[0], minute=_LATE_MARK[1],
+                                second=_LATE_MARK[2], microsecond=0)
+        try:
+            from backend.snapshot_collector.trading_calendar import is_trading_day
+            trading = is_trading_day(now.date())
+        except Exception:
+            trading = True   # 日历不可用时不误跳过（保守采集，落库幂等无害）
+        if not trading:
+            tomorrow_start = start + timedelta(days=1)
+            await asyncio.sleep(min((tomorrow_start - now).total_seconds(), 600.0))
+            continue
         if now < start:
             await asyncio.sleep(min((start - now).total_seconds() + 1.0, 300.0))
             continue
@@ -127,7 +141,7 @@ async def run_auction_snapshot_loop(db: Any, *, stop_event: asyncio.Event
                 continue
             result = await asyncio.to_thread(capture_auction_snapshot, db,
                                              date=today,
-                                             late=now.minute >= 27)
+                                             late=now >= late_mark)
             if result.get("ok"):
                 logger.info("auction snapshot captured %s rows=%s ts=%s late=%s",
                             today, result.get("captured"), result.get("ts"),

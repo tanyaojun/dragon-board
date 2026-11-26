@@ -68,7 +68,34 @@ def test_missing_inputs_fail_visible():
                                    first_a=0, leader_sealed=False, prev_first=0)
     assert r["node"] == "unknown"
     assert any("不可考" in n for n in r["notes"])
-    # n0a=0 但龙一状态不可考 → 冰点不判（不伪 0 也不冒冰点）
+    # n0a=0 但龙一状态不可考 → 冰点不可判 unknown（判据表 §三.2）
     r2 = classify_auction_board_day(prev_node="mainline", n1=5, n0a=0, prom_a=0,
                                     first_a=0, leader_sealed=None, prev_first=0)
-    assert r2["node"] is None
+    assert r2["node"] == "unknown"
+    assert any("冰点不可判" in n for n in r2["notes"])
+    # 龙一竞价续板（True）→ 冰点不判，注记说明而非冒充
+    r3 = classify_auction_board_day(prev_node="mainline", n1=5, n0a=0, prom_a=0,
+                                    first_a=0, leader_sealed=True, prev_first=0)
+    assert r3["node"] is None
+    assert any("龙一竞价续板" in n for n in r3["notes"])
+
+
+def test_missing_n1_and_prom_a_notes():
+    """n1/prom_a 不可考：涉判据不命中并注记（不在行级静默空 notes）。"""
+    r = classify_auction_board_day(prev_node="weakening", n1=None, n0a=1, prom_a=None,
+                                   first_a=0, leader_sealed=True, prev_first=1)
+    assert r["node"] is None
+    assert any("昨日封板家数不可考" in n for n in r["notes"])
+    assert any("昨日封板池不可算" in n for n in r["notes"])
+    # 冰点判据不消费 n1：n1 不可考只注记，不阻断冰点（判据原料闭合即判）
+    r2 = classify_auction_board_day(prev_node="fermenting", n1=None, n0a=0,
+                                    prom_a=0, first_a=0, leader_sealed=False,
+                                    prev_first=0)
+    assert r2["node"] == "auction_ice"
+    assert any("昨日封板家数不可考" in n for n in r2["notes"])
+    # 强承接判据消费 n1：n1 不可考 → 不命中且注记
+    r3 = classify_auction_board_day(prev_node="normal", n1=None, n0a=2,
+                                    prom_a=0, first_a=0, leader_sealed=False,
+                                    prev_first=0)
+    assert r3["node"] is None
+    assert any("昨日封板家数不可考" in n for n in r3["notes"])

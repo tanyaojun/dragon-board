@@ -60,7 +60,8 @@ def test_trial_board_node_auction_freeze(html):
     当日 9:27 冻结档有值优先展示；unknown/缺档回落 T-1 收盘节点不冒充。"""
     assert "/api/hotlist-jev/auction-sector-nodes" in html, "竞价冻结节点读口接入"
     assert "AT.auctionRows[row.board] = row;" in html, "冻结档 rows 单源取数"
-    assert "AUCTION_NODE_CN = { auction_wzs: '竞价先手'" in html, "方案 B 枚举"
+    assert "AUCTION_NODE_CN = { auction_wzs: '竞价先手'" in html, "竞价档枚举"
+    assert "unknown: '不可判'" in html, "unknown 显式档不冒充"
     assert "auction_ice: 'b-red'" in html, "冰点档徽章"
     fn_start = html.index("function atNodeCellHtml(")
     fn = html[fn_start:html.index("function frzPin(")]
@@ -68,4 +69,8 @@ def test_trial_board_node_auction_freeze(html):
     assert "竞价冻结节点（9:27 定档）" in fn, "tooltip 口径标注"
     # 冻结档缺/unknown 时仍回落 T-1（lbPrevNodeOf 分支保留）
     assert "lbPrevNodeOf(nr, AT.nodesFb)" in fn, "回落 T-1 收盘定档"
+    # 冻结档分支须先于 T-1 回落分支（优先序钉住）
+    i_auction = fn.index("AUCTION_NODE_CN[ar.node]")
+    i_fallback = fn.index("lbPrevNodeOf(nr, AT.nodesFb)")
+    assert i_auction < i_fallback, "竞价冻结档优先渲染，回落 T-1 在后"
     assert "AUCTION_NODE_ORD[ar.node]" in html, "节点列排序键含竞价档"
