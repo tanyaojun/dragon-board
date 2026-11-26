@@ -43,8 +43,8 @@
 
 - 改动文件：`backend/operations/auction_bidding_direct.py`（采集器）、
   `backend/services/kpl_daban_archiver.py`（独立 3s 循环 + status.tencentLive）、
-  `backend/operations/auction_trial_derive.py`（两处兜底分支，与协作者 WIP 同文件
-  随 B2 护栏顺延提交）、`tests/operations/test_auction_tencent_live.py`；
+  `backend/operations/auction_trial_derive.py`（两处兜底分支）、
+  `tests/operations/test_auction_tencent_live.py`；
 - 测试：采集器窗门/宇宙减去/合并更新/退避封顶/BSON 串键 + 派生三级优先级/额兜底
   （5 用例，全假库零外呼）；
 - 重启纪律（复盘 R2）：生效需重启 8000；竞价窗（09:15–09:31）内禁重启，建议

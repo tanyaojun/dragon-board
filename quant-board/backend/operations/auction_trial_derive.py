@@ -304,6 +304,17 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
         matched_sup = mdoc.get("supplement_rows") or {}
     except Exception:  # noqa: BLE001 — 读失败不阻断（缺位+披露）
         matched = {}
+    # 三级兜底=腾讯实时快照（榜外/掉池股窗内实时通道，09:25:35 gate 冻结
+    # 落库不变；仅双源缺位股消费，主源在场不消费不覆写）
+    live_rows: dict = {}
+    live_state: dict = {"state": "absent"}
+    try:
+        ldoc = db["kpl_tencent_supplement_live"].find_one({"_id": date}) or {}
+        live_rows = ldoc.get("rows") or {}
+        live_state = {"state": str(ldoc.get("state") or "unknown"),
+                      "snapshotAt": ldoc.get("snapshotAt"), "n": len(live_rows)}
+    except Exception as exc:  # noqa: BLE001 — 读失败不阻断（兜底缺席+披露）
+        live_state = {"state": f"live_read_failed:{type(exc).__name__}"}
     # 竞价三字段单一投影层（2026-11-19 用户裁决：净额/成交额/换手状态门投影，
     # 纯库读零外呼；jj_percent 链不接投影——开盘涨幅语义独立，见头注）
     trio_facts: dict = {}
@@ -338,6 +349,7 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
     frozen_n = 0
     open_n = 0
     open_sup_n = 0
+    open_live_n = 0
     first0915_n = 0
     for code, f in facts.items():
         first, last, mx = f.get("first"), f.get("last"), f.get("max")
@@ -388,6 +400,14 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             open_pr = _f(st.get("price"))
             open_src = "tencent_open"
             open_sup_n += 1
+        elif _f((live_rows.get(c6) or {}).get("pct")) is not None:
+            # 实时快照兜底：值=该日 09:26 前最后快照，与终值差值=撮合前漂移，
+            # open0925Src="tencent_live" 逐股披露可辨
+            _lv = live_rows[c6]
+            open_pct = _f(_lv.get("pct"))
+            open_pr = _f(_lv.get("price"))
+            open_src = "tencent_live"
+            open_live_n += 1
         else:
             open_pct = open_pr = open_src = None
         if open_src is not None:
@@ -427,6 +447,15 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             # 投影无该股=缺位 None + src None（fail-visible，不烘替代源值）
             jj_amt = jj_tur = None
             jj_amt_src = jj_tur_src = None
+        # 额/换手三级兜底末位：双源+trio 逐字段缺位 ← 实时快照补（有值才填，
+        # 不占位不覆写主源；板块金额聚合因此不缺行）
+        _lv = live_rows.get(c6) or {}
+        if jj_amt is None and _f(_lv.get("amount")) is not None:
+            jj_amt = _f(_lv.get("amount"))
+            jj_amt_src = "tencent_live"
+        if jj_tur is None and _f(_lv.get("turnover")) is not None:
+            jj_tur = _f(_lv.get("turnover"))
+            jj_tur_src = "tencent_live"
         is_frozen = jj_src is not None
         if is_frozen:
             frozen_n += 1
@@ -483,9 +512,11 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
            "frozenJoinedN": frozen_n,
            "open0925N": open_n,
            "open0925SupN": open_sup_n,
+           "open0925LiveN": open_live_n,
            "open0925MissingN": len(rows) - open_n,
            "seriesFirst0915N": first0915_n,
-           "trioCensus": trio_census, "trioState": trio_state}
+           "trioCensus": trio_census, "trioState": trio_state,
+           "tencentLive": live_state}
     if plate_source_error:
         out["plateSourceError"] = plate_source_error
     out["plateSrcN"] = plate_src_n   # 逐股板块源计数（裁决 1+2 披露）
