@@ -1355,6 +1355,10 @@ class DabanPoolArchiver:
         # 监管风险语料（HTTP 市场级列表、每日 17:00 槽一次；预算 ≤10 发/日 §1.2-9）
         self._regulatory_fetcher = regulatory_fetcher
         self._task: asyncio.Task[None] | None = None
+        # 腾讯补源实时通道独立任务（2026-11-26 用户裁决：3s/轮，窗 09:15-09:26；
+        # 主循环 60s 粒度不满足实时显示）；窗内采集/窗外零外呼+退避均在采集器内。
+        self._live_task: asyncio.Task[None] | None = None
+        self._live_last: dict[str, Any] | None = None
         self._last_run_at: str | None = None
         self._last_result: dict[str, Any] | None = None
         self._last_error: str | None = None
@@ -1367,14 +1371,17 @@ class DabanPoolArchiver:
         except RuntimeError:
             return
         self._task = loop.create_task(self._run_loop())
+        if os.environ.get("KPL_TENCENT_LIVE_ENABLED", "1") != "0":
+            self._live_task = loop.create_task(self._tencent_live_loop())
 
     async def stop(self) -> None:
-        task, self._task = self._task, None
-        if task is None:
-            return
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+        for attr in ("_task", "_live_task"):
+            task = getattr(self, attr, None)
+            if task is not None:
+                setattr(self, attr, None)
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
 
     def status(self) -> dict[str, Any]:
         return {
@@ -1389,6 +1396,7 @@ class DabanPoolArchiver:
             "lastRunAt": self._last_run_at,
             "lastResult": self._last_result,
             "lastError": self._last_error,
+            "tencentLive": self._live_last,
         }
 
     async def _run_loop(self) -> None:
@@ -1400,6 +1408,23 @@ class DabanPoolArchiver:
             except Exception as error:   # 单轮失败不退循环（fail-visible 进 status）
                 self._last_error = str(error)
             await asyncio.sleep(self.interval_seconds)
+
+    async def _tencent_live_loop(self) -> None:
+        """腾讯补源实时轮询（3s/轮）：窗门/退避全在采集器内部，单轮失败不退循环；
+        last 结果进 status 供观测。"""
+        from backend.operations.auction_bidding_direct import (
+            collect_tencent_supplement_live)
+        while True:
+            try:
+                now = self._clock()
+                self._live_last = await asyncio.to_thread(
+                    collect_tencent_supplement_live,
+                    self._database_factory(), now.date().isoformat(), now=now)
+            except asyncio.CancelledError:
+                return
+            except Exception as error:  # noqa: BLE001 — 循环不退，结构化留痕
+                self._live_last = {"state": f"live_failed:{error}"}
+            await asyncio.sleep(3)
 
     async def _fetch(self, client: httpx.AsyncClient, url: str) -> dict[str, Any]:
         resp = await client.get(url)

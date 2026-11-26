@@ -360,6 +360,119 @@ def project_matched_from_mbl_raw(db: Any, date: str) -> dict[str, Any] | None:
 _TENCENT_SUPPLEMENT_BATCH = 100
 
 
+# ── 腾讯补源实时通道（2026-11-26 用户裁决：09:15 起 3s 轮询，榜外/掉池股窗内
+# 实时开盘涨幅；09:25:35 gate 冻结一次落库不变，单主链保持）──
+# 频控预算（红线 10）：窗 [09:15,09:26) 3s/轮≈220 轮；宇宙=序列∪MBL raw−MBL 帧并集
+# ≤~400 码、100 码/批 → ≤4 发/轮，日预算≤~900 发；连续失败退避 10/20/30s 封顶。
+# 语义边界：[09:15,09:25) field3/32=虚拟撮合价、field37/38=虚拟竞价累计额/换手
+# （行情软件同屏口径，板块金额聚合依赖额字段实时在场）；落库仅 latest
+# 快照（rows 合并更新，不留 tick 史）；终值权威仍=kpl_auction_matched（gate 槽）。
+_TENCENT_LIVE_COLLECTION = "kpl_tencent_supplement_live"
+_TENCENT_LIVE_WINDOW = ("09:15", "09:26")
+_TENCENT_LIVE_BACKOFF_S = (10.0, 20.0, 30.0)
+
+
+def _in_tencent_live_window(now: Any = None) -> bool:
+    """实时轮询窗 [09:15,09:26) CST：对齐 MBL 窗；窗外零外呼（含夜间/盘后补跑）。"""
+    dt = now or datetime.now(_TZ_CST)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=_TZ_CST)
+    dt = dt.astimezone(_TZ_CST)
+    secs = dt.hour * 3600 + dt.minute * 60 + dt.second
+    h0, m0 = (int(x) for x in _TENCENT_LIVE_WINDOW[0].split(":"))
+    h1, m1 = (int(x) for x in _TENCENT_LIVE_WINDOW[1].split(":"))
+    return h0 * 3600 + m0 * 60 <= secs < h1 * 3600 + m1 * 60
+
+
+def _tencent_live_covered(db: Any, date: str) -> set[str]:
+    """MBL 帧并集成员（kpl_mbl_series frames[].tabs 键=6 位代码串）：
+    终值将归 MBL 主源，live 通道不重复轮询（成员制不回收，帧内在场≈终值在场）。"""
+    doc = db["kpl_mbl_series"].find_one({"_id": date}, {"frames.tabs": 1}) or {}
+    out: set[str] = set()
+    for fr in doc.get("frames") or []:
+        out.update(str(c)[-6:] for c in ((fr or {}).get("tabs") or {}))
+    return out
+
+
+def collect_tencent_supplement_live(db: Any, date: str, *, now: Any = None) -> dict[str, Any]:
+    """腾讯实时快照轮询 → kpl_tencent_supplement_live 日档（latest 合并覆写）。
+
+    窗外零外呼；宇宙读失败/批量失败 → 结构化 state+退避，不抛不阻断归档循环；
+    行={pct,price,amount,turnover,end_time=None}（field3/32/37/38 窗内虚拟撮合
+    同屏口径，板块金额聚合依赖额字段实时在场；与终值合同行同形）。
+    rows 合并更新：单轮缺席股保留上次值（≤3s 陈旧，窗界内终值仍胜）。"""
+    from datetime import datetime as _dt
+    now = now or _dt.now()
+    if not _in_tencent_live_window(now):
+        return {"state": "skipped_out_of_window", "window": list(_TENCENT_LIVE_WINDOW)}
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=_TZ_CST)
+    epoch = now.timestamp()
+    col = db[_TENCENT_LIVE_COLLECTION]
+    doc = col.find_one({"_id": date}) or {}
+    fail_streak = int(doc.get("failStreak") or 0)
+    nxt = float(doc.get("nextPollAt") or 0)
+    if epoch < nxt:
+        return {"state": "backoff", "failStreak": fail_streak,
+                "nextPollAt": nxt, "pollN": int(doc.get("pollN") or 0)}
+
+    def _fail(state: str) -> dict[str, Any]:
+        """连续失败按序列退避（封顶 30s），状态留痕不抛（归档循环不阻断）。"""
+        streak = min(fail_streak + 1, len(_TENCENT_LIVE_BACKOFF_S))
+        delay = _TENCENT_LIVE_BACKOFF_S[min(fail_streak, len(_TENCENT_LIVE_BACKOFF_S) - 1)]
+        out = {"state": state, "failStreak": streak,
+               "nextPollAt": epoch + delay, "pollN": int(doc.get("pollN") or 0),
+               "updatedAt": epoch}
+        out["rows"] = doc.get("rows") or {}
+        out["snapshotAt"] = doc.get("snapshotAt")
+        col.replace_one({"_id": date}, {**out, "_id": date}, upsert=True)
+        return out
+
+    try:
+        universe = _trial_universe(db, date)
+    except Exception as exc:  # noqa: BLE001 — 宇宙读失败不外呼，结构化留痕
+        return _fail(f"universe_read_failed:{type(exc).__name__}")
+    missing = sorted({str(c)[-6:] for c in universe or []} - _tencent_live_covered(db, date))
+    if not missing:
+        return {"state": "no_missing", "pollN": int(doc.get("pollN") or 0)}
+    rows: dict[str, dict] = {}
+    unparsed: list[str] = []
+    for i in range(0, len(missing), _TENCENT_SUPPLEMENT_BATCH):
+        chunk = missing[i:i + _TENCENT_SUPPLEMENT_BATCH]
+        try:
+            snap = _tencent_snapshot(chunk)
+        except Exception:  # noqa: BLE001 — 单批失败隔离
+            unparsed.extend(chunk)
+            continue
+        items = (snap or {}).get("items") or {}
+        for c in chunk:
+            it = items.get(c) or {}
+            pct = _f(it.get("bidding_pct"))
+            price = _f(it.get("price"))
+            if pct is None:
+                unparsed.append(c)  # 撮合价未更新/畸形行 → 缺席不猜
+                continue
+            rows[c] = {"pct": pct, "price": price,
+                       "amount": _f(it.get("bidding_amount")),
+                       "turnover": _f(it.get("bidding_turnover")),
+                       "end_time": None}
+    merged = {**(doc.get("rows") or {}), **rows}
+    out = {"_id": date, "date": date, "state": "ok" if rows else "no_rows",
+           "pollN": int(doc.get("pollN") or 0) + 1, "updatedAt": epoch,
+           "snapshotAt": epoch, "failStreak": 0, "nextPollAt": 0,
+           "rows": merged, "n_rows": len(merged),
+           "poll_rows": len(rows), "unparsed_n": len(unparsed),
+           "universe_n": len(missing), "window": list(_TENCENT_LIVE_WINDOW)}
+    if not rows and unparsed:
+        out["failStreak"] = min(fail_streak + 1, len(_TENCENT_LIVE_BACKOFF_S))
+        out["nextPollAt"] = epoch + _TENCENT_LIVE_BACKOFF_S[min(
+            fail_streak, len(_TENCENT_LIVE_BACKOFF_S) - 1)]
+    if unparsed:
+        out["unparsed_sample"] = unparsed[:10]
+    col.replace_one({"_id": date}, out, upsert=True)
+    return {k: v for k, v in out.items() if k != "rows"}
+
+
 def _f(v: Any) -> float | None:
     """float 消毒（NaN/Inf→None，与 auction_trial_derive._f 同口径，不伪装 0）。"""
     import math
