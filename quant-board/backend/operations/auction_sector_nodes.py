@@ -111,7 +111,7 @@ def settle_auction_sector_nodes(db: Any, date: str) -> dict[str, Any]:
     meta["matchedN"] = len(matched_rows)
     meta["snapshotN"] = len(snap_rows)
     if not snap_rows:
-        meta["snapshotMissing"] = "market_quotes_auction 缺档（池外成员竞价涨幅不可考）"
+        meta["snapshotMissing"] = "竞价快照缺档（market_quotes_auction 无当日档，池外成员竞价涨幅不可考）"
 
     try:
         from backend.services.jev import jiuyan_board
@@ -259,6 +259,17 @@ def settle_auction_sector_nodes(db: Any, date: str) -> dict[str, Any]:
         })
     status = "ok" if (snap_rows and b_idx and not meta.get("trialRowsetError")) \
         else "degraded"
+    if status != "ok":
+        # 整档原料缺（快照缺/宇宙缺）：竞价口径当日整体不存在，不产竞价标
+        # （node=None 前端整列回落 T-1 收盘定档；unknown 仅留给 ok 档内
+        # 个别板块的真不可判，两种状态不混用）
+        reason = (meta.get("snapshotMissing") or b_meta.get("reason")
+                  or meta.get("trialRowsetError") or "原料缺")
+        for r in rows:
+            r["node"] = None
+            r["basis"] = []
+            r["notes"] = [f"整档原料缺，不产出竞价节点（回落 T-1 收盘定档）：{reason}"]
+        n_unknown = 0
     return {"_id": f"{date}:AUCTION_SECTOR_NODES", "tradingDate": date,
             "kind": "auction_sector_nodes", "version": AUCTION_NODE_VERSION,
             "status": status, "degraded": status != "ok",
@@ -266,10 +277,20 @@ def settle_auction_sector_nodes(db: Any, date: str) -> dict[str, Any]:
             "rows": rows, "meta": {**meta, "unknownN": n_unknown}}
 
 
-def _persistable(doc: dict[str, Any]) -> bool:
-    """冻结产物落库门：只有原料闭合（ok）才固化；缺快照/缺宇宙的 degraded
-    结果不落库——否则后续快照到位也读到全 unknown 冻结档（防污染）。"""
-    return doc.get("status") == "ok"
+def _persistable(doc: dict[str, Any], date: str | None = None) -> bool:
+    """冻结产物落库门：
+    - ok 档固化；
+    - 当日 degraded 不固化（快照窗口未关死，到位后下次读重算，防污染）；
+    - 历史日 degraded 固化（原料终态，快照永不再来；固化避免每读重算）。
+    """
+    if doc.get("status") == "ok":
+        return True
+    if date and doc.get("degraded"):
+        try:
+            return date < shanghai_now().strftime("%Y-%m-%d")
+        except Exception:
+            return False
+    return False
 
 
 def load_auction_sector_nodes(db: Any, date: str) -> tuple[dict[str, Any] | None, dict[str, Any]]:
@@ -288,7 +309,7 @@ def load_auction_sector_nodes(db: Any, date: str) -> tuple[dict[str, Any] | None
     except Exception as exc:  # noqa: BLE001 — 结算失败 fail-visible
         return None, {"state": f"settle_failed:{type(exc).__name__}",
                       "reason": str(exc)[:200]}
-    if not _persistable(doc):
+    if not _persistable(doc, date):
         return doc, {"state": "settled_unpersisted", "source": "computed_on_read",
                      "reason": "原料未闭合（快照缺/板块宇宙缺），不落库固化；下次读重算"}
     try:

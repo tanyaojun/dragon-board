@@ -130,35 +130,41 @@ def test_settle_ice_on_strong_prev(patch_heavy):
 
 
 def test_snapshot_missing_degrades_fail_visible(patch_heavy):
-    """快照缺档：池外成员不可考 → pctMiss 计数披露；判据按可考原料走（不伪 0）；
-    degraded 结果不落库固化（防污染：快照到位后下次读重算）。"""
+    """整档原料缺（快照缺档）：整档不产竞价标（node=None，两态不混用——
+    unknown 仅限 ok 档内个别板块），原因注记披露；历史日 degraded 固化。"""
     db = _fake_db()
     db["market_quotes_auction"].docs = []
     db["kpl_auction_matched"].docs[0]["rows"] = {
         "600002": {"pct": 10.0, "amount": 1e7}}
     doc = asn.settle_auction_sector_nodes(db, "2026-11-26")
     row = next(r for r in doc["rows"] if r["board"] == "算力")
-    assert row["n0a"] == 1  # 只有池内 matched 可考
-    assert doc["meta"]["pctMissN"] == 2
+    assert row["node"] is None and row["basis"] == []
+    assert any("整档原料缺" in n and "竞价快照缺档" in n for n in row["notes"])
+    assert doc["meta"]["pctMissN"] == 2 and doc["meta"]["unknownN"] == 0
     assert doc["meta"].get("snapshotMissing")
-    assert row["pctMiss"] == 1   # 600100 池外快照缺
     assert doc["status"] == "degraded"
-    assert asn._persistable(doc) is False
-    assert not db[asn.COLLECTION].replaced
+    # 历史日 degraded 固化（原料终态）；当日 degraded 不固化
+    assert asn._persistable(doc, "2020-01-01") is True
+    today = asn.shanghai_now().strftime("%Y-%m-%d")
+    assert asn._persistable(doc, today) is False
 
 
 def test_partial_miss_blocks_fake_ice(patch_heavy):
-    """部分成员行情缺时 n0a=0 不可证伪为真 0 → 冰点不判（unknown），行级 pctMiss 披露。"""
+    """ok 档内部分成员行情缺（快照在档）时 n0a=0 不可证伪为真 0 → 冰点不判
+    （unknown），行级 pctMiss 披露。"""
     db = _fake_db()
     db["hotlist_jev_sector_nodes"].docs[0]["rows"][0].update(
         {"node": "mainline", "count": 5})
     db["kpl_auction_matched"].docs[0]["rows"]["600002"] = {"pct": 1.5, "amount": 1e6}
-    db["market_quotes_auction"].docs = []   # 600100 行情缺（部分缺员，非全缺）
+    # 快照在档但缺 600100（部分缺员，非整档缺）：留 000002 保快照非空
+    db["market_quotes_auction"].docs[0]["rows"] = {
+        "000002": {"pct": 0.5, "amount": 3e6}}
     doc = asn.settle_auction_sector_nodes(db, "2026-11-26")
     row = next(r for r in doc["rows"] if r["board"] == "算力")
     assert row["node"] == "unknown"
     assert row["n0a"] is None and row["pctMiss"] == 1
     assert any("成员行情缺 1 家" in n for n in row["notes"])
+    assert doc["status"] == "ok"
 
 
 def test_leader_unresolvable_strong_prev_unknown(patch_heavy):
@@ -232,22 +238,35 @@ def test_load_read_then_settle(patch_heavy, monkeypatch):
     assert len(db[asn.COLLECTION].replaced) == before
 
 
-def test_load_degraded_not_persisted(patch_heavy, monkeypatch):
-    """快照缺档时读口返回计算结果但不固化（settled_unpersisted，防污染）。"""
-    real_now0 = asn.shanghai_now
-    db = _fake_db(date=real_now0().strftime("%Y-%m-%d"))
+def test_load_degraded_today_not_persisted(patch_heavy, monkeypatch):
+    """当日 degraded 读口返回计算结果但不固化（settled_unpersisted，防污染）。"""
+    real_now = asn.shanghai_now
+    date = real_now().strftime("%Y-%m-%d")
+    db = _fake_db(date=date)
     db["market_quotes_auction"].docs = []
     db["kpl_auction_matched"].docs[0]["rows"] = {
         "600002": {"pct": 10.0, "amount": 1e7}}
-    real_now = asn.shanghai_now
     monkeypatch.setattr(asn, "shanghai_now",
                         lambda: real_now().replace(hour=9, minute=30, second=0,
                                                    microsecond=0))
-    date = real_now().strftime("%Y-%m-%d")
     doc, state = asn.load_auction_sector_nodes(db, date)
     assert doc and doc["status"] == "degraded"
     assert state["state"] == "settled_unpersisted"
     assert not db[asn.COLLECTION].replaced
+
+
+def test_load_degraded_historical_persisted(patch_heavy):
+    """历史日 degraded 固化（原料终态，快照永不再来）：首次读落库，二次读直取。"""
+    db = _fake_db()
+    db["market_quotes_auction"].docs = []
+    db["kpl_auction_matched"].docs[0]["rows"] = {
+        "600002": {"pct": 10.0, "amount": 1e7}}
+    doc, state = asn.load_auction_sector_nodes(db, "2026-11-26")
+    assert doc and doc["status"] == "degraded"
+    assert state["state"] == "settled"
+    assert db[asn.COLLECTION].replaced
+    doc2, state2 = asn.load_auction_sector_nodes(db, "2026-11-26")
+    assert state2["state"] == "frozen"
 
 
 # ── 全市场竞价快照落库 ──

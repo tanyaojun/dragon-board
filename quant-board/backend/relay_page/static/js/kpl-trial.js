@@ -277,7 +277,7 @@ async function kplFetchBreadthHist(date){
 // 全程在池（end_time=09:25:00）黄；其他黑
 // 「只看MBL在池」默认关；竞价成交额>3000万/最终额>2000万筛选默认关
 const AT = {doc: null, dates: [], nameMiss: 0, boardMiss: 0, boardMeta: null, unmapped: [], rootMeta: null,
-            nodesRows: {}, nodesFb: null, auctionRows: {}, auctionState: null,
+            nodesRows: {}, nodesFb: null, auctionRows: {}, auctionState: null, auctionDegraded: null,
             prevPctMiss: 0, priceMiss: 0, trialState: null,
             loading: false, error: null, fb: null, seq: 0, pollTimer: null,
             sel: '', stockPage: 0, tabFilter: [], amtOnly: false, lastOnly: false, listView: 'trial', boardSort: {key: 'amt', dir: -1}, stockSort: {key: 'maxN', dir: -1},
@@ -600,9 +600,14 @@ async function atLoad(){
     for (const row of ((an.doc && an.doc.rows) || [])) AT.auctionRows[row.board] = row;
     AT.auctionState = an.state || null;
     AT.auctionError = (an.ok === false || an.degraded) ? (an.reason || an.error || '读口降级') : null;
+    // 整档原料缺（快照缺/宇宙缺）→ 竞价口径当日不存在，整列回落 T-1 收盘定档；
+    // 「不可判」仅限 ok 档内个别板块真不可判，两态不混用
+    AT.auctionDegraded = (an.doc && an.doc.degraded)
+      ? ((an.doc.meta && (an.doc.meta.snapshotMissing || an.doc.meta.promPoolError)) || '原料缺') : null;
+    if (AT.auctionDegraded) AT.auctionRows = {};
   } catch (e) {
     if (seq === AT.seq){
-      AT.auctionRows = {}; AT.auctionState = null;
+      AT.auctionRows = {}; AT.auctionState = null; AT.auctionDegraded = null;
       AT.auctionError = '读口失败：' + (e && e.message ? e.message : e);
     }
   }
@@ -640,7 +645,7 @@ function atRender(){
   const sel = AT.sel;
   let ph = '<thead><tr><th>#</th>'
     + lbThSort('板块', 'name', AT.boardSort, 'atBoardSortBy')
-    + lbThSort('节点', 'node', AT.boardSort, 'atBoardSortBy', '当日 9:27 竞价冻结节点优先（先手/冰点/强承接/不可判，tooltip 带判据）；无竞价档或未冻结时回落昨日（T-1）收盘定档节点，与连板行情板块列表同口径同源。')
+    + lbThSort('节点', 'node', AT.boardSort, 'atBoardSortBy', '当日 9:27 竞价冻结节点优先（先手/冰点/强承接，tooltip 带判据；原料闭合下个别板块缺 → 不可判）；未冻结/原料缺/无竞价档时回落昨日（T-1）收盘定档节点，与连板行情板块列表同口径同源。')
     + lbThSort('试盘', 'n', AT.boardSort, 'atBoardSortBy')
     + lbThSort('开盘涨幅均值', 'pct', AT.boardSort, 'atBoardSortBy', '开盘涨幅均值＝板块成员 09:25 开盘涨幅的平均（缺值不计入）；与右表 09:15 竞价涨幅不同时点。')
     + lbThSort('竞价成交额合计', 'amt', AT.boardSort, 'atBoardSortBy')
@@ -828,6 +833,7 @@ function atRender(){
   $('atStats').textContent += (AT.unmapped && AT.unmapped.length)
     ? ' · 桥未收录 ' + AT.unmapped.length + ' 词' : '';
   if (AT.auctionState === 'not_due') $('atStats').textContent += ' · 竞价节点未冻结（9:27 后定档）';
+  else if (AT.auctionDegraded) $('atStats').textContent += ' · 竞价节点原料缺，显示 T-1 收盘定档';
   else if (AT.auctionState === 'settled_unpersisted') $('atStats').textContent += ' · 竞价节点原料未闭合（未固化）';
   else if (AT.auctionError) $('atStats').textContent += ' · 竞价节点读口降级';
   if (AT.error && window.sbLog) sbLog('error', '[竞价试盘] ' + AT.error);

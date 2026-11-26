@@ -60,6 +60,9 @@ def test_trial_board_node_auction_freeze(html):
     当日 9:27 冻结档有值优先展示；unknown/缺档回落 T-1 收盘节点不冒充。"""
     assert "/api/hotlist-jev/auction-sector-nodes" in html, "竞价冻结节点读口接入"
     assert "AT.auctionRows[row.board] = row;" in html, "冻结档 rows 单源取数"
+    # 整档原料缺（doc.degraded）→ 整列回落 T-1，不出「不可判」（两态不混用）
+    assert "if (AT.auctionDegraded) AT.auctionRows = {};" in html,         "degraded 档整列回落 T-1"
+    assert "竞价节点原料缺，显示 T-1 收盘定档" in html, "状态栏披露回落原因"
     assert "AUCTION_NODE_CN = { auction_wzs: '竞价先手'" in html, "竞价档枚举"
     assert "unknown: '不可判'" in html, "unknown 显式档不冒充"
     assert "auction_ice: 'b-red'" in html, "冰点档徽章"
