@@ -113,11 +113,20 @@ def test_jiashi_alias_main_name_wujiashi():
     同归无人驾驶板块，不拆多行）。"""
     alias = mir.ROOT_ALIAS_SEED
     assert alias["智能驾驶"] == "无人驾驶"
+    assert alias["自动驾驶"] == "无人驾驶"
     assert alias["无人驾驶厂商"] == "无人驾驶"
     assert "无人驾驶" not in alias, "主名自身不得再映射"
     assert mir.canonical_root("智能驾驶", alias) == "无人驾驶"
+    assert mir.canonical_root("自动驾驶", alias) == "无人驾驶"
     assert mir.canonical_root("无人驾驶厂商", alias) == "无人驾驶"
     assert mir.canonical_root("无人驾驶", alias) == "无人驾驶"
+
+
+def test_corning_alias_merge_guangtongxin():
+    """康宁概念归入光通信（2026-11-26 用户裁决：康宁为光通信产业公司口径）。"""
+    alias = mir.ROOT_ALIAS_SEED
+    assert alias["康宁概念"] == "光通信"
+    assert mir.canonical_root("康宁概念", alias) == "光通信"
 
 
 def test_rebuild_threshold_and_manual_protection():
