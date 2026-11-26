@@ -76,15 +76,17 @@ def board_index(db: Any) -> tuple[dict[str, str], dict[str, Any]]:
         return index, meta                  # 失败不进缓存：下次轮询重试，不把失败冻 300s
     # 粗桶归一（2026-11-14 用户裁决）：一级节点太细（单日机器人拆 4-5 节点）而打标链
     # 分组名粗——board 归一到打标链粗桶口径（jiuyan_industry_root_mapping 对照层，
-    # 非物理加层）；unmapped 节点保留一级原值兑底（不猜）；对照层数/异常入 meta
-    # （rootMapped=0 为合法态=对照层未建，调用方不必 degraded）。
+    # 非物理加层）；unmapped 节点先过同义别名种子再保留一级原值兑底（2026-11-26
+    # 用户裁决：同义归一单源覆盖组名与 unmapped 节点名，如康宁概念→AI硬件）；
+    # 对照层数/异常入 meta（rootMapped=0 为合法态=对照层未建，调用方不必 degraded）。
     try:
         from backend.services.jev import jiuyan_industry_root
         r_idx, r_meta = jiuyan_industry_root.root_index_meta(db)
+        root_alias = jiuyan_industry_root.root_alias_map(db)
     except Exception as exc:                # noqa: BLE001 — 归一层不可用不阻断主链
-        r_idx, r_meta = {}, {"reason": f"root_import_failed: {type(exc).__name__}"}
-    if r_idx:
-        index = {c: r_idx.get(b, b) for c, b in index.items()}
+        r_idx, r_meta, root_alias = {}, {"reason": f"root_import_failed: {type(exc).__name__}"}, {}
+    if r_idx or root_alias:
+        index = {c: r_idx.get(b) or root_alias.get(b, b) for c, b in index.items()}
     meta["rootMapped"] = len(r_idx)
     if r_meta.get("reason"):
         meta["rootReason"] = r_meta["reason"]
@@ -243,13 +245,14 @@ def _bridge_hist(hist: list, need: set[str]) -> dict[str, list[str]]:
 def board_attribution(db: Any, rows: dict, date: str | None = None) -> dict[str, dict]:
     """{code6: {board, boardBridge, boardHist, labelGroups}} 板块归属单源。
 
-    ① board=韭研产业树粗桶主名（board_index 单点归一）；② 产业树未收录→
-    板块名称桥（_bridge_lookup + root_index 粗桶归一，unmapped 保留原值）；
-    ③ 仍无归属→近 60 日打标链兑底（_bridge_hist + root_alias 归一）；
-    ④ labelGroups=当日涨停打标分组（date  given 且 action doc 在场；事件桶
-    VOTE_EXCLUDE 排除；final 优先 midday 回落）。读口/门禁/工作台板块聚合
-    共用本集合（红线 1 单源；原读口 inline 与前端叠加两套实现退役合一）。
-    打标组读失败降级空列表（board/bridge/hist 仍在，fail-visible 由门计数）。
+    ① board=韭研产业树粗桶主名（board_index 单点归一，unmapped 节点名过同义
+    别名种子后保留原值）；② 产业树未收录→板块名称桥（_bridge_lookup + root_index
+    粗桶归一，unmapped 过同义别名后保留原值）；③ 仍无归属→近 60 日打标链兑底
+    （_bridge_hist + root_alias 归一）；④ labelGroups=当日涨停打标分组（date  given
+    且 action doc 在场；事件桶 VOTE_EXCLUDE 排除；final 优先 midday 回落）。读口/
+    门禁/工作台板块聚合共用本集合（红线 1 单源；原读口 inline 与前端叠加两套
+    实现退役合一）。打标组读失败降级空列表（board/bridge/hist 仍在，fail-visible
+    由门计数）。
     """
     from backend.services.jev import jiuyan_industry_root
     bridge = _bridge_maps(db)
@@ -270,7 +273,7 @@ def board_attribution(db: Any, rows: dict, date: str | None = None) -> dict[str,
         bb: list[str] = []
         if not b and bridge.get("maps"):
             for n in _bridge_lookup(r.get("bk_name"), bridge["maps"], bridge["inds"]):
-                rn = root_idx.get(n) or n
+                rn = root_idx.get(n) or root_alias.get(n, n)
                 if rn and rn not in bb:
                     bb.append(rn)
         out[c6] = {"board": b, "boardBridge": bb, "boardHist": [], "labelGroups": []}

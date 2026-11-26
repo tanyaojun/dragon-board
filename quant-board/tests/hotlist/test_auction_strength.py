@@ -520,8 +520,8 @@ def test_board_gate_multi_membership_any_positive():
     db = FakeDb()
     rows = _form_fixture(db, [
         ("600100", "absorb", "算力", {"pct0925": 2.0}),    # 产业树=算力（弱）
-        ("600101", "flee", "算力", {"pct0925": -8.2}),     # 算力均值 -3.1
-        ("600102", "absorb", "国产算力", {"pct0925": 6.0}),  # 打标组成员（强板均值 4.0）
+        ("600101", "flee", "算力", {"pct0925": -8.2}),
+        ("600102", "absorb", "国产算力", {"pct0925": 6.0}),  # 产业树=国产算力（别名归一算力）+打标组成员
     ])
     # 600100 同时入当日打标分组「国产算力」（多归属背书）
     db[COLLECTION_ACTION].docs[action_doc_id(DATE, "final")] = {
@@ -531,8 +531,9 @@ def test_board_gate_multi_membership_any_positive():
     # 甜区门退役：600100（背书过均值门，ratio 172）与 600102 均入选
     assert [o["code"] for o in out] == ["600100", "600102"]  # ratio tie → code 序
     assert state["boardGateFilteredN"] == 1   # 600101 flee 被均值门挡（无背书）
-    assert state["boardOpenMean"]["国产算力"] == 4.0   # (2+6)/2 多归属聚合
-    assert state["boardOpenMean"]["算力"] == -3.1
+    assert state["boardOpenMean"]["国产算力"] == 4.0   # (2+6)/2 多归属聚合（打标组）
+    # 2026-11-26 用户裁决国产算力归一算力：产业树均值门并入 600102 → (2-8.2+6)/3
+    assert state["boardOpenMean"]["算力"] == pytest.approx(-0.2 / 3, abs=1e-4)
     # 透传=最强背书板均值（600102 归属算力+国产算力，最强=国产算力 4.0）
     assert out[0]["trialStrength"]["boardOpenMean"] == 4.0
 
@@ -550,7 +551,7 @@ def test_board_gate_multi_membership_all_weak_blocks():
         "_id": action_doc_id(DATE, "final"), "tradingDate": DATE,
         "fields": [{"name": "国产算力", "stocks": [{"code": "600200"}, {"code": "600202"}]}]}
     out, state = AS.trial_strength_roster(db, DATE, rows)
-    assert out == []                      # 算力 -3.1 / 国产算力 (2-9)/2=-3.5 全弱
+    assert out == []                      # 算力 (2-8.2-9)/3≈-5.07（国产算力归一）/ 国产算力打标组 (2-9)/2=-3.5 全弱
     assert state["boardGateFilteredN"] == 3   # 挡外统计=mbl 后全集
 
 

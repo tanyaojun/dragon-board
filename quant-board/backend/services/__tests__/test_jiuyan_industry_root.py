@@ -123,10 +123,13 @@ def test_jiashi_alias_main_name_wujiashi():
 
 
 def test_corning_alias_merge_guangtongxin():
-    """康宁概念归入光通信（2026-11-26 用户裁决：康宁为光通信产业公司口径）。"""
+    """康宁概念/光通信归入AI硬件（2026-11-26 用户裁决：康宁为光通信产业公司，
+    光通信是AI硬件分支；别名单层生效，康宁概念直连主名不经中转）。"""
     alias = mir.ROOT_ALIAS_SEED
-    assert alias["康宁概念"] == "光通信"
-    assert mir.canonical_root("康宁概念", alias) == "光通信"
+    assert alias["康宁概念"] == "AI硬件"
+    assert alias["光通信"] == "AI硬件"
+    assert mir.canonical_root("康宁概念", alias) == "AI硬件"
+    assert mir.canonical_root("光通信", alias) == "AI硬件"
 
 
 def test_jiadian_alias_merge_da_xiaofei():

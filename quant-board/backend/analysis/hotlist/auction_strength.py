@@ -106,7 +106,7 @@ def assign_root_boards(rows: list[dict], db: Any) -> dict:
             continue
         bb: list[str] = []
         for n in jiuyan_board._bridge_lookup(r.get("bk_name"), bridge["maps"], bridge["inds"]):
-            rn = root_idx.get(n) or n
+            rn = root_idx.get(n) or root_alias.get(n, n)
             if rn and rn not in bb:
                 bb.append(rn)
         if bb:
