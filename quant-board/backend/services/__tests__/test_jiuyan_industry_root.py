@@ -169,6 +169,14 @@ def test_guangkeji_alias_merge_bandaoti():
     assert mir.canonical_root("光刻机（胶）", alias) == "半导体"
 
 
+def test_fensan_ranliao_alias_merge_huagong():
+    """分散染料归化工、算力租赁归算力、消费电子单列（2026-11-26 用户裁决）。"""
+    alias = mir.ROOT_ALIAS_SEED
+    assert alias["分散染料"] == "化工"
+    assert alias["算力租赁"] == "算力"
+    assert "消费电子" not in alias   # 单列：不入种子不归并
+
+
 def test_rebuild_threshold_and_manual_protection():
     db = _fake_db()
     out = mir.rebuild_roots(db)
