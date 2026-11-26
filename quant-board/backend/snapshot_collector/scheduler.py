@@ -88,8 +88,6 @@ class SnapshotCollectorScheduler:
         # 竞价龙头晨间链（vA1，2026-11-13 预登记：09:26 投喂 + 16:10 结局回填）
         self._auction_leader_last: dict[str, Any] | None = None
         self._auction_leader_settle_last: dict[str, Any] | None = None
-        # 竞价形态结局回填（15:30 EOD，2026-11-21 用户裁决批次 3）
-        self._auction_outcome_last: dict[str, Any] | None = None
         self._auction_matched_last: dict[str, Any] | None = None
         self._auction_matched_gate_last: dict[str, Any] | None = None
         # 盘初确认观测面（2026-11-21 用户裁决 3；三槽最近一次结果）；
@@ -180,7 +178,6 @@ class SnapshotCollectorScheduler:
             "themeLeaderLhbBackfill": self._theme_leader_lhb_backfill_last,
             "auctionLeader": self._auction_leader_last,
             "auctionLeaderSettle": self._auction_leader_settle_last,
-            "auctionOutcome": self._auction_outcome_last,
             "auctionMatched": self._auction_matched_last,
             "auctionMatchedGate": self._auction_matched_gate_last,
             "auctionOpenCheck": self._auction_open_check_last,
@@ -620,18 +617,11 @@ _AUCTION_MATCHED_MORNING_AT = datetime.time(9, 26)
 # 09:26 早盘槽随后 raw 冻结下界档零外呼升级（upgrade_gate）。
 _AUCTION_MATCHED_GATE_AT = datetime.time(9, 25, 35)
 # 盘初 60s 确认观测面三槽（2026-11-21 用户裁决 3：腾讯批量 3 发轮询，预算登记
-# 见 auction_open_check 头注）：09:25-09:30 撤单盲区观测——roster 出榜 absorb/lock
-# 股盘初 60s 现价/买一/开盘价，确认结论首版只落库披露不改写 formTag。
+# 见 auction_open_check 头注）：09:25-09:30 撤单盲区观测——roster 出榜股
+# 盘初 60s 现价/买一/开盘价，确认结论首版只落库披露不改写选股结果。
 # 60s tick 粒度（同闸门槽模式）；窗门 [09:30,09:32) 窗外零外呼，错过槽缺席披露。
 _AUCTION_OPEN_CHECK_SLOTS = (datetime.time(9, 30, 5), datetime.time(9, 30, 35),
                              datetime.time(9, 31, 5))
-
-
-# 竞价形态结局回填 EOD 槽（2026-11-21 用户裁决批次 3，15:30，零 token）：双口径
-# （sealedT/t1 溢价，买入锚=T open）；TDX 日线预算每股 1 发/日 ≤30 发（红线 10）。
-# 15:30 跑当日（t1 棒未出 → partial_t1_pending 披露）；lookback 3 交易日自愈
-# ——T−1/T−2 的 t1 字段次日棒出后由同槽补齐（幂等 upsert）。
-_AUCTION_OUTCOME_EOD_AT = datetime.time(15, 30)
 
 
 def _parse_iso(v: Any) -> datetime.datetime | None:
@@ -1032,21 +1022,6 @@ async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
                     logger.info("theme leader lhb backfill %s %s: %s", bf_slot, trading_date,
                                 json.dumps(bf_result, ensure_ascii=False, default=str)[:300])
                     break
-                # 竞价形态结局回填（15:30 EOD，2026-11-21 用户裁决批次 3，零 token；
-                # lookback 3 日自愈）：TDX 日线双口径 sealedT/t1 溢价 →
-                # hotlist_jev_auction_outcome + marketRegime 日档 outcome 块。
-                if now.time() >= _AUCTION_OUTCOME_EOD_AT:
-                    oc_out_key = "auction_outcome"
-                    if oc_out_key not in state["done"]:
-                        state["done"].add(oc_out_key)
-                        from backend.operations.schedule import run_auction_outcome_once
-                        oc_out_result = await asyncio.to_thread(
-                            run_auction_outcome_once, trading_date)
-                        sched._auction_outcome_last = {
-                            **oc_out_result, "at": now.isoformat(timespec="seconds")}
-                        logger.info("auction outcome %s: %s", trading_date,
-                                    json.dumps(oc_out_result, ensure_ascii=False,
-                                               default=str)[:300])
                 # 竞价龙头当日结局回填（16:10，零 token；lookback 5 日自愈）
                 if now.time() >= _AUCTION_LEADER_SETTLE_AT:
                     st_key = "auction_leader_settle"

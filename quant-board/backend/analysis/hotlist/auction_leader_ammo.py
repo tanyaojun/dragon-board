@@ -416,32 +416,18 @@ def auction_trial_line(trial: dict | None) -> str | None:
 
 
 def auction_trial_selection_line(strength: dict | None) -> str | None:
-    """竞价形态入选行（第三源 trial 龙头专属；纯数据事实，无判据指引）。
+    """竞价强度入选行（第三源 trial 龙头专属；纯数据事实，无判据指引）。
 
-    strength = trialStrength 载荷（formTag/rank/pct0925/openTs/amtAccel，
-    2026-11-20 晚 form_tag 判据退役旧 jj_ratio 载荷）；任一字段缺 → None
-    （整行缺席）。absorb=承接型（买入主标）；lock=锁死型（确认信号）。
-    """
+    strength = trialStrength 载荷（rank/pct0925）；任一缺 → None（整行缺席）。"""
     if not isinstance(strength, dict):
         return None
-    tag = strength.get("formTag")
     rank = strength.get("rank")
-    if tag not in ("absorb", "lock") or not isinstance(rank, int):
+    if not isinstance(rank, int):
         return None
     pct = strength.get("pct0925")
     if not isinstance(pct, (int, float)) or isinstance(pct, bool):
         return None
-    if tag == "absorb":
-        parts = [f"竞价承接型入选：撮合 {pct:+g}%"]
-        ts = strength.get("openTs")
-        if ts:
-            parts.append(f"{ts} 打开")
-        acc = strength.get("amtAccel")
-        if isinstance(acc, (int, float)) and not isinstance(acc, bool):
-            parts.append(f"竞价额末段 {acc:.1f} 倍")
-        parts.append(f"板内排名 {rank}")
-        return "，".join(parts)
-    return f"竞价锁死型入选：撮合涨停，板内排名 {rank}"
+    return f"竞价强度入选：撮合 {pct:+g}%，板内排名 {rank}"
 
 
 def auction_structure_line(facts: dict | None, *, prev_date: str) -> str | None:

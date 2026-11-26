@@ -812,8 +812,8 @@ def _trial_strength_setup(monkeypatch, db, rows, boards):
                         lambda codes: {"ok": False, "items": {}, "missing": list(codes)})
     # §7.17 raw 整集合退役：试盘行种子=官方序列档（单主链）
     _seed_series(db, _series_doc(DATE, rows))
-    # form_tag 判据需撮合终值（2026-11-20 晚裁决）：matched 种子随夹具补齐
-    #（jj_percent 即撮合 pct 语义；jj_percent=10.0 行 → lock）
+    # 判据 pct0925 单主链=MBL 撮合终值：matched 种子随夹具补齐
+    #（jj_percent 即撮合 pct 语义）
     _seed_matched(db, DATE, rows)
     yield
     jiuyan_board.reset_jiuyan_board_cache()
@@ -831,17 +831,15 @@ def _srow(jj_percent=7.0, jj_amount=6e7, first=1e7, last=2e7):
 
 
 def _series_doc(date, rows):
-    """§7.17 raw 退役：试盘行种子→官方序列档（首/末两帧 + form_tag 原料帧）。
+    """§7.17 raw 退役：试盘行种子→官方序列档（首/末两帧 + amt 原料帧）。
 
     2026-11-20 晚裁决夹具升级：补 09:19:00/09:22:00/09:24:05 三原料帧——
     pct 首帧 10.01（曾涨停）→ 09:24:05 跌破 9.87（打开事件）→ 末帧 jj_percent
     （撮合终值语义由 _seed_matched 承担）；委买 zl 末帧=last_amount、打开帧
     =last×1.05（撤幅 5%≤10）；竞价额 09:19=0.25×jj_amount → 09:22=0.42×jj
-    → 末帧=jj_amount（加速比≈3.1≥2）——_srow 行默认满足 absorb 判据原料。
-    2026-11-21 形态全集夹具升级：09:22 委买=max(0, last−0.25×amt)（委买末段
-    增量≈0.25amt，washRatio amtTail/zlTailGain≈2.3 额委同增正例形态；
-    原夹具 09:22=1.1×last 委买负增长属额独涨形态，washRatio 披露失真）。
-    jj_percent=10.0 行 → 撮合涨停 → lock；None/无 matched → pct0925 缺 → None。
+    → 末帧=jj_amount；amt 时间线供 peakFrame f3/f4 判据原料。
+    jj_percent=10.0 行 → 撮合涨停（涨幅不参与判据，仅 pct0925 取值不同）；
+    None/无 matched → pct0925 缺 → None。
     first/last 帧时点不变（first_add/max_amount/叙事断言兼容）。"""
     from datetime import datetime, timedelta, timezone
     tz = timezone(timedelta(hours=8))
@@ -864,7 +862,7 @@ def _series_doc(date, rows):
                  # 第三源强度输入）；夹具补齐协议形态
                  "pct": jj,
                  "bidding_amount": amt})
-        if amt:   # form_tag 原料帧（absorb 判据时间线；缺 amt 行跳过不污染）
+        if amt:   # amt 原料帧（peakFrame 判据时间线；缺 amt 行跳过不污染）
             last_zl_v = last_zl if last_zl is not None else 0.0
             first_zl_v = r.get("first_amount")
             for hm, pv, zv, av in (("09:19:00", 10.01,
@@ -898,9 +896,8 @@ def _seed_matched(db, date, rows):
 
 
 def test_trial_strength_third_source_new_leader(env, monkeypatch):
-    """form_tag 判据第三源入 live 锚（2026-11-20 晚裁决，旧判据退役）：新股
-    selectionSources/boardSource/boardMapping/trialStrength（formTag 载荷）+
-    承接型叙事行 + sector_missing + sector doc 仅双源成员。"""
+    """第三源入 live 锚：新股 selectionSources/boardSource/boardMapping/
+    trialStrength 载荷 + 强度入选叙事行 + sector_missing + sector doc 仅双源成员。"""
     db, calls = env
     rows = {"600100": _srow(jj_percent=7.0), "600101": _srow(jj_percent=8.0),
             "600102": _srow(jj_percent=9.0), "600103": _srow(jj_percent=6.5)}
@@ -912,14 +909,14 @@ def test_trial_strength_third_source_new_leader(env, monkeypatch):
         assert res["ok"]
         col = db[L.COLLECTION]
         # 推送股 603135（push_concept 机器人）+ 3 trial 新股（每板前三：
-        # 600103 ratio 323 板内末位被 cap）
+        # 600103 ratio 300 板内末位被 cap）
         assert res["selection"]["trialN"] == 3
         assert res["selection"]["overlapTrialN"] == 0
         assert res["selection"]["unionN"] == 4
         ts_state = res["trialStrengthState"]
         assert ts_state["state"] == "ok" and ts_state["selectedN"] == 3
         assert ts_state["mappedN"] == 4 and ts_state["unmappedN"] == 0
-        d = col.docs[f"{DATE}:600102"]   # peakRatio 升序（233 最低）→ rank 1
+        d = col.docs[f"{DATE}:600102"]   # peakRatio 升序（280.7 最低）→ rank 1
         assert d["selectionSources"] == ["auction_trial_strength"]
         assert d["boardSource"] == "jiuyan_root_trial"
         assert d["board"] == "机器人" and d["realtimePct"] is None
@@ -927,18 +924,17 @@ def test_trial_strength_third_source_new_leader(env, monkeypatch):
         assert d["boardMapping"]["pickedBy"] == "t1_final_missing"
         assert d["boardMapping"]["rootBoard"] == "机器人"
         assert d["trialStrength"]["rank"] == 1
-        assert d["trialStrength"]["formTag"] == "absorb"
         assert d["trialStrength"]["pct0925"] == 9.0
         assert d["sectorJudgmentState"] == "sector_missing"
         # 旧板块强度叙事行退役（boardAmt/btier 仅 trialStrength 载荷字段保留）；
-        # 承接型叙事行（纯数据事实）
+        # 强度入选叙事行（纯数据事实）
         assert "板块竞价强度" not in d["narrative"]
-        assert "竞价承接型入选：撮合 +9%" in d["narrative"]
+        assert "竞价强度入选：撮合 +9%" in d["narrative"]
         assert "板内排名 1" in d["narrative"]
         # 双源股叙事不变（无新行）；sector doc 仅双源成员（trial 隔离）
         d603 = col.docs[f"{DATE}:603135"]
         assert "板块竞价强度" not in d603["narrative"]
-        assert "竞价承接型入选" not in d603["narrative"]
+        assert "竞价强度入选" not in d603["narrative"]
         sec = col.docs[f"{DATE}:board:机器人"]
         assert [s["code"] for s in sec["segmentRows"]] == ["603135"]
         assert len(calls) == 5                          # 1 板块 + 4 个股
@@ -999,7 +995,6 @@ def test_trial_strength_overlap_keeps_dual_board(env, monkeypatch):
         assert d603["boardSource"] == "push_concept"    # 保留双源板块口径
         assert d603["realtimePct"] == 3.0
         assert d603["trialStrength"]["rank"] == 1   # peakRatio 升序最低（9.5 max 最大）
-        assert d603["trialStrength"]["formTag"] == "absorb"
         assert "板块竞价强度" not in d603["narrative"]
         assert res["selection"]["overlapTrialN"] == 1
         assert res["selection"]["unionN"] == 3          # 603135(重叠)+600102+600101；600103 cap
@@ -1058,7 +1053,7 @@ def test_trial_strength_dry_run_reads_series(env, monkeypatch):
     _dr_rows = {"600100": _srow(jj_percent=7.0), "600101": _srow(jj_percent=8.0),
                 "600102": _srow(jj_percent=9.0), "600103": _srow(jj_percent=6.5)}
     _seed_series(db, _series_doc(DATE, _dr_rows))
-    _seed_matched(db, DATE, _dr_rows)   # form_tag 判据需撮合终值（2026-11-20 晚）
+    _seed_matched(db, DATE, _dr_rows)   # 判据 pct0925 单主链=MBL 撮合终值
     # 单主链纯库读：dry-run 天然零外呼
     try:
         res = L.run(DATE, dry_run=True)
@@ -1085,7 +1080,7 @@ def test_trial_strength_absent_fail_visible(env):
 
 
 def test_trial_strength_soft_cap_six(env, monkeypatch):
-    """软上限 ≤6 只/日：9 候选截断 6，记账留痕（全局 jj_ratio 降序保留）。"""
+    """软上限 ≤6 只/日：9 候选截断 6，记账留痕（全局 peakRatio 升序保留）。"""
     db, calls = env
     rows, boards = {}, {}
     for bi, board in enumerate(["板A", "板B", "板C"]):

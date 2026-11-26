@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """竞价龙头晨间投喂 runner（vA2，预登记 auction-leader-vA2-preregistration-20261114）。
 
-定位：每条投喂 = 当日选龙双源并集的一只个股（A4e：09:15「竞价看龙头」推送 ∪
-jiuyan T−1 涨停分组龙一/二/三，官方封板口径 ≥3 家，2026-11-14 用户裁决 B1–B3）；
-2026-11-15 起第三源并集补充：竞价试盘强度板块前三（严格档：中热 2-5亿 ×
-mid50_95 × 撤减，root 粗桶口径，仅 leader doc；预登记
-auction-leader-trial-strength-source-preregistration-20261115）；
+定位：每条投喂 = 当日选龙双源并集的一只个股：09:15「竞价看龙头」推送 ∪
+竞价试盘强度板块前三（peakRatio 升序每板 top3，资格链见 auction_strength 头注；
+预登记 auction-leader-trial-strength-source-preregistration-20261115）。
+jiuyan T−1 涨停分组龙序源已退役（2026-11-15 用户裁决，官方封板口径 ≥3 家不复核），
+仅历史档 selectionSources 读取用；
 板块级 doc 判深度/延续（v12 A2 拆题同款）。09:26 挂链（9:25 竞价冻结 + archiver
 ≤60s 轮询 lag），失败限次退避（scheduler 侧）。
 
@@ -1112,9 +1112,9 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             gate_state["state"] = "dry_run_" + gate_state["state"]
         selection["caliber"] = caliber
         selection["terminalGate"] = gate_state
-        # 第三源选龙（2026-11-20 晚裁决：form_tag 形态判据，absorb+lock 入榜
-        # absorb 优先；与读口共用 trial_strength_roster 单一实现）；
-        # 软上限 ≤6 只/日（超限截断记账）（C 冻结重试不重算第三源——人群已在首跑冻结）
+        # 第三源选龙（与读口共用 trial_strength_roster 单一实现；资格链见
+        # auction_strength 头注；软上限 ≤6 只/日（超限截断记账）
+        # （C 冻结重试不重算第三源——人群已在首跑冻结）
         try:
             trows, tstate = trial_strength_roster(
                 db, date, trial_rows,
@@ -1124,8 +1124,6 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             print(f"{date} 第三源 roster 计算失败：{exc}——双源继续（fail-visible）")
             trows, tstate = [], {"state": "absent",
                                  "reason": f"roster_failed:{type(exc).__name__}: {exc}"}
-        # 温度计退役（2026-11-21 用户裁决 §21：板块总额守门已承担环境层，
-        # marketRegime 聚合块/日级档/读口透传整体退役）
         overlap_trial_n = 0
         trial_new: list[dict] = []
         for tr in trows:
@@ -1180,9 +1178,9 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             # 2026-11-20 任务 C：选择后立即冻结（先于 jev 叙事标注）——硬约束
             # 龙头 09:26 前选出；叙事在冻结后继续（人群不再随叙事耗时漂移）。
             # force/load_failed 不覆写（单写者语义与原晚冻结一致）。
-            # 零龙头日也冻结（评审 2026-11-21 P2-3）：空 rows+marketRegime 退潮
-            # 温度计不缺席——零入选是合法计算结果应落库（§3.1），读口
-            # selection_out 空行也透传；codes 单股重跑/force 仍不写冻结档。
+            # 零龙头日也冻结（评审 2026-11-21 P2-3）：空 rows 零入选是合法计算
+            # 结果应落库（§3.1），读口 selection_out 空行也透传；
+            # codes 单股重跑/force 仍不写冻结档。
             if not force and freeze_state.get("state") == "absent":
                 freeze_state = save_frozen_selection(
                     db, date, freeze_rows, freeze_selection)

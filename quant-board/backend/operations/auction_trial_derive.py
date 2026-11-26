@@ -24,21 +24,9 @@
   与 Wzs 高频自采统计的粒度差登记于 docs §7.12/§7.15）
 - start/end_time    = 观测首帧 ts / 竞价结束（2026-11-20 裁决：末帧≥09:25=撮合
   时刻 09:25:00，末帧<09:25=掉池时刻披露，_capped_end）
-- 竞价形态原料（2026-11-20 晚用户裁决：002771 承接型=真竞价龙头买入标的，
-  判据与标签判定在 strength.form_tag 单源，掉池不作判据仅披露）：
-  maxBidPct=竞价期最高涨幅（曾涨停判据原料）；amtAccel/amtTail=竞价额末段
-  加速比/末段增量（09:19→09:22 vs 09:22→末帧，3 分钟对 3 分钟，head≤0 不
-  伪装倍数）；openTs/openZlAmount=打开事件（竞价期 pct 首破涨停幅×0.99 时刻
-  +该时刻委买额，撤幅窗口起点；ST 5cm 盲区由 form_tag 层 maxBidPct 先杀，
-  无害）；历史日（11-19 前）bidding_amount 未启用 → amtAccel=None 不可判
-- 骗炮形态守卫原料（2026-11-21 用户裁决形态全集，阈值锚定见 docs
-  auction-form-tag-selection-20261120.md「骗炮形态全集」节）：
-  zlMaxDrawdown=委买时间线全窗 peak→trough 最大回撤 %（撤了再挂锯齿披露；
-  含 09:15-09:20 可撤单期——锯齿语义全窗，与撤幅窗口哲学不同）；
-  zlTailGain=09:22→末帧委买增量（对倒比值分母；≤0 保留原值不伪装）；
-  pctTailDelta=pct 时间线 09:23→末帧首尾变化（百分点，末段阴跌披露；
-  09:23 后无帧→None）。三项均帧缺→None 不硬判（历史日 zt_buy_amount/
-  bidding_pct 在场即可算，bidding_amount 缺只影响 amtAccel/amtTail）
+- pctGap/pctLastTick = 掉池股末帧参考价与撮合终值落差量化（末帧撑价假象披露，
+  与 end_time 掉池披露互补）；peakFrame = 峰值额过程特征族（帧指纹硬剔层
+  判据原料，§18-§19）
 - price/percent     = 末帧 price/pct（竞价观测值）
 - amt0920          = 09:20 撤单截止后首个观测帧的委买额（观测值；09:20 前无帧→
   None，不补 0；实时过程表「20分后委买额」列原料，2026-11-23 用户需求）
@@ -50,11 +38,8 @@
   净额状态门缺位（未公布 None，不烘 0）；jjAmountSrc/jjTurnoverSrc 逐行披露。
   投影全源读失败/无该股 → 缺位 None（2026-11-20 单主链裁决：旧链 MBL冻结→bid冻结→
   序列末帧观测兜底 legacy_fallback 双轨删除，红线 1）
-- pre_percent       = None（roster 链 row_basis → preseal=False → 分母=代码口径
-  limit；WzsLinker 昨涨停行 pre_percent=limit，比值数学等价；ST 由 bre.st_name_fix
-  名称补正，不依赖 pre_percent 探测）
 - universe = 序列内 zt_buy_amount>0 的股（委买额可见 ⊇ 试盘页宇宙，语义偏移
-  记录于 docs §7.9；roster 自带 中热×mid50_95×撤减 过滤）
+  记录于 docs §7.9；roster 资格链见 auction_strength 头注）
 - bk_name = 同日 kpl_morning_bidding_raw col11 板块 join（2026-11-19 裁决 1+2 增
   纯库读回退链：同日 raw → 最近前日 raw 档 → 同日 pid8 bid lane plate；逐股源
   bkNameSrc 披露；板块归属主链靠 bk_name
@@ -83,88 +68,9 @@ def _f(v: Any) -> float | None:
     return x if math.isfinite(x) else None
 
 
-def _amt_accel_ratio(amt_seq: dict) -> tuple[float | None, float | None]:
-    """竞价额末段加速比（2026-11-20 晚用户裁决 absorb 判据 2）：tail=09:22→末帧
-    增量 / head=09:19→09:22 增量（3 分钟对 3 分钟）；head≤0 或帧缺 → (None, tail)
-    （未放量/异常不伪装倍数，fail-visible）。amt_seq: hm→amount。"""
-    keys = sorted(amt_seq)
-
-    def _at(cut: str) -> float | None:
-        prev = None
-        for k in keys:
-            if k > cut:
-                break
-            prev = amt_seq[k]
-        return prev
-
-    a19, a22, aend = _at("09:19:00"), _at("09:22:00"), _at("09:25:30")
-    if a19 is None or a22 is None or aend is None:
-        return None, None
-    head, tail = a22 - a19, aend - a22
-    if head <= 0:
-        return None, tail
-    return tail / head, tail
-
-
-def _zl_max_drawdown(zl_seq: dict) -> float | None:
-    """委买时间线全窗 peak→trough 最大回撤 %（撤了再挂锯齿原料，2026-11-21
-    形态全集）：遍历 hmss 字典序时序，跟踪运行峰值，max((peak-v)/peak×100)。
-    全窗含 09:15-09:20 可撤单期（锯齿语义=任意时点大回撤，与 _zl_drawdown_pct
-    端点撤幅窗口哲学不同）。空时间线/峰值≤0 → None（缺帧不伪装）。
-    锚点：002420-11-20 两段结构 5.95 亿阴撤→瞬撤 mdd=95.7；真 lock 603324
-    mdd=43.2；11-19 真 lock 000889 mdd=71.94（目标形态唯一在场实例为真锁死
-    → 无区分度，strength 层降级披露不硬判，docs 登记待积累）。"""
-    peak: float | None = None
-    mdd = 0.0
-    for hm in sorted(zl_seq):
-        v = zl_seq[hm]
-        if peak is None or v > peak:
-            peak = v
-        if peak is not None and peak > 0:
-            dd = (peak - v) / peak * 100.0
-            if dd > mdd:
-                mdd = dd
-    return mdd if (peak is not None and peak > 0) else None
-
-
-def _zl_tail_gain(zl_seq: dict) -> float | None:
-    """09:22→末帧委买增量（对倒比值分母，2026-11-21 形态全集）：末帧值 −
-    ≤09:22:00 末值；任一端帧缺/末帧≤09:22（末段窗无观测）→ None（不配对
-    不伪装）；≤0 保留原值（委买不增=卖压主导语义，strength 层 washRatio 披露）。"""
-    keys = sorted(zl_seq)
-    if not keys or keys[-1] <= "09:22:00":
-        return None
-    a22 = None
-    for k in keys:
-        if k > "09:22:00":
-            break
-        a22 = zl_seq[k]
-    if a22 is None:
-        return None
-    return zl_seq[keys[-1]] - a22
-
-
-def _pct_tail_delta(pct_seq: dict) -> float | None:
-    """pct 时间线 09:23→末帧首尾变化（百分点，末段阴跌披露原料，2026-11-21
-    形态全集）：末帧值 − ≥09:23:00 首帧值；09:23 后无帧 → None。
-    披露不硬判：正例锚 002771-11-20 ptd=-8.97 为全场最负（打开 09:24:05 晚于
-    窗起点，首尾差被打开落差主导，非阴跌）——无区分度，docs 登记待积累。"""
-    keys = sorted(pct_seq)
-    if not keys:
-        return None
-    start = None
-    for k in keys:
-        if k >= "09:23:00":
-            start = pct_seq[k]
-            break
-    if start is None:
-        return None
-    return pct_seq[keys[-1]] - start
-
-
 _FROZEN_COLLECTION = "kpl_auction_trial_frozen"
 # 冻结档合同版本（派生输出字段集变更时 bump：旧版缓存读侧忽略自动重建，非第二事实源）
-_FROZEN_SCHEMA = 2
+_FROZEN_SCHEMA = 3
 
 
 _FREEZE_QUIET_SECONDS = 15.0   # 推送流静默判定窗（App 3s 节奏 × 5）
@@ -201,6 +107,15 @@ def _freeze_due(db: Any, date: str) -> bool:
     if date != today:
         return False
     if (now.hour, now.minute, now.second) < (9, 25, 30):
+        return False
+    # 终值档在场才冻结（输入闭合）：gate 档随流落库晚于静默窗时（调度 tick
+    # 粒度/自愈延迟），无终值冻结会把全 None 缺席态固化且不自愈；
+    # 缺席时保持实时派生，终值档落库后下次读自动冻结
+    try:
+        mdoc = db["kpl_auction_matched"].find_one({"_id": date}, {"rows": 1}) or {}
+        if not (mdoc.get("rows") or {}):
+            return False
+    except Exception:
         return False
     if (now.hour, now.minute) >= (9, 28):
         return True
@@ -257,60 +172,13 @@ def _peak_frame_features(zb_seq: list, amt_seq: dict) -> dict:
              if zb[i - 1] is not None and zb[i - 1] > 1e6 and zb[i] is not None]
     if drops:
         out["f2"] = max(drops)
-    # review F11：显式时序排序（同族 _amt_accel_ratio/_zl_max_drawdown 一致，
-    # 防未来重构引入乱序）
+    # 显式时序排序（防重构引入乱序）
     vals = sorted((hm, v) for hm, v in amt_seq.items() if v is not None)
     if len(vals) >= 2 and vals[-1][1] > 0:
         out["f3"] = (vals[-1][1] - vals[-2][1]) / vals[-1][1] * 100
     if zb_seq and zb_seq[-1] is not None and vals and vals[-1][1] > 0:
         out["f4"] = zb_seq[-1] / vals[-1][1]
     return out
-
-
-def _amt_all_zero(amt_seq: dict) -> bool | None:
-    """纯排单指纹原料（2026-11-21 五样本登记候选 8，docs 五样本节规律二）：
-    竞价窗内 bidding_amount 时间线全 0 = 曾涨停股排单表演（涨停价上无人成交
-    也无人卖，委买巨量纯表演；tick pct 钉死是残余排单撑出的假参考价）。时间
-    线无有效帧（历史日 bidding_amount 未启用）→ None 不硬判；任一帧 >0 →
-    False；否则 True。锚点：600770/603931/600520-11-20 全 0=True；002579/
-    002077 有成交=False。判据/聚合消费在 strength 层（marketRegime 纯排单
-    占比），本层只出原料。"""
-    vals = [v for v in amt_seq.values() if v is not None]
-    if not vals:
-        return None
-    return all(v <= 0 for v in vals)
-
-
-def _pct_low_after_open(pct_seq: dict, open_ts: str | None) -> float | None:
-    """打开事件后 pct 最低点（002579 实锤 pctTailDelta 端点失真的变体原料，
-    2026-11-21 五样本登记候选 7）：打开时刻（openTs，_open_event 产出）之后的
-    pct 最低帧值；末帧回抽幅度=末帧 tick pct − 本值（rebound）。openTs 缺
-    （未封板/未打开）→ None；无 pct 帧 → None。诊断脚本观察变体消费，不进
-    form_tag 硬判。"""
-    if not open_ts:
-        return None
-    vals = [v for hm, v in sorted(pct_seq.items()) if hm >= open_ts]
-    return min(vals) if vals else None
-
-
-def _open_event(pct_seq: dict, zl_seq: dict, lim: float) -> tuple[str | None, float | None]:
-    """打开事件（2026-11-20 晚用户裁决 absorb 判据 1 的竞价期原料）：竞价期内
-    pct **曾达涨停幅×0.99 之后**首次跌破的时刻与该时刻委买额（打开后撤幅窗口
-    起点）。首帧即低于涨停、后拉升封板再破的形态（夹具 605999 型）打开时刻=封
-    板后的首破，非首帧；从未封板（603030 型）→ (None, None)（配合 form_tag 层
-    maxBidPct 曾涨停判据一致）。ST 5cm 探测盲区（lim 按代码前缀，ST 名修正仅
-    在 strength 层）→ 打开事件不触发，form_tag=None 披露。"""
-    floor = lim * 0.99
-    sealed = False
-    for hm in sorted(pct_seq):
-        v = pct_seq[hm]
-        if not sealed:
-            if v >= floor:
-                sealed = True
-            continue
-        if v < floor:
-            return hm, zl_seq.get(hm)
-    return None, None
 
 
 def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], dict]:
@@ -354,9 +222,8 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
     # 逐股有序委买额历史（first_add=首正增量；缺值帧不配对，不猜）
     hist: dict[str, list] = {}
     last_it: dict[str, dict] = {}   # 末帧原始行（real_float 不在 facts 白名单，直读）
-    # 竞价形态原料时间线（2026-11-20 晚用户裁决 absorb 判据）：pct→竞价期最高
-    # 涨幅（曾涨停判据）；amt→末段加速比（承接判据）。同帧多页拼合同股重复
-    # 条目后写覆盖（较新页快照）；hmss 字典序=时序。
+    # 过程观测时间线：pct/pctGap/pctLastTick、amt→peakFrame、zl→amt0920。
+    # 同帧多页拼合同股重复条目后写覆盖（较新页快照）；hmss 字典序=时序。
     pct_tl: dict[str, dict] = {}
     amt_tl: dict[str, dict] = {}
     zl_tl: dict[str, dict] = {}
@@ -472,10 +339,6 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
     open_n = 0
     open_sup_n = 0
     first0915_n = 0
-    zl_timeline_n = 0
-    zl_tail_gain_n = 0
-    pct_tail_n = 0
-    amt_all_zero_n = 0
     for code, f in facts.items():
         first, last, mx = f.get("first"), f.get("last"), f.get("max")
         last_amount = _f((last or {}).get("zt_buy_amount"))
@@ -499,43 +362,12 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
                           if a is not None and b is not None and b > a), None)
         if first_add is not None:
             first_add_n += 1
-        # 竞价形态原料（2026-11-20 晚用户裁决 absorb 判据）：maxBidPct=竞价期
-        # 最高涨幅（曾涨停判据，涨停幅探测/标签判定在 strength 层单源）；
-        # amtAccel/amtTail=竞价额末段加速比与末段增量（承接判据原料）；
-        # openTs/openZlAmount=打开事件（首破涨停幅时刻+该时刻委买额，撤幅窗口起点）
-        maxp = None
-        for _pv in (pct_tl.get(code) or {}).values():
-            maxp = _pv if maxp is None or _pv > maxp else maxp
-        acc, amt_tail = _amt_accel_ratio(amt_tl.get(code) or {})
-        # 骗炮形态守卫原料（2026-11-21 形态全集）：锯齿全窗回撤/对倒分母/
-        # 末段 pct 首尾差（帧缺 None 不硬判；判据与披露裁决在 strength 层单源）
         _zl_seq = zl_tl.get(code) or {}
         _pct_seq = pct_tl.get(code) or {}
-        zl_mdd = _zl_max_drawdown(_zl_seq)
-        zl_gain = _zl_tail_gain(_zl_seq)
-        pct_td = _pct_tail_delta(_pct_seq)
-        amt_az = _amt_all_zero(amt_tl.get(code) or {})
-        # 末帧 tick pct（pctGap 披露原料，2026-11-21 五样本登记候选 9）：
-        # 掉池股末帧参考价与撮合终值落差=「末帧撑价假象」量化，与 end_time
-        # 掉池披露互补；在池股（末帧≥09:25）gap≈0 无信息量。
+        # 末帧 tick pct（pctGap 披露原料）：掉池股末帧参考价与撮合终值落差=
+        # 「末帧撑价假象」量化，与 end_time 掉池披露互补；在池股（末帧≥09:25）
+        # gap≈0 无信息量。
         pct_last = _pct_seq[max(_pct_seq)] if _pct_seq else None
-        if amt_az is True:
-            amt_all_zero_n += 1
-        if _zl_seq:
-            zl_timeline_n += 1
-        if zl_gain is not None:
-            zl_tail_gain_n += 1
-        if pct_td is not None:
-            pct_tail_n += 1
-        from backend.analysis.hotlist.auction_strength import limit_pct
-        _ots, _ozl = _open_event(pct_tl.get(code) or {}, zl_tl.get(code) or {},
-                                 limit_pct(str(code)[-6:]))
-        # 打开后回抽幅度（2026-11-21 五样本登记候选 7 → 用户裁决兜底判据原料）：
-        # 末帧 tick pct − 打开事件后 pct 最低点（002579 二次崩塌后回抽 +1.48；
-        # 002077 阴跌无回抽 0.00——pctTailDelta 端点失真的修正变体）
-        _pct_low = _pct_low_after_open(_pct_seq, _ots)
-        pct_rebound = ((pct_last - _pct_low)
-                       if (pct_last is not None and _pct_low is not None) else None)
         rf = _f((last_it.get(code) or {}).get("real_float"))
         if rf is not None:
             float_n += 1
@@ -626,19 +458,9 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             "max_amount": _f(mx.get("zt_buy_amount")) if mx else None,
             "last_amount": last_amount,
             "amt0920": _amt0920(zl_tl.get(code) or {}),
-            "maxBidPct": maxp,
-            "amtAccel": acc,
-            "amtTail": amt_tail,
-            "amtAllZero": amt_az,
             "pctLastTick": pct_last,
-            "pctRebound": pct_rebound,
-            # 峰值额过程特征族（2026-11-21 §18，真旗/骗炮区分原料，fail-visible）
+            # 峰值额过程特征族（帧指纹硬剔层判据原料，§18-§19）
             "peakFrame": _peak_frame_features(h, amt_tl.get(code) or {}),
-            "openTs": _ots,
-            "openZlAmount": _ozl,
-            "zlMaxDrawdown": zl_mdd,
-            "zlTailGain": zl_gain,
-            "pctTailDelta": pct_td,
             "start_time": _hmss((first or {}).get("ts")),
             # 竞价结束（2026-11-20 用户裁决）：撮合在 09:25:00 结构性结束——末帧
             # 晚于撮合时刻=在池被观测至采集窗尾（[09:15,09:27) 3s 重请求，窗尾
@@ -663,10 +485,6 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
            "open0925SupN": open_sup_n,
            "open0925MissingN": len(rows) - open_n,
            "seriesFirst0915N": first0915_n,
-           "zlTimelineN": zl_timeline_n,
-           "zlTailGainN": zl_tail_gain_n,
-           "pctTailN": pct_tail_n,
-           "amtAllZeroN": amt_all_zero_n,
            "trioCensus": trio_census, "trioState": trio_state}
     if plate_source_error:
         out["plateSourceError"] = plate_source_error

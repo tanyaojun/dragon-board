@@ -1,18 +1,17 @@
 # -*- coding: utf-8 -*-
 """盘初 60s 确认观测面（2026-11-21 用户裁决 3：腾讯批量 3 发轮询，预算登记）。
 
-目的：09:25-09:30 撤单盲区——开盘前一刻撤单在 09:30 生效，form_tag 基于竞价
-时间线看不到开盘后的撤单/崩塌。本面对当日 roster 出榜的 absorb/lock 股观测
-盘初 60s，出买入确认层结论（首版只落库披露：不改写 formTag/选股结果——确认
-结论属买入确认层，用户裁决）。
+目的：09:25-09:30 撤单盲区——开盘前一刻撤单在 09:30 生效，竞价试盘时间线
+看不到开盘后的撤单/崩塌。本面对当日 roster 出榜股观测盘初 60s，出买入
+确认层结论（首版只落库披露：不改写选股结果——确认结论属买入确认层，用户裁决）。
 
 触发：collector（8001）run_jiuyan_loop 三槽 09:30:05 / 09:30:35 / 09:31:05
 （60s tick 粒度，参照 trial_quote_supplement 闸门槽模式）；窗口门 [09:30,09:32)
 窗外零外呼（重启补跑不伪造观测帧，错过槽=缺席披露 fail-visible）。
 
 数据源（裁决 3）：腾讯批量行情 qt.gtimg（get_auction_snapshot_tencent，
-force=True 绕 TTL 保新鲜帧）；候选=当日冻结 selection roster 的 absorb/lock
-股（≤10 只，冻结缺档回退 roster 纯库读重算），每批 1 发 → 日 ≤3 发。
+force=True 绕 TTL 保新鲜帧）；候选=当日冻结 selection roster 出榜股
+（≤10 只，冻结缺档回退 roster 纯库读重算），每批 1 发 → 日 ≤3 发。
 
 频控预算（红线 10 轮询型源登记）：
 - QPS≤1：每槽 1 批请求；名义槽间隔 30s（跨 tick ≈60s）；60s tick 同 tick
@@ -38,7 +37,7 @@ force=True 绕 TTL 保新鲜帧）；候选=当日冻结 selection roster 的 ab
 
 落库：hotlist_jev_auction_open_check（_id={date}:{code} 观测档 +
 _id={date}:meta 日预算/槽态档，docKind 区分）；单写者=collector 槽；
-读侧 leaders 读口 join（read_open_check），不改写 formTag。
+读侧 leaders 读口 join（read_open_check），不改写选股结果。
 """
 from __future__ import annotations
 
@@ -89,12 +88,12 @@ def _tencent_snapshot(codes: list[str]) -> dict[str, Any]:
 
 
 def _candidates(db: Any, date: str) -> tuple[list[dict], str]:
-    """候选=当日 roster 出榜 absorb/lock 股（≤MAX_CANDIDATES，absorb 优先）。
+    """候选=当日 roster 出榜股（≤MAX_CANDIDATES）。
 
     主源=冻结 selection 档（label run 单写者，人群已冻结）；缺档回退=roster
     纯库读重算（load_trial_rows + trial_strength_roster 同读口单实现，零外呼）。
-    观测面=全部出榜行（form_tag 选股退役 2026-11-21，formTag 仅随行披露）。
-    返回 ([{code, formTag, last_amount}], source)；无候选 → ([], reason)。
+    观测面=全部出榜行（2026-11-21 起不按形态筛）。
+    返回 ([{code, last_amount}], source)；无候选 → ([], reason)。
     """
     from backend.operations.auction_leader_label import (
         TRIAL_STRENGTH_MAX_PER_DAY, load_frozen_selection)
@@ -116,12 +115,11 @@ def _candidates(db: Any, date: str) -> tuple[list[dict], str]:
     out: list[dict] = []
     for r in rows:
         ts = r.get("trialStrength") or {}
-        # form_tag 选股退役（2026-11-21 用户裁决）：观测面=全部出榜行，
-        # formTag 仅随行披露不筛（旧 absorb/lock 过滤退役）
+        # 观测面=全部出榜行，不按形态筛
         c6 = str(r.get("code") or "")[-6:]
         if not c6:
             continue
-        out.append({"code": c6, "formTag": ts.get("formTag"),
+        out.append({"code": c6,
                     "last_amount": _f(ts.get("lastAmount"))
                     if ts.get("lastAmount") is not None else _f(r.get("last_amount"))})
         if len(out) >= MAX_CANDIDATES:
@@ -249,7 +247,7 @@ def run_open_check_once(db: Any, date: str, slot: str, *,
             ok_n += 1
         new_doc = {"_id": doc_id, "docKind": "observation",
                    "date": date, "code": code,
-                   "formTag": c["formTag"], "lastAmountAuction": c["last_amount"],
+                   "lastAmountAuction": c["last_amount"],
                    "frames": frames, "frameN": len(frames),
                    "conclusion": conclusion, "conclusionReason": reason,
                    "confDrop": CONF_DROP, "confFloor": CONF_FLOOR,

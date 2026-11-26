@@ -269,16 +269,11 @@ function alRowHtml(r, f){
   const evid = evidenceCellHtml(r, (r.corpusState || {}).prevDate);   // 监管徽章=T−1 收盘档
   const srcs = r.selectionSources || ['auction_push'];
   // trial 单源股推送缺席是预期态（pushBad 仅推送源行）
-  const alTagTxt = r.trialStrength
-    ? (r.trialStrength.formTag === 'absorb' ? '承接型' : '锁死型')
-    : '';
   const trialTxt = r.trialStrength
-    ? '竞价形态入选［' + alTagTxt + '］：撮合 ' + (r.trialStrength.pct0925 != null ? r.trialStrength.pct0925 + '%' : '-') + '，板内排名 ' + r.trialStrength.rank
-      + (r.trialStrength.openTs ? '，' + r.trialStrength.openTs + ' 打开' : '')
-      + (r.trialStrength.amtAccel != null ? '，竞价额末段 ' + Number(r.trialStrength.amtAccel).toFixed(1) + ' 倍' : '')
+    ? '竞价强度入选：撮合 ' + (r.trialStrength.pct0925 != null ? r.trialStrength.pct0925 + '%' : '-') + '，板内排名 ' + r.trialStrength.rank
     : '';
   const trialBad = srcs.includes('auction_trial_strength')
-    ? ' <span class="badge b-green" title="' + esc(trialTxt || '竞价形态：承接型（买入主标）／锁死型（确认信号）') + '">竞价形态</span>' : '';
+    ? ' <span class="badge b-green" title="' + esc(trialTxt || '竞价试盘强度板块前三（peakRatio 升序）') + '">竞价强度</span>' : '';
   const pushBad = (srcs.includes('auction_push') && r.auctionPushState && r.auctionPushState.entryN === 0)
     ? ' <span class="badge b-amber" title="当日 09:15 竞价推送缺失">推送缺席</span>' : '';
   const unlabelBad = r.labelMissing

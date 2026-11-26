@@ -2,9 +2,8 @@
 """试盘字段自建派生测试（kpl_bidding_series → 试盘语义行）。
 
 锚点：11-13 真值 605255 last_amount=8980000 == MBL col4（委买额同语义）；
-roster 消费字段 = jj_percent/first_amount/last_amount/max_amount（posture）/
-jj_amount（board_amt），pre_percent=None → 分母=代码口径 limit（与 WzsLinker
-昨涨停行 pre_percent=limit 数学等价）。
+roster 消费字段 = jj_amount、first/last/max_amount（peakRatio 分母）、
+pct0925（matched 撮合终值单主链）、peakFrame/amt0920（帧指纹判据原料）。
 """
 from __future__ import annotations
 
@@ -365,18 +364,6 @@ def test_label_wiring_series_primary():
         "backend/operations/auction_trial_derive.py", encoding="utf-8").read()
 
 
-def test_derive_equivalence_row_basis_math():
-    """row_basis 等价性（2026-11-20 晚旧判据退役后保留的存续部分）：WzsLinker 昨涨停行
-    preseal=True ≡ 派生行 preseal=False（分母同为 limit；历史口径 docs 评估文档 §2.1）。"""
-    from backend.analysis.hotlist import auction_strength as AS
-    wzs = {"code": "605255", "pre_percent": 10.0}
-    wzs.update(AS.row_basis("605255", wzs))
-    drv = {"code": "605255", "pre_percent": None}
-    drv.update(AS.row_basis("605255", drv))
-    assert wzs["preseal"] is True and drv["preseal"] is False
-    assert wzs["limit"] == drv["limit"] == 10.0
-
-
 def test_derive_amt0920():
     """amt0920（2026-11-23 用户需求：实时过程表「20分后委买额」列原料）＝09:20 撤单
     截止后首个观测帧委买额（观测值）；09:20 前无帧→None 不补 0。"""
@@ -609,205 +596,11 @@ def test_derive_end_time_capped_at_match():
     assert rows2["605255"]["end_time"] == "09:16:10"
 
 
-# ── 竞价形态原料（2026-11-20 晚用户裁决 absorb 判据）──
+# ── pctGap 末帧撑价披露 ──
 
 
-def _absorb_doc():
-    """002771 真视通 11-20 承接型缩微样板：涨停竞价 → 09:24:05 首破涨停幅
-    （打开）→ 委买不撤反增 → 竞价额末段爆量 → 撮合 +1.04。
-    2026-11-21 形态全集：委买增量忠实锚点额委同向齐增（真 002771 amtTail/
-    zlTailGain=2.58）——09:22 委买 4.2e7→末帧 6.9e7 增 2.7e7，比值 6.6/2.7=2.44
-    贴近正例锚（washRatio 披露语义；原夹具增 1.0e7 比值 6.6 属额独涨形态）。"""
-    t0 = _dt.datetime(2026, 11, 17, 9, 19, tzinfo=_TZ).timestamp()
-    return {"_id": "2026-11-17", "ticks": [
-        _tick(t0, [{"s": "605999", "bidding_pct": 10.01, "bidding_amount": 2.9e7,
-                    "zt_buy_amount": 5.2e7}]),                                     # 09:19:00
-        _tick(t0 + 180, [{"s": "605999", "bidding_pct": 10.01, "bidding_amount": 4.8e7,
-                          "zt_buy_amount": 4.2e7}]),                               # 09:22:00
-        _tick(t0 + 305, [{"s": "605999", "bidding_pct": 9.87, "bidding_amount": 5.3e7,
-                          "zt_buy_amount": 4.7e7}]),                               # 09:24:05 首破
-        _tick(t0 + 360, [{"s": "605999", "bidding_pct": 2.99, "bidding_amount": 1.14e8,
-                          "zt_buy_amount": 6.9e7}]),                               # 09:25:00
-    ]}
-
-
-def test_derive_absorb_inputs(monkeypatch):
-    rows, state = M.derive_trial_rows_from_series(
-        FakeSeriesDb(_absorb_doc(), {"605999": {"code": "605999", "plate": "国产算力"}},
-                     matched={"605999": {"pct": 1.04, "price": 14.53,
-                                         "amount": 1.14e8, "turnover": 4.59}}), "2026-11-17")
-    r = rows["605999"]
-    assert r["maxBidPct"] == 10.01
-    assert r["openTs"] == "09:24:05" and r["openZlAmount"] == 4.7e7
-    # head=09:19→09:22 增 1.9e7；tail=09:22→末帧 增 6.6e7 → 3.47 倍
-    assert r["amtAccel"] == (1.14e8 - 4.8e7) / (4.8e7 - 2.9e7)
-    assert r["amtTail"] == 1.14e8 - 4.8e7
-    # strength 判定（单源）：dd=(4.7e7-6.9e7)负→0≤10 + acc 3.47≥2 + 1.04>-2
-    # + washRatio 6.6e7/2.7e7=2.44 披露（贴近正例锚 2.58）→ absorb
-    from backend.analysis.hotlist.auction_strength import form_tag, row_basis
-    rr = {**r, **row_basis("605999", r)}
-    assert rr["formTag"] if False else form_tag(rr) == "absorb"
-
-
-def test_derive_flee_inputs_no_break():
-    """600156-11-20 撤退型缩微：竞价锁死 10% 从未跌破 + 委买 8.6e7→1.8e7 撤 79%
-    + 竞价额全 0（无承接）→ openTs=None（撮合瞬间打开）→ 全窗 dd → flee。"""
-    t0 = _dt.datetime(2026, 11, 17, 9, 15, 3, tzinfo=_TZ).timestamp()
-    doc = {"_id": "2026-11-17", "ticks": [
-        _tick(t0, [{"s": "605998", "bidding_pct": 10.0, "bidding_amount": 0.0,
-                    "zt_buy_amount": 8.6e7}]),
-        _tick(t0 + 120, [{"s": "605998", "bidding_pct": 10.0, "bidding_amount": 0.0,
-                          "zt_buy_amount": 3.8e7}]),                               # 09:17
-        _tick(t0 + 253, [{"s": "605998", "bidding_pct": 10.0, "bidding_amount": 0.0,
-                          "zt_buy_amount": 1.8e7}]),                               # 09:19:16 断流
-    ]}
-    rows, _ = M.derive_trial_rows_from_series(
-        FakeSeriesDb(doc, {"605998": {"code": "605998", "plate": "化工"}},
-                     matched={"605998": {"pct": -8.2, "price": 8.17,
-                                         "amount": None, "turnover": None}}), "2026-11-17")
-    r = rows["605998"]
-    assert r["openTs"] is None and r["openZlAmount"] is None
-    assert r["maxBidPct"] == 10.0 and r["amtAccel"] is None   # head=0 不伪装倍数
-    from backend.analysis.hotlist.auction_strength import form_tag, row_basis
-    rr = {**r, **row_basis("605998", r)}
-    assert form_tag(rr) == "flee"
-
-
-def test_open_event_unit():
-    f = M._open_event
-    assert f({"09:24:05": 9.87, "09:23:00": 10.01}, {"09:24:05": 4.7e7}, 10.0) == ("09:24:05", 4.7e7)
-    assert f({"09:23:00": 10.01}, {}, 10.0) == (None, None)          # 全程未破
-    # 打开=曾涨停之后的首破：首帧即低于涨停、拉升封板再破 → openTs 记封板后首破
-    #（非首帧；从未封板 → (None,None)，与 form_tag 层 maxBidPct 曾涨停判据一致）
-    assert f({"09:16:10": 9.5, "09:18:00": 10.01, "09:24:00": 9.8},
-             {"09:24:00": 1e7}, 10.0) == ("09:24:00", 1e7)
-    assert f({"09:15:00": 7.0, "09:19:00": 10.01, "09:24:05": 9.87},
-             {"09:24:05": 4.7e7}, 10.0) == ("09:24:05", 4.7e7)
-    # ST 5cm 探测盲区：lim=10 下 pct 5.1 从未达 floor → 从未封板 → (None,None)
-    #（form_tag 层 maxBidPct(5.1)<lim×0.99 同判 None，两层一致，derive 不猜 ST）
-    assert f({"09:20:00": 5.1}, {"09:20:00": 1e7}, 10.0) == (None, None)
-
-
-def test_amt_accel_unit():
-    f = M._amt_accel_ratio
-    assert f({"09:19:00": 2.9e7, "09:22:00": 4.8e7, "09:24:00": 1.14e8}) == (
-        (1.14e8 - 4.8e7) / 1.9e7, 6.6e7)
-    assert f({"09:19:00": 0.0, "09:22:00": 0.0, "09:24:00": 0.0}) == (None, 0.0)  # 无承接
-    assert f({"09:22:00": 5e7}) == (None, None)                                    # 帧缺
-    assert f({"09:19:00": 3e7, "09:22:00": 2e7, "09:24:00": 9e7}) == (None, 7e7)   # head<0
-
-
-# ── 骗炮形态守卫原料（2026-11-21 用户裁决形态全集阶段 1）──
-
-
-def test_zl_max_drawdown_unit():
-    f = M._zl_max_drawdown
-    # 002420 两段结构缩微：5.95 亿峰值 → 阴撤 5.56 亿 → 瞬撤 3300 万（mdd≈94.5）
-    seq = {"09:15:14": 5.95e8, "09:18:00": 5.56e8, "09:20:00": 3.3e7, "09:24:00": 3.35e7}
-    assert abs(f(seq) - (5.95e8 - 3.3e7) / 5.95e8 * 100) < 1e-9
-    # 撤了再挂锯齿：端点撤幅小（末帧≈峰值）但峰→谷大回撤（saw 披露原料）
-    assert f({"09:16:00": 1e8, "09:18:00": 2e7, "09:22:00": 9.5e7}) == 80.0
-    assert f({"09:16:00": 1e8, "09:22:00": 1.2e8}) == 0.0   # 单边加单无回撤
-    assert f({}) is None                                     # 空时间线不伪装
-    assert f({"09:16:00": 0.0}) is None                      # 峰值≤0 不可判
-
-
-def test_zl_tail_gain_unit():
-    f = M._zl_tail_gain
-    # 002771 型：09:22 委买 4.2e7 → 末帧 6.9e7 增 2.7e7（对倒比值分母）
-    assert f({"09:19:00": 5.2e7, "09:22:00": 4.2e7, "09:25:00": 6.9e7}) == 2.7e7
-    # ≤0 保留原值不伪装（委买不增=卖压主导语义，strength washRatio 披露）
-    assert f({"09:22:00": 5e7, "09:25:00": 4e7}) == -1e7
-    assert f({"09:22:00": 5e7, "09:25:00": 5e7}) == 0.0
-    assert f({"09:16:00": 5e7}) is None                      # 末帧≤09:22 末段窗无观测
-    assert f({"09:23:00": 5e7}) is None                      # 09:22 前无帧不配对
-    assert f({}) is None
-
-
-def test_pct_tail_delta_unit():
-    f = M._pct_tail_delta
-    # 002771 实录缩微：09:23 仍涨停 10.01 → 09:24:05 打开 → 末帧 1.04（-8.97，
-    # 打开落差主导——正例锚最负，披露不硬判的统计依据）
-    seq = {"09:23:01": 10.01, "09:24:05": 9.87, "09:25:00": 1.04}
-    assert abs(f(seq) - (1.04 - 10.01)) < 1e-9
-    assert f({"09:23:00": 5.0, "09:24:30": 6.2}) == pytest.approx(1.2)  # 末段回升正差
-    assert f({"09:22:00": 10.0}) is None                     # 09:23 后无帧→None
-    assert f({}) is None
-    assert f({"09:24:00": 7.0}) == 0.0                       # 单帧首尾同值=真 0
-
-
-def test_derive_guard_inputs_saw_slope_wash():
-    """锯齿/阴跌/对倒原料逐股聚合 + state 计数（缺帧 None 不伪装）。"""
-    t0 = _dt.datetime(2026, 11, 17, 9, 15, tzinfo=_TZ).timestamp()
-
-    def ts(hm):
-        h, m, s = (int(x) for x in hm.split(":"))
-        return _dt.datetime(2026, 11, 17, h, m, s, tzinfo=_TZ).timestamp()
-
-    doc = {"_id": "2026-11-17", "ticks": [
-        # 605997 锯齿型：峰 1e8 → 谷 2e7 → 挂回 9.5e7（端点小撤幅，mdd=80）
-        _tick(ts("09:16:00"), [{"s": "605997", "bidding_pct": 10.01,
-                                "bidding_amount": 1e7, "zt_buy_amount": 1e8}]),
-        _tick(ts("09:18:00"), [{"s": "605997", "bidding_pct": 10.01,
-                                "bidding_amount": 2e7, "zt_buy_amount": 2e7}]),
-        _tick(ts("09:22:00"), [{"s": "605997", "bidding_pct": 10.01,
-                                "bidding_amount": 3e7, "zt_buy_amount": 4e7}]),
-        _tick(ts("09:23:30"), [{"s": "605997", "bidding_pct": 9.0,
-                                "bidding_amount": 4e7, "zt_buy_amount": 9.5e7}]),
-        _tick(ts("09:25:00"), [{"s": "605997", "bidding_pct": 8.0,
-                                "bidding_amount": 5e7, "zt_buy_amount": 9.5e7}]),
-        # 605996 缺帧型：仅 09:22 前一帧（09:23 后无 pct 帧、无 09:22 锚）
-        _tick(ts("09:16:00"), [{"s": "605996", "bidding_pct": 10.01,
-                                "bidding_amount": 1e7, "zt_buy_amount": 5e7}]),
-    ]}
-    rows, state = M.derive_trial_rows_from_series(
-        FakeSeriesDb(doc, {"605997": {"plate": "机器人"}, "605996": {"plate": "机器人"}}),
-        "2026-11-17")
-    r = rows["605997"]
-    assert r["zlMaxDrawdown"] == 80.0
-    assert r["zlTailGain"] == 9.5e7 - 4e7          # 09:22→末帧增量
-    assert r["pctTailDelta"] == 8.0 - 9.0          # 09:23:30 首帧→末帧（阴跌 -1）
-    r2 = rows["605996"]
-    assert r2["zlMaxDrawdown"] == 0.0              # 单帧无回撤=真 0
-    assert r2["zlTailGain"] is None                # 09:22 前无锚帧不配对
-    assert r2["pctTailDelta"] is None              # 09:23 后无帧
-    assert state["zlTimelineN"] == 2 and state["zlTailGainN"] == 1
-    assert state["pctTailN"] == 1
-
-
-def test_derive_guard_inputs_historical_none():
-    """历史日形态（11-19 前 bidding_amount 未启用）：amtAccel/amtTail=None，
-    zl/pct 时间线在场仍可算（washRatio 披露原料；硬判守卫仅 thin 用既有字段）。"""
-    rows, state = M.derive_trial_rows_from_series(
-        FakeSeriesDb(_doc(), _mbl_rows()), "2026-11-17")
-    r = rows["605255"]
-    assert r["amtAccel"] is None                   # _doc 无 09:19/09:22 锚帧
-    assert "zlMaxDrawdown" in r and "zlTailGain" in r and "pctTailDelta" in r
-
-
-# ── 纯排单指纹 / pctGap / 打开后回抽原料（2026-11-21 五样本登记候选 7/8/9）──
-
-
-def test_amt_all_zero_unit():
-    f = M._amt_all_zero
-    assert f({}) is None                                   # 无帧（历史日未启用）不硬判
-    assert f({"09:16:00": None}) is None                   # 仅缺值帧
-    assert f({"09:16:00": 0.0, "09:17:00": 0.0}) is True   # 全 0=排单表演指纹
-    assert f({"09:16:00": 0.0, "09:17:00": 5e5}) is False  # 涨停价有成交
-
-
-def test_pct_low_after_open_unit():
-    f = M._pct_low_after_open
-    seq = {"09:19:00": 10.01, "09:24:05": 9.87, "09:24:42": 1.07, "09:25:05": 2.55}
-    assert f(seq, "09:24:05") == 1.07   # 打开后最低（002579 型二次崩塌）
-    assert f(seq, "09:26:00") is None   # 打开时刻晚于全部帧
-    assert f(seq, None) is None         # 未打开
-    assert f({}, "09:20:00") is None    # 无帧
-
-
-def test_amt_all_zero_and_pct_gap_fields():
-    """五样本登记候选 8/9 行级披露：amtAllZero（竞价额全 0=纯排单指纹）+
-    pctLastTick/pctGap（掉池股末帧撑价 vs 撮合终值落差）；pct0925 缺 →
+def test_pct_gap_fields():
+    """pctLastTick/pctGap（掉池股末帧撑价 vs 撮合终值落差）；pct0925 缺 →
     pctGap None（pctLastTick 仍在），不伪装。"""
     t0 = _dt.datetime(2026, 11, 17, 9, 15, 3, tzinfo=_TZ).timestamp()
     doc = {"_id": "2026-11-17", "ticks": [
@@ -823,84 +616,12 @@ def test_amt_all_zero_and_pct_gap_fields():
                                          "amount": None, "turnover": None}}),
         "2026-11-17")
     r = rows["605997"]
-    assert r["amtAllZero"] is True
     assert r["pctLastTick"] == 10.0
     assert r["pctGap"] == pytest.approx(10.0 - (-8.2))    # 末帧撑价假象 18.2pp
-    assert state["amtAllZeroN"] == 1
     # 撮合终值缺（无 matched）→ pctGap None；pctLastTick 仍在
     rows2, _ = M.derive_trial_rows_from_series(FakeSeriesDb(doc, mbl), "2026-11-17")
     assert rows2["605997"]["pctGap"] is None
     assert rows2["605997"]["pctLastTick"] == 10.0
-    # 有成交（absorb 夹具）→ amtAllZero=False，不进纯排单计数
-    rows3, state3 = M.derive_trial_rows_from_series(
-        FakeSeriesDb(_absorb_doc(), {"605999": {"code": "605999", "plate": "国产算力"}},
-                     matched={"605999": {"pct": 1.04, "price": 14.53,
-                                         "amount": 1.14e8, "turnover": 4.59}}),
-        "2026-11-17")
-    assert rows3["605999"]["amtAllZero"] is False
-    assert state3["amtAllZeroN"] == 0
-
-
-def test_diagnosis_variant_row_002579():
-    """诊断脚本变体行（002579-11-20 缩微）：打开后最低 1.07（二次崩塌）→
-    末帧 2.55 回抽 rebound=+1.48；对照 pctTailDelta=+1.48 被撮合回抽污染的
-    失真——两变体同值但语义相反（rebound 用打开后最低点，ptd 用 09:23 端点）。"""
-    from backend.operations.diagnose_auction_disclosure_variants import variant_row
-    r = {"code": "002579", "bk_name": "PCB", "openTs": "09:16:20",
-         "pctLastTick": 2.55, "pctTailDelta": 1.479, "amtAccel": None,
-         "amtTail": 3.764e7, "amtAllZero": False, "pct0925": 2.55,
-         "pctGap": 0.0, "zlMaxDrawdown": 96.3, "formTag": None}
-    pct_tl = {"09:15:03": 10.02, "09:17:26": 3.70, "09:24:42": 1.07, "09:25:05": 2.55}
-    v = variant_row(r, pct_tl)
-    assert v["pctLowAfterOpen"] == 1.07
-    assert v["rebound"] == pytest.approx(2.55 - 1.07)
-    # 002077 对照：无回抽（最低=末帧）→ rebound=0
-    r2 = {"code": "002077", "bk_name": "先进封装", "openTs": "09:18:30",
-          "pctLastTick": 4.13, "pctTailDelta": None, "amtAccel": None,
-          "amtTail": 0.0, "amtAllZero": False, "pct0925": -2.48,
-          "pctGap": 6.61, "zlMaxDrawdown": 95.4, "formTag": None}
-    pct_tl2 = {"09:19:00": 5.78, "09:19:57": 4.13}
-    v2 = variant_row(r2, pct_tl2)
-    assert v2["pctLowAfterOpen"] == 4.13 and v2["rebound"] == 0.0
-
-
-def test_pct_rebound_field():
-    """兜底判据原料（2026-11-21 用户裁决，002579 一进二锚）：行级
-    pctRebound=末帧 tick pct−打开事件后 pct 最低点；002579 缩微：打开
-    09:16:20 → 最低 1.07（二次崩塌）→ 末帧 2.55 → rebound=1.48；002077 缩微
-    （最低=末帧无回抽）→ 0.0；未打开 → None。"""
-    t0 = _dt.datetime(2026, 11, 17, 9, 15, 3, tzinfo=_TZ).timestamp()
-    doc = {"_id": "2026-11-17", "ticks": [
-        _tick(t0, [{"s": "605996", "bidding_pct": 10.02, "bidding_amount": 1.2e7,
-                    "zt_buy_amount": 1.4e7}]),                                # 09:15:03
-        _tick(t0 + 80, [{"s": "605996", "bidding_pct": 9.86, "bidding_amount": 1.1e7,
-                         "zt_buy_amount": 1.1e7}]),                           # 09:16:23 打开
-        _tick(t0 + 145, [{"s": "605996", "bidding_pct": 3.70, "bidding_amount": 6e6,
-                          "zt_buy_amount": 6e6}]),                            # 09:17:28 阴跌
-        _tick(t0 + 200, [{"s": "605996", "bidding_pct": 6.41, "bidding_amount": 9.8e6,
-                          "zt_buy_amount": 9.8e6}]),                          # 09:18:23 回抽
-        _tick(t0 + 240, [{"s": "605996", "bidding_pct": 1.07, "bidding_amount": 2.0e7,
-                          "zt_buy_amount": 8e6}]),                            # 09:19:03 二次崩塌（最低）
-        _tick(t0 + 300, [{"s": "605996", "bidding_pct": 2.55, "bidding_amount": 4.7e7,
-                          "zt_buy_amount": 1e7}]),                            # 09:20:03 末帧（回抽）
-    ]}
-    rows, _ = M.derive_trial_rows_from_series(
-        FakeSeriesDb(doc, {"605996": {"code": "605996", "plate": "PCB"}},
-                     matched={"605996": {"pct": 2.55, "price": 12.48,
-                                         "amount": 4.7e7, "turnover": 0.9}}),
-        "2026-11-17")
-    r = rows["605996"]
-    assert r["openTs"] == "09:16:23"
-    assert r["pctLastTick"] == 2.55 and r["pctRebound"] == pytest.approx(2.55 - 1.07)
-    # 未打开 → pctRebound None（flee 主门夹具 605998 型无打开事件）
-    rows2, _ = M.derive_trial_rows_from_series(
-        FakeSeriesDb({"_id": "2026-11-17", "ticks": [
-            _tick(t0, [{"s": "605995", "bidding_pct": 10.0, "bidding_amount": 0.0,
-                        "zt_buy_amount": 5e7}])]},
-            {"605995": {"code": "605995", "plate": "化工"}},
-            matched={"605995": {"pct": -8.2, "price": 8.17,
-                                "amount": None, "turnover": None}}), "2026-11-17")
-    assert rows2["605995"]["pctRebound"] is None
 
 
 def test_peak_frame_features_20261121():
@@ -969,7 +690,9 @@ def test_load_trial_rows_live_window_no_freeze(monkeypatch):
     """当日窗口未闭合（09:35 前）不冻结：每次读实时派生（09:25-09:35 定格期值仍新鲜）。"""
     monkeypatch.setattr(M, "_shanghai_now",
                         lambda: _dt.datetime(2026, 11, 17, 9, 20, tzinfo=_TZ))
-    db = FakeSeriesDb(_doc(), _mbl_rows())
+    # 终值档在场才冻结（_freeze_due 输入闭合门，WIP 合同）
+    db = FakeSeriesDb(_doc(), _mbl_rows(),
+                      matched={"605255": {"pct": 6.0, "price": 10.6}})
     rows, meta = M.load_trial_rows(db, "2026-11-17")
     assert rows and "frozen" not in meta and "freezeError" not in meta
     assert db["kpl_auction_trial_frozen"].find_one({"_id": "2026-11-17"}) is None
@@ -995,7 +718,9 @@ def test_load_trial_rows_freeze_after_stream_quiet(monkeypatch):
     09:25:30 地板前/流活跃不冻结；静默 ≥15s 秒级冻结。"""
     now = _dt.datetime(2026, 11, 17, 9, 25, 45, tzinfo=_TZ)
     monkeypatch.setattr(M, "_shanghai_now", lambda: now)
-    db = FakeSeriesDb(_doc(), _mbl_rows())
+    # 终值档在场才冻结（_freeze_due 输入闭合门，WIP 合同）
+    db = FakeSeriesDb(_doc(), _mbl_rows(),
+                      matched={"605255": {"pct": 6.0, "price": 10.6}})
     # 09:25:45 且流活跃（末帧 5s 前）→ 不冻结（等终值帧落档窗口）
     db["kpl_bidding_series"].update_one(
         {"_id": "2026-11-17"}, {"$set": {"last_ts": now.timestamp() - 5}})

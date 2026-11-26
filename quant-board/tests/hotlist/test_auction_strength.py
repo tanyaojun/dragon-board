@@ -2,11 +2,11 @@
 """竞价试盘强度第三源（auction_strength）测试（TDD 先红后绿；零 jev 零网络零生产写）。
 
 覆盖（预登记 auction-leader-trial-strength-source-preregistration-20261115）：
-- 纯函数：board_amt 求和（缺值按 0）、board_tier 五档边界、jj_ratio 分母、fnum；
-- row_basis 单源（下沉）（limit/ST 探测/preseal）与 posture/tier_jj 边界；
+- 纯函数：board_amt 求和（缺值按 0）、boardOpenMean 聚合、fnum；
+- mbl_in_pool 在池谓词与 peak_ratio 排序键边界；
 - trial_strength_roster：root 映射全链（direct>bridge>hist）→ 门链
-  （ST×MBL 在池×板块均值×中热额档 1-5亿×帧指纹硬剔六条 §19-§20）→
-  peakRatio 升序每板前三（§17 裁决③）；
+  （ST×在池×板块均值×中热额档 1-5亿×金额地板×帧指纹硬剔四条）→
+  peakRatio 升序每板前三；
 - 软上限截断记账；fail-visible（trial 缺→整源缺席不阻断、未映射排除、无合格→0）。
 """
 from __future__ import annotations
@@ -82,25 +82,7 @@ def _seed_tree(db, board, codes):
         "batchDate": "2026-10-25", "stocks": [{"code": c} for c in codes]}
 
 
-def _row(jj_percent=7.0, jj_amount=3e7, first=1e7, last=5e6, **kw):
-    # 2026-11-20 裁决：roster 强度输入=窗内竞价观测涨幅（percent 末帧）；
-    # 夹具参数名沿用历史 jj_percent，值同喂 percent（观测）与 jj_percent（开盘
-    # 涨幅语义独立，roster 不再读）；kw 可覆写构造「观测≠开盘」分离场景。
-    r = {"percent": jj_percent, "jj_percent": jj_percent, "jj_amount": jj_amount,
-         "first_amount": first, "last_amount": last,
-         "start_time": "09:15:00", "end_time": "09:20:11"}
-    if jj_percent is None:
-        r.pop("jj_percent")
-        r.pop("percent")
-    if first is None:
-        r.pop("first_amount")
-    if last is None:
-        r.pop("last_amount")
-    r.update(kw)
-    return r
-
-
-# ── 纯函数：fnum / row_basis ─────────────────────────────────────────────
+# ── 纯函数：fnum ──────────────────────────────────────────────
 
 def test_fnum():
     assert AS.fnum("12.5") == 12.5
@@ -116,37 +98,23 @@ def test_fnum_non_finite_to_none():
     assert AS.fnum("nan") is None
 
 
-def test_row_basis_st_probe_and_preseal():
-    b = AS.row_basis("600100", {"pre_percent": 10.0})
-    assert b["limit"] == 10.0 and b["preseal"] is True
-    b = AS.row_basis("600100", {"pre_percent": 5.0})   # ST 探测（昨涨停 5% 板）
-    assert b["limit"] == 5.0 and b["preseal"] is True
-    b = AS.row_basis("300100", {})
-    assert b["limit"] == 20.0 and b["preseal"] is False
-    b = AS.row_basis("600100", {"pre_percent": 3.0})
-    assert b["limit"] == 10.0 and b["preseal"] is False
-
-
-# ── roster：form_tag 形态判据选龙（2026-11-20 晚用户裁决，旧判据退役）──────
+# ── roster：第三源选龙资格链 ─────────────────────────────
 
 def _crow(code, tag="absorb", board=None, **kw):
-    """候选行夹具：tag→form_tag 原料自动配齐（tag 仅披露，不再决定入选）；
-    kw 覆写任意字段。默认值满足新门链（2026-11-21 旧方案复活）：
-    pct0925=6.0（60%→mid50_95）+ jj_amount=1e8（单股板 Σ=中热档）
-    + mbl_terminal 在池。lock：pct0925=9.0（90% 甜区）+大委买额。
-    flee：pct0925=-8.2（low 档，新门下也挡外）。none：pct0925 缺位。"""
-    base = {"maxBidPct": 10.01, "openZlAmount": 4.7e7, "max_amount": 5.8e7,
-            "last_amount": 6.0e7, "pct0925": 6.0, "amtAccel": 3.5,
+    """候选行夹具：kw 覆写任意字段。默认值满足门链：
+    pct0925=6.0 + jj_amount=1e8（单股板 Σ=中热档）+ 在池至撮合。
+    lock：pct0925=10.0+大委买额；flee：pct0925=-8.2（均值门下也挡外）；
+    none：pct0925 缺位。tag 仅夹具变体标记，不参与判据。"""
+    base = {"max_amount": 5.8e7, "last_amount": 6.0e7, "pct0925": 6.0,
             "jj_amount": 1e8, "percent": 5.0,
-            # 默认 MBL 在池终值（生产合格股两日全 mbl_terminal，夹具与
-            # 真实分布一致）；门禁专项测试用 kw 覆写 tencent_open/None
+            # 开盘涨幅来源默认 mbl_terminal；来源专项测试用 kw 覆写 tencent_open
             "open0925Src": "mbl_terminal",
-            # §22 在池终值门默认在池至撮合；掉池专项用 kw 覆写早退时刻
+            # §22 在池门默认在池至撮合；掉池专项用 kw 覆写早退时刻
             "end_time": "09:25:00"}
     if tag == "lock":
         base.update(pct0925=10.0, last_amount=2.3e8)
     elif tag == "flee":
-        base.update(openZlAmount=None, pct0925=-8.2, amtAccel=None, last_amount=1.8e7)
+        base.update(pct0925=-8.2, last_amount=1.8e7)
     elif tag == "none":
         base.pop("pct0925")
     base.update(kw)
@@ -167,8 +135,8 @@ def _form_fixture(db, spec):
 
 
 def test_roster_absorb_and_lock_selected():
-    """新门链（2026-11-21 裁决②）：中热额档+peakRatio 板内 top3 排序选股；
-    form 仅披露（lock/flee/none 不挡，排名靠 peakRatio）。"""
+    """门链：中热额档+peakRatio 板内 top3 排序选股（lock/flee/none 不挡，
+    排名靠 peakRatio）。"""
     db = FakeDb()
     rows = _form_fixture(db, [
         ("600101", "absorb", "机器人"),
@@ -181,7 +149,6 @@ def test_roster_absorb_and_lock_selected():
     # 升序（裁决③）：600103(10) 板内第1、600100(344.8) 板内第4 被 cap
     assert state["selectedN"] == 4 and state["perBoardCappedN"] == 1
     assert out[0]["code"] == "600103" and out[0]["trialStrength"]["peakRatio"] == 10.0
-    assert out[0]["trialStrength"]["formTag"] is None   # form 仅披露照样出榜
 
 
 def test_roster_state_bson_encodable_no_none_key():
@@ -200,8 +167,7 @@ def test_roster_state_bson_encodable_no_none_key():
 
 
 def test_roster_sorted_by_peak_ratio():
-    """新排序键（2026-11-21 裁决②③）：peakRatio=竞价成交额/峰值额×100
-    升序（板内 top3）；jjtier/jjRatio 降级披露字段。"""
+    """排序键：peakRatio=竞价成交额/峰值额×100 升序（板内 top3）。"""
     db = FakeDb()
     rows = _form_fixture(db, [
         ("600101", "absorb", "机器人", {"max_amount": 5.8e7}),  # ratio 172.4
@@ -213,12 +179,10 @@ def test_roster_sorted_by_peak_ratio():
     assert [r["code"] for r in out] == ["600102", "600101", "600100"]  # 升序 top3
     assert state["perBoardCappedN"] == 1   # 600103(689.7) 板内第4 cap
     assert out[0]["trialStrength"]["peakRatio"] == 10.0
-    # jjtier 降级披露照算（对照口径）
-    assert all("jjtier" in r["trialStrength"] for r in out)
 
 
-def test_roster_max_total_truncation_absorb_priority():
-    """软上限截断：jjRatio 全局降序保留（旧 form 优先级退役）。"""
+def test_roster_max_total_truncation():
+    """软上限截断：peakRatio 全局升序保留。"""
     db = FakeDb()
     rows = _form_fixture(db, [
         ("600101", "absorb", "机器人", {"max_amount": 5.8e7}),
@@ -312,29 +276,14 @@ def test_assign_root_boards_hist_no_cross_date_overwrite():
     assert [r["board"] for r in rows] == ["桥板", "历史板", "历史板"]
 
 
-def test_roster_st_name_fix_form_tag():
-    """ST 名称补正 limit=5 单源：ST 股撤幅超限 flee 被剔、对照股 absorb 入选。"""
-    db = FakeDb()
-    _seed_tree(db, "机器人", ["600100", "600101"])
-    db["stock_names"].docs["600100"] = {"code": "600100", "name": "ST某某"}
-    db["stock_names"].docs["600101"] = {"code": "600101", "name": "乙"}
-    rows = {"600100": _crow("600100", "absorb", maxBidPct=5.0, pct0925=3.0,
-                            openZlAmount=None, max_amount=1e8, last_amount=3e7,
-                            amtAccel=None),   # ST 5cm 打开 + 全窗撤 70% → flee
-            "600101": _crow("600101", "absorb")}
-    out, state = AS.trial_strength_roster(db, DATE, rows)
-    assert [r["code"] for r in out] == ["600101"]
-
-
 def test_roster_st_filtered_20261121():
-    """ST 过滤：ST 股出榜前剔除 stFilteredN 计数披露；对照非 ST 股入选
-    （新门链：lock top95 挡外，对照股改 absorb 甜区行）。"""
+    """ST 过滤：ST 股出榜前剔除 stFilteredN 计数披露；对照非 ST 股入选。"""
     db = FakeDb()
     _seed_tree(db, "机器人", ["600100", "600101"])
     db["stock_names"].docs["600100"] = {"code": "600100", "name": "*ST香雪"}
     db["stock_names"].docs["600101"] = {"code": "600101", "name": "盛剑科技"}
     rows = {"600100": _crow("600100", "lock"),          # ST → 剔除（先于门链）
-            "600101": _crow("600101", "absorb")}        # 非ST 甜区 → 入选
+            "600101": _crow("600101", "absorb")}        # 非ST → 入门链
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert [r["code"] for r in out] == ["600101"]
     assert state["stFilteredN"] == 1
@@ -373,8 +322,7 @@ def test_roster_negative_max_total_clamped():
 
 
 def test_roster_nan_row_excluded_not_misincluded():
-    """NaN 终值 → jjtier/jjRatio 披露 None（不伪装），排序不受影响照常入选
-    （2026-11-21 裁决②：涨幅率退役出排序键，NaN 只降披露）。"""
+    """NaN 终值 → 不进板块均值聚合，排序不受影响照常入选。"""
     db = FakeDb()
     _seed_tree(db, "机器人", ["600100", "600101", "600102"])
     rows = {"600100": _crow("600100", "absorb"),
@@ -384,24 +332,23 @@ def test_roster_nan_row_excluded_not_misincluded():
     # 升序 3 股板全入（无 cap）：600101(344.8) 垫底末位
     assert [r["code"] for r in out] == ["600100", "600102", "600101"]
     nan_row = [r for r in out if r["code"] == "600102"][0]["trialStrength"]
-    assert nan_row["jjtier"] is None and nan_row["jjRatio"] is None
     assert nan_row["peakRatio"] == 172.41
 
 
 # ── 分层出榜（2026-11-20 任务 C）：终值口径/过程口径 ──────────────────────
 
 def test_roster_terminal_caliber_universe():
-    """终值口径榜：宇宙=pct0925 在场子集；form_tag 在终值上判定；掉池股有终值行即保留。"""
+    """终值口径榜：宇宙=pct0925 在场子集（MBL 覆盖 + 腾讯补源）；掉池股由在池门判。"""
     db = FakeDb()
     rows = _form_fixture(db, [
-        ("600100", "absorb", "机器人"),                                  # 有终值 → 甜区合格
+        ("600100", "absorb", "机器人"),                                  # 有终值 → 板块均值合格
         ("600101", "absorb", "机器人", {"pct0925": None}),              # 无终值 → 缺位挡外
-        ("600102", "lock", "国产算力", {"jj_amount": 3e8}),              # 拢合涨停 → top95 挡外
+        ("600102", "lock", "国产算力", {"jj_amount": 3e8}),              # 拢合涨停：涨幅不参与判据，照常入宇宙
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
     assert state["caliber"] == "terminal"
     assert state["terminalUniverseN"] == 2 and state["terminalExcludedN"] == 1
-    # 甜区门退役：600102 lock（ratio 517）反而排前，涨幅不参与选股
+    # 甜区门退役：600102 lock 照常入选；peakRatio 升序 600100(172)<600102(517)
     assert [r["code"] for r in out] == ["600100", "600102"]
     assert out[0]["trialStrength"]["peakRatio"] == 172.41   # 升序
     assert all(r["trialStrength"]["caliber"] == "terminal" for r in out)
@@ -432,254 +379,29 @@ def test_roster_bad_caliber_raises():
         AS.trial_strength_roster(FakeDb(), DATE, {}, caliber="bogus")
 
 
-# ── 竞价形态三分类（2026-11-20 晚用户裁决：002771 承接型=真竞价龙头买入标的；
-# 掉池不作判据仅披露；先打标不改选股行为，接入待验收）──
+# ── 在池门（§22）与开盘涨幅来源披露 ─────────────────────────────
 
-
-def _frow(**kw):
-    r = {"limit": 10.0, "pct0925": 1.04, "maxBidPct": 10.01,
-         "openZlAmount": 4.7e7, "max_amount": 5.8e7, "last_amount": 6.0e7,
-         "amtAccel": 3.5}
-    r.update(kw)
-    return r
-
-
-def test_form_tag_absorb():
-    assert AS.form_tag(_frow()) == "absorb"          # 002771 样板：全条件满足
-
-
-def test_form_tag_lock():
-    assert AS.form_tag(_frow(pct0925=10.0)) == "lock"        # 撮合=涨停价
-    assert AS.form_tag(_frow(pct0925=9.92)) == "lock"        # ≥lim×0.99 锁死
-
-
-def test_form_tag_lock_drawdown_guard_20261121():
-    """撤单塔方守卫（2026-11-21 用户裁决，阈值锚=002420 11-20 天地板反例）：
-    撮合涨停但全窗撤幅>50% → flee（002420：5.95亿排单瞬擞 94.4% 伪装锁死）；
-    603324 真封单撤 20.2% 保持 lock；dd 缺（时间线缺）不硬剔维持 lock。"""
-    # 002420 缩微样板：撮合 9.97 涨停 + 全窗峰值 5.95亿 → 末帧 3348万（撒 94.4%）
-    assert AS.form_tag(_frow(pct0925=9.97, openZlAmount=None,
-                             max_amount=5.9551e8, last_amount=3.348e6)) == "flee"
-    # 603324 样板：max 2.87亿 → last 2.29亿（撒 20.2%）→ lock
-    assert AS.form_tag(_frow(pct0925=10.0, openZlAmount=None,
-                             max_amount=2.87e8, last_amount=2.29e6 * 100)) == "lock"
-    # 边界：恰好 50% → lock（守卫只剔塔方）
-    assert AS.form_tag(_frow(pct0925=10.0, openZlAmount=None,
-                             max_amount=2e8, last_amount=1e8)) == "lock"
-    # dd 不可判（max_amount 缺）→ 维持 lock（确认信号，不硬判）
-    assert AS.form_tag(_frow(pct0925=10.0, openZlAmount=None,
-                             max_amount=None)) == "lock"
-
-
-def test_form_tag_flee_windows():
-    # 竞价期未打开（openZl 缺）→ 全窗峰值：600156-11-20 撤 79% → flee
-    assert AS.form_tag(_frow(openZlAmount=None, pct0925=-8.2, amtAccel=None)) == "flee"
-    # 打开后撤幅超限 → flee
-    assert AS.form_tag(_frow(openZlAmount=4.7e7, last_amount=2.0e7)) == "flee"
-    # 承接不足（acc<2）→ flee
-    assert AS.form_tag(_frow(amtAccel=1.3)) == "flee"
-    # 撮合深低开 ≤-2%（用户裁决 3）→ flee
-    assert AS.form_tag(_frow(pct0925=-2.5)) == "flee"
-
-
-def test_form_tag_none_undecidable():
-    assert AS.form_tag(_frow(maxBidPct=9.5)) is None     # 竞价未涨停（603030 型）
-    assert AS.form_tag(_frow(pct0925=None)) is None      # 终值缺（硬闸门前/掉池历史）
-    assert AS.form_tag(_frow(maxBidPct=None)) is None    # 时间线缺
-    # ST 5cm 盲区：maxBidPct 5.1 < 9.9 → None（不硬判）
-    assert AS.form_tag(_frow(maxBidPct=5.1, pct0925=4.9)) is None
-
-
-def test_form_tag_dd_none_guard():
-    # 全窗峰值缺/0 → dd None → 不满足 dd≤10 → flee（打开已确认）
-    assert AS.form_tag(_frow(openZlAmount=None, max_amount=None)) == "flee"
-
-
-# ── 骗炮形态守卫全集（2026-11-21 用户裁决；阈值锚定 docs 形态全集节）──
-
-
-def test_form_tag_lock_thin_guard_20261121():
-    """封单厚度守卫：603324 厚封单保持 lock；002420 薄单伪锁死 → flee；
-    原料缺（circulated_value 缺/≤0、last_amount 缺）不硬判维持 lock。"""
-    # 603324 缩微：封单 2.29 亿/流通 14.22 亿=16.1%（厚），全窗撤 20.2%≤50
-    thick = _frow(pct0925=10.0, openZlAmount=None, last_amount=2.29e8,
-                  max_amount=2.87e8, circulated_value=1.42e9)
-    assert AS.form_tag(thick) == "lock"
-    assert AS.form_guard_hits(thick)["thin"] is False
-    # 002420 薄单缩微：残余 3350 万/流通 21.2 亿=1.58%<2%，端点撤幅 4.3%≤50
-    #（隔离厚度守卫——端点塌方守卫不命中）→ flee
-    thin = _frow(pct0925=9.97, openZlAmount=None, last_amount=3.35e7,
-                 max_amount=3.5e7, circulated_value=2.12e9)
-    assert AS.form_tag(thin) == "flee"
-    assert AS.form_guard_hits(thin)["thin"] is True
-    # 原料缺不硬判（fail-visible 维持 lock）
-    assert AS.form_tag(_frow(pct0925=10.0, openZlAmount=None)) == "lock"            # cv 缺
-    assert AS.form_guard_hits(_frow(pct0925=10.0, openZlAmount=None))["thin"] is None
-    assert AS.form_tag(_frow(pct0925=10.0, openZlAmount=None, circulated_value=0)) == "lock"
-    assert AS.form_tag(_frow(pct0925=10.0, openZlAmount=None, circulated_value=-1)) == "lock"
-    assert AS.form_tag(_frow(pct0925=10.0, openZlAmount=None, last_amount=None,
-                             circulated_value=1e9)) == "lock"
-
-
-def test_form_tag_lock_saw_disclosure_only():
-    """锯齿降级披露（阶段 0 无区分度：11-19 000889 真 lock mdd=71.94 反例）：
-    zlMaxDrawdown 再大也不硬判，维持 lock（透传披露供积累）。"""
-    r = _frow(pct0925=10.0, openZlAmount=None, zlMaxDrawdown=95.7)
-    assert AS.form_tag(r) == "lock"
-    assert "saw" not in AS.form_guard_hits(r)     # 披露项不入硬判 hits
-
-
-def test_form_tag_absorb_wash_disclosure_only():
-    """对倒降级披露（阶段 0 无区分度：11-19 五只真承接回封股比值 4.18~8.09
-    与正例锚 002771=2.58 重叠，absorb 分支零确认伪正例）：比值再高也不硬判，
-    维持 absorb（washRatio 透传供积累）。"""
-    # 002771 缩微：amtTail 7211 万 / 委买增 2791 万 = 2.58（正例锚）
-    good = _frow(amtTail=7.2e7, zlTailGain=2.8e7)
-    assert AS.form_tag(good) == "absorb"
-    # 002579 型高比值 48.6 / 000158-11-19 型 4.18（真承接回封）→ 均不硬判
-    assert AS.form_tag(_frow(amtTail=3.76e7, zlTailGain=7.75e5)) == "absorb"
-    assert AS.form_tag(_frow(amtTail=2.88e7, zlTailGain=6.9e6)) == "absorb"
-    # 分母不增（委买减）+ 额独涨 → 披露不硬判（原拟畸高命中，阶段 0 降级）
-    assert AS.form_tag(_frow(amtTail=3e6, zlTailGain=-4e6)) == "absorb"
-    assert "wash" not in AS.form_guard_hits(_frow(amtTail=5e7))
-
-
-def test_roster_absorb_wash_ratio_disclosure():
-    """absorb 行 washRatio/zlTailGain 透传（gain>0 算比值；gain≤0/原料缺 None）。"""
+def test_roster_source_gate_removed_tencent_enters():
+    """MBL 终值门拆（2026-11-26 裁决）：腾讯补源股同链入资格门，不设来源门；
+    open0925Src 逐行披露保留（fail-visible）。src/pct0925 缺位行由口径宇宙挡外
+    （terminal caliber terminalExcludedN 披露，缺≠挡不可混）。"""
     db = FakeDb()
-    rows = _form_fixture(db, [
-        ("600101", "absorb", "机器人", {"amtTail": 7.2e7, "zlTailGain": 2.8e7}),
-        ("600104", "absorb", "机器人", {"amtTail": 3e6, "zlTailGain": -4e6}),
-        ("600105", "absorb", "机器人", {}),
-    ])
-    out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
-    by_code = {r["code"]: r["trialStrength"] for r in out}
-    assert by_code["600101"]["washRatio"] == pytest.approx(7.2e7 / 2.8e7)
-    assert by_code["600101"]["zlTailGain"] == 2.8e7
-    assert by_code["600104"]["washRatio"] is None     # gain≤0 比值不可算
-    assert by_code["600104"]["zlTailGain"] == -4e6    # 原值透传不伪装
-    assert by_code["600105"]["washRatio"] is None and by_code["600105"]["zlTailGain"] is None
-    assert "washRatio" not in by_code.get("600100", {})  # lock 行不带（分支披露）
-
-
-def test_form_tag_absorb_slope_disclosure_only():
-    """阴跌降级披露（阶段 0 无区分度：正例锚 002771 ptd=-8.97 全场最负，
-    打开落差主导）：pctTailDelta 再负也不硬判，维持 absorb。"""
-    r = _frow(pctTailDelta=-8.97)
-    assert AS.form_tag(r) == "absorb"
-    assert "slope" not in AS.form_guard_hits(r)
-
-
-def test_roster_guard_hits_and_lock_disclosure():
-    """lock 行 jjTurnover/thinRatio 透传（假一字换手分歧披露不硬判）+ 锯齿/阴跌
-    原料透传 + thin 守卫降级（封单过薄 lock→flee）。"""
-    db = FakeDb()
-    rows = _form_fixture(db, [
-        ("600101", "absorb", "机器人"),
-        ("600100", "lock", "机器人", {"last_amount": 2.29e8, "max_amount": 2.87e8,
-                                     "openZlAmount": None,
-                                     "circulated_value": 1.42e9, "jj_turnover": 1.55,
-                                     "zlMaxDrawdown": 43.2}),
-        ("600102", "lock", "机器人", {"last_amount": 3.35e7, "max_amount": 3.5e7,
-                                     "openZlAmount": None,
-                                     "circulated_value": 2.12e9, "jj_turnover": 9.9}),
-    ])
-    out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
-    # 甜区门退役：3 股板内 top3 全入；lock 披露随行透传
-    assert state["selectedN"] == 3
-    by_code = {r["code"]: r["trialStrength"] for r in out}
-    assert by_code["600100"]["formTag"] == "lock"
-    assert by_code["600100"]["jjTurnover"] == 1.55
-    assert by_code["600100"]["thinRatio"] == pytest.approx(2.29e8 / 1.42e9)
-    assert by_code["600100"]["lastAmount"] == 2.29e8
-    assert "jjTurnover" not in by_code["600101"]   # 换手披露仅 lock 行（裁决 2）
-    assert by_code["600101"]["zlMaxDrawdown"] is None   # 缺=None 不伪装
-    assert by_code["600102"]["formTag"] == "flee"   # thin 守卫降级（封单过薄 lock→flee）
-
-
-
-
-def test_limit_pct_delegates_common_limit_rules():
-    """用户裁决（2026-11-21）：涨跌停阈值禁硬编码——limit_pct 委托公共权威源
-    backend.core.limit_rules.limit_ratio（评审 N8 委托缝直测）。"""
-    from backend.core.limit_rules import limit_ratio
-    for code in ("600000", "000001", "900901", "200011", "300750",
-                 "688981", "689009", "430047", "830799", "870204", "920002"):
-        assert AS.limit_pct(code) == limit_ratio(code) * 100.0
-    assert AS.limit_pct("830799") == 30.0    # 北交所
-    assert AS.limit_pct("689009") == 20.0    # 科创板 CDR
-    assert AS.limit_pct("900901") == 10.0    # 沪 B
-
-
-
-def test_form_tag_absorb_rescue_002579():
-    """兜底判据（2026-11-21 用户裁决，002579 中京电子一进二压价吸筹锚）：
-    dd=10.53 略超 ABSORB_DD_MAX(10) + amtAccel=None（head=0）双盲区，但
-    打开后回抽 1.48 + 竞价额尾段 3764 万 → absorb；002077 反例（rebound=0/
-    tail=0）仍 flee；边界：rebound 恰 0.5 不触发、dd>11 不触发。"""
-    # 002579 缩微：打开窗 dd 10.53（openZl 1136万→末帧 1016万）
-    r2579 = _frow(pct0925=2.55, openZlAmount=1.136e7, last_amount=1.016e7,
-                  max_amount=1.647e8, amtAccel=None, amtTail=3.764e7,
-                  pctRebound=1.48)
-    assert AS.form_tag(r2579) == "absorb"
-    # 002077 反例：rebound=0 → 兜底不触发 → flee
-    r077 = _frow(pct0925=-2.48, openZlAmount=9.0e6, last_amount=6.6e6,
-                 max_amount=1.4e8, amtAccel=None, amtTail=0.0, pctRebound=0.0)
-    assert AS.form_tag(r077) == "flee"        # 深低开门（-2.48≤-2）独立拦截
-    r077b = _frow(pct0925=1.0, openZlAmount=9.0e6, last_amount=6.6e6,
-                  max_amount=1.4e8, amtAccel=None, amtTail=0.0, pctRebound=0.0)
-    assert AS.form_tag(r077b) == "flee"       # 浅撮合但无回抽无爆量
-    # 边界：rebound 恰 0.5（不>）→ 不触发
-    assert AS.form_tag(_frow(pct0925=2.55, openZlAmount=1.136e7, last_amount=1.016e7,
-                             max_amount=1.647e8, amtAccel=None, amtTail=3.764e7,
-                             pctRebound=0.5)) == "flee"
-    # 边界：dd 12 超 ABSORB_DD_RESCUE → flee
-    assert AS.form_tag(_frow(pct0925=2.55, openZlAmount=1.0e7, last_amount=8.8e6,
-                             max_amount=1.647e8, amtAccel=None, amtTail=3.764e7,
-                             pctRebound=1.48)) == "flee"
-    # 主门不受影响：dd≤10 + acc≥2 仍走主门（无需 pctRebound）
-    assert AS.form_tag(_frow()) == "absorb"
-
-
-def test_roster_rescue_selection_002579_rank():
-    """裁决② 排序替代后无兜底特权：三单股板全过板门，peakRatio 降序出
-    rank；002771（ratio 689.7）rank1、002579/603324（172.4 tie）。
-    兜底机制退役=002579 与普通候选同池排序（form 仅披露）。"""
-    db = FakeDb()
-    _seed_tree(db, "PCB", ["002579"])
-    _seed_tree(db, "算力", ["002771"])
-    _seed_tree(db, "半导体", ["603324"])
+    _seed_tree(db, "机器人", ["600100", "600101", "600102"])
     rows = {
-        "002579": _crow("002579", "absorb", pct0925=2.55, openZlAmount=1.136e7,
-                        last_amount=1.016e7, max_amount=1.647e8, amtAccel=None,
-                        amtTail=3.764e7, pctRebound=1.48, jj_amount=3e8),
-        "002771": _crow("002771", "absorb", jj_amount=3e8, max_amount=1.45e7),
-        "603324": _crow("603324", "lock", jj_amount=3e8),
+        "600100": _crow("600100", "absorb"),
+        "600101": _crow("600101", "absorb", open0925Src="tencent_open"),   # 补源
+        "600102": _crow("600102", "absorb", open0925Src=None, pct0925=None),  # 双缺位
     }
     out, state = AS.trial_strength_roster(db, DATE, rows, caliber="terminal")
-    assert [o["code"] for o in out] == ["002579", "603324", "002771"]  # 升序
-    assert out[0]["trialStrength"]["peakRatio"] == 182.15   # 002579 rank1
-    assert out[1]["trialStrength"]["peakRatio"] == 517.24
+    assert [o["code"] for o in out] == ["600100", "600101"]   # 升序 tie→code 序
+    by_code = {o["code"]: o["trialStrength"] for o in out}
+    assert by_code["600100"]["open0925Src"] == "mbl_terminal"
+    assert by_code["600101"]["open0925Src"] == "tencent_open"
+    assert "mblGateFilteredN" not in state
+    assert state["terminalUniverseN"] == 2 and state["terminalExcludedN"] == 1
 
 
-# ── MBL 在池终值门禁（2026-11-21 用户裁决）──────────────────────────────
-
-def test_form_tag_mbl_gate_blocks_tencent_and_missing_src():
-    """腾讯补源股 / src 缺位股：形态合格也挡外，mblGateFilteredN 计数披露。"""
-    db = FakeDb()
-    rows = _form_fixture(db, [
-        ("600100", "absorb", "机器人"),                            # mbl_terminal 在池
-        ("600101", "absorb", "机器人", {"open0925Src": "tencent_open"}),  # 补源
-        ("600102", "lock", "机器人", {"open0925Src": None}),        # src 缺位
-    ])
-    out, state = AS.trial_strength_roster(db, DATE, rows)
-    assert [o["code"] for o in out] == ["600100"]
-    assert state["mblGateFilteredN"] == 2
-    # 载荷透传终值来源（fail-visible 每行披露）
-    assert out[0]["trialStrength"]["open0925Src"] == "mbl_terminal"
-
-
-def test_form_tag_pool_gate_blocks_dropped_mbl_row():
+def test_pool_gate_blocks_dropped_mbl_row():
     """§22（2026-11-24 用户裁决，001266 反例）：掉池但 App 同屏收录
     （mbl_terminal 早退值）也挡外——end_time≥09:25 在池门与 §2 回测宇宙/
     relay 在池过滤同口径；poolGateFilteredN 独立计数披露。"""
@@ -691,11 +413,10 @@ def test_form_tag_pool_gate_blocks_dropped_mbl_row():
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert out == []
-    assert state["mblGateFilteredN"] == 1     # 600201 补源挡
-    assert state["poolGateFilteredN"] == 1    # 600200 掉池收录挡
+    assert state["poolGateFilteredN"] == 2    # 掉池挡（含补源股，来源不设门）
 
 
-def test_form_tag_pool_gate_missing_end_time_blocks():
+def test_pool_gate_missing_end_time_blocks():
     """§22：end_time 缺位=在池不可证→挡外+计数（fail-visible 不默认在池）；
     非规范串（非补零 HH:MM:SS）同挡外（review P2：防 "9:25:00" 字典序误放行）。"""
     db = FakeDb()
@@ -734,8 +455,8 @@ def test_amount_floor_blocks_thin_and_zero_and_missing():
     assert "frameGateHits" not in state   # ①⑥ 已归入地板，帧层零介入
 
 
-def test_form_tag_mbl_gate_no_count_when_all_in_pool():
-    """全员在池：门禁零介入，无 mblGateFilteredN 键（不加无值噪音）。"""
+def test_pool_gate_no_count_when_all_in_pool():
+    """全员在池：门禁零介入，无 poolGateFilteredN/mblGateFilteredN 键（不加无值噪音）。"""
     db = FakeDb()
     rows = _form_fixture(db, [
         ("600300", "absorb", "机器人"),
@@ -743,6 +464,7 @@ def test_form_tag_mbl_gate_no_count_when_all_in_pool():
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert len(out) == 2 and "mblGateFilteredN" not in state
+    assert "poolGateFilteredN" not in state
     assert all(o["trialStrength"]["open0925Src"] == "mbl_terminal" for o in out)
 
 
@@ -768,12 +490,6 @@ def test_board_open_mean_gate_missing_not_faked_negative():
     """板块无有效终值 → 均值缺（不伪装负值），挡外+计数；boardOpenMean
     无该板块键（fail-visible 缺与负可区分）。"""
     db = FakeDb()
-    rows = _form_fixture(db, [
-        ("600200", "absorb", "机器人", {"pct0925": None}),  # 主门 m925 缺→form None?
-    ])
-    # pct0925=None 时 form_tag=None 不进合格集——构造 lock 行终值缺场景：
-    # 用 kw 覆写 terminal 前原料使 form=lock 但 terminal_pct 缺不可行（lock
-    # 需 pct0925≥lim）；改验混合板块：一股有效一股缺，缺值不计入均值。
     rows = _form_fixture(db, [
         ("600200", "absorb", "机器人", {"pct0925": 6.0, "jj_amount": 3e8}),
         ("600201", "none", "机器人", {"pct0925": None}),   # 缺值不计入

@@ -296,9 +296,9 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
     rows.sort(key=lambda r: (str(r.get("tradingDate") or ""), str(r.get("board") or ""),
                              str(r.get("code") or "")), reverse=False)
     rows.sort(key=lambda r: str(r.get("tradingDate") or ""), reverse=True)
-    # 盘初确认观测面读侧 join（2026-11-21 形态全集阶段 4：纯库读零外呼，
-    # 不改写 formTag——确认结论属买入确认层首版只披露；缺档=该日未观测不渲染，
-    # join 失败留痕不阻断清单，fail-visible）
+    # 盘初确认观测面读侧 join（纯库读零外呼，不改写选股结果——确认结论属
+    # 买入确认层首版只披露；缺档=该日未观测不渲染，join 失败留痕不阻断清单，
+    # fail-visible）
     open_check_error = None
     try:
         from backend.operations.auction_open_check import read_open_check
@@ -315,7 +315,6 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
     nf: dict[str, Any] = {"labelMissingRows": missing}
     if open_check_error:
         nf["openCheckError"] = open_check_error
-    # 温度计退役（2026-11-21 用户裁决 §21）：marketRegime 日档透传退役
     if roster_error:
         nf["rosterError"] = roster_error
     if trial_roster_error:

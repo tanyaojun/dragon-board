@@ -422,7 +422,6 @@ def test_get_trial_roster_labelmissing(client):
         # peakRatio tie（4 股同 zt 帧序列）→ code 序 600100<600101<600102
         assert rows["600102"]["trialStrength"]["rank"] == 3
         assert rows["600102"]["trialStrength"]["peakRatio"] == 476.19  # 6e7/1.26e7
-        assert rows["600102"]["trialStrength"]["formTag"] == "absorb"
         assert rows["600102"]["name"] == "丙"
         # 每板前三复活（2026-11-21 旧方案门链）：600103（65% 板内第 4）被 cap 挡
         assert "600103" not in rows
@@ -462,9 +461,8 @@ def test_trial_strength_passthrough_labeled_doc(client):
     c, db = client
     d = db[R.COLLECTION].docs[f"{DATE}:603135"]
     d["selectionSources"] = ["auction_push", "auction_trial_strength"]
-    d["trialStrength"] = {"boardAmt": 2.4e8, "btier": "中热 2-5亿", "jjRatio": 70.0,
-                          "jjtier": "mid50_95", "posture": "decrease", "rank": 3,
-                          "boardTrialN": 4}
+    d["trialStrength"] = {"boardAmt": 2.4e8, "btier": "中热 1-5亿", "rank": 3,
+                          "boardTrialN": 4, "peakRatio": 172.41}
     doc = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
     row = next(x for x in doc["leaders"] if x["code"] == "603135")
     assert row["selectionSources"] == ["auction_push", "auction_trial_strength"]
@@ -486,8 +484,7 @@ def test_trial_merge_into_push_missing_row(client):
               ("09:19:00", 10.01, 1.05e7, amt * 0.25),
               ("09:22:00", 10.01, 2.4e6, amt * 0.42),
               ("09:23:30", 9.5, 1.56e7, amt * 0.47),
-              ("09:25:00", None, 1.5e7, amt)]   # form_tag 原料帧（全 absorb；§22 在池至撮合；
-    # 2026-11-21 形态全集：委买末段增 1.26e7，washRatio 4.64e7/1.26e7=3.7 披露）
+              ("09:25:00", None, 1.5e7, amt)]   # 末帧在池至撮合（§22）
     ticks = []
     for hm, pv, zb, av in frames:
         ticks.append({"ts": _cst_ts(DATE, hm), "it": [
@@ -508,7 +505,6 @@ def test_trial_merge_into_push_missing_row(client):
         assert r["labelMissing"] is True
         assert r["selectionSources"] == ["auction_push", "auction_trial_strength"]
         assert r["trialStrength"]["rank"] == 1   # peakRatio tie → code 序 600327 最前
-        assert r["trialStrength"]["formTag"] == "absorb"
         assert doc["nodeFilter"]["labelMissingRows"] == 3   # 600327 合并 + 2 纯 trial（600400/600401）
     finally:
         jiuyan_board.reset_jiuyan_board_cache()
@@ -526,13 +522,11 @@ def _cst_ts(date: str, hm: str) -> float:
 
 
 def _seed_trial_series(db, date=DATE, codes=None):
-    """官方序列档（2026-11-20 晚 form_tag 判据夹具升级）：首/末两帧 + 原料帧——
+    """官方序列档夹具：首/末两帧 + amt 原料帧——
     pct 09:19 涨停 10.01 → 09:23:30 跌破 9.5（打开事件）→ 末帧撮合 pct；
     委买 09:16 1e7 → 09:22 2.4e6 → 打开帧 1.26e7 → 末帧 1.2e7（撤幅 4.8%≤10，
-    末段委买增 9.6e6）；竞价额 0.25→0.42→1.0 倍（加速 3.4≥2）→ 默认全 absorb。
-    2026-11-21 形态全集：washRatio amtTail/zlTailGain=3.48e7/9.6e6=3.6 披露
-    （额委同增正例形态；原夹具委买负增长属额独涨形态，washRatio 披露失真）。
-    codes 默认 4 股。"""
+    末段委买增 9.6e6）；竞价额 0.25→0.42→1.0 倍。
+    amt 时间线供 peakFrame f3/f4 判据原料；codes 默认 4 股。"""
     pcts = {"600100": 7.0, "600101": 8.0, "600102": 9.0, "600103": 6.5}
     use = codes or list(pcts)
     amt = 6e7
@@ -802,14 +796,14 @@ def test_auction_leaders_trial_supplement_series_primary(client):
         jiuyan_industry_root.reset_jiuyan_industry_root_cache()
 
 
-def test_auction_leaders_open_check_join_and_market_regime(client):
-    """盘初确认观测面读侧 join（2026-11-21 阶段 4）+ marketRegime 随冻结档透传
-    （阶段 3）：openCheck 只披露不改写 formTag；无观测档股 openCheck 缺席。"""
+def test_auction_leaders_open_check_join(client):
+    """盘初确认观测面读侧 join：openCheck 只披露不改写选股结果；
+    无观测档股 openCheck 缺席。"""
     c, db = client
     _seed_trial_day(db)
     db["hotlist_jev_auction_open_check"].docs[f"{DATE}:600102"] = {
         "_id": f"{DATE}:600102", "docKind": "observation", "date": DATE,
-        "code": "600102", "formTag": "absorb", "conclusion": "confirmed",
+        "code": "600102", "conclusion": "confirmed",
         "conclusionReason": None, "frameN": 3,
         "frames": [{"slot": "09:30:05", "price": 10.5, "open": 10.5}],
         "src": "tencent_open_check"}
@@ -825,10 +819,9 @@ def test_auction_leaders_open_check_join_and_market_regime(client):
         r = rows["600102"]
         assert r["openCheck"]["conclusion"] == "confirmed"
         assert r["openCheck"]["frameN"] == 3
-        assert r["trialStrength"]["formTag"] == "absorb"   # 确认层不改写形态
-        # 新原料/披露字段透传（derive→roster→读口单链）
+        # 披露字段透传（derive→roster→读口单链）
         assert r["trialStrength"]["lastAmount"] == 1.2e7
-        assert "zlMaxDrawdown" in r["trialStrength"] and "pctTailDelta" in r["trialStrength"]
+        assert "open0925Src" in r["trialStrength"] and "endTime" in r["trialStrength"]
         assert "openCheck" not in rows["600100"]           # 无观测档=缺席不渲染
         assert doc["selection"]["selectionFrozen"] is True
         assert "openCheckError" not in doc["nodeFilter"]
@@ -860,7 +853,7 @@ def test_auction_leaders_open_check_read_error_trace(client, monkeypatch):
         jiuyan_industry_root.reset_jiuyan_industry_root_cache()
 
 
-def test_auction_leaders_zero_leader_day_market_regime(client):
+def test_auction_leaders_zero_leader_day(client):
     """零龙头日（评审 P2-3）：空 rows 冻结档也透传 marketRegime——退潮温度计
     恰在退潮日不缺席；selectionFrozen=True（读口 trial 补行是另一链路不影响）。"""
     c, db = client

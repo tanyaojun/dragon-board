@@ -1,5 +1,9 @@
 # 竞价披露字段校准诊断（2026-11-20，只读不改判据）
 
+> **【已作废 2026-11-26】** 形态披露字段（zlMaxDrawdown/pctTailDelta/openTs/amtAccel 等）
+> 与结局回填诊断链经用户裁决整体退役，诊断脚本与 outcome 档消费已删除。
+> 现行选龙合同见 `backend/analysis/hotlist/auction_strength.py` 头注。本文保留为历史档案。
+
 - 试盘宇宙 n=183；deriveState=ok
 - 结局分组：sealedT=True（回封真例）=5 / False（伪例）=27 / absent=0 / 无 outcome 档=151
 

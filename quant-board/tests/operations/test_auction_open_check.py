@@ -64,11 +64,11 @@ class FakeDb:
         return self.cols.setdefault(name, FakeCol())
 
 
-def _seed_freeze(db, codes=(("600101", "absorb", 6e7), ("600100", "lock", 2.29e8))):
+def _seed_freeze(db, codes=(("600101", 6e7), ("600100", 2.29e8))):
     db[FREEZE_COL].docs[DATE] = {
         "_id": DATE, "date": DATE,
-        "rows": [{"code": c, "trialStrength": {"formTag": t, "lastAmount": la}}
-                 for c, t, la in codes]}
+        "rows": [{"code": c, "trialStrength": {"lastAmount": la}}
+                 for c, la in codes]}
 
 
 def _snap(price=10.5, op=10.5, b1p=10.5, b1v=30000):
@@ -110,7 +110,7 @@ def test_three_slots_confirmed_budget(env):
     assert doc["conclusion"] == "confirmed" and doc["frameN"] == 3
     assert [f["slot"] for f in doc["frames"]] == ["09:30:05", "09:30:35", "09:31:05"]
     assert doc["frames"][0]["buy1Amount"] == 30000 * 100 * 10.5
-    assert doc["src"] == "tencent_open_check" and doc["formTag"] == "absorb"
+    assert doc["src"] == "tencent_open_check"
     assert db["kpl_api_calls"].docs[DATE]["calls"]["tencent_open_check"] == 3
 
 
@@ -126,7 +126,7 @@ def test_third_slot_tick_margin_within_window(env):
 
 
 def test_price_broke_open_unconfirmed(env):
-    """002420 型崩塌：第 2 帧现价破开盘价×(1-2%) → unconfirmed（不改写 formTag）。"""
+    """002420 型崩塌：第 2 帧现价破开盘价×(1-2%) → unconfirmed（确认层只披露）。"""
     db, calls = env
     M.run_open_check_once(db, DATE, "09:30:05", now=_now(9, 30, 5))
     import backend.operations.auction_open_check as mod
@@ -139,7 +139,6 @@ def test_price_broke_open_unconfirmed(env):
     doc = db[M.COLLECTION].docs[f"{DATE}:600101"]
     assert doc["conclusion"] == "unconfirmed"
     assert doc["conclusionReason"] == "price_broke_open"
-    assert doc["formTag"] == "absorb"               # 确认层不改写形态标签
 
 
 def test_buy1_below_floor_unconfirmed(env):
@@ -259,11 +258,10 @@ def test_disabled_zero_call(env, monkeypatch):
 
 
 def test_candidates_cap_and_frozen_source(env):
-    """候选帽 ≤10 + 冻结档主源（form_tag 退役 2026-11-21：全出榜行入观测面，
-    formTag 仅披露）。"""
+    """候选帽 ≤10 + 冻结档主源（全出榜行入观测面，不按形态筛）。"""
     db, calls = env
-    # 600200 flee 出榜行置首：form 退役后入观测面（帽 10 内），证明不再被筛
-    codes = [("600200", "flee", 1e7)] + [(f"6001{i:02d}", "absorb", 6e7) for i in range(11)]
+    # 600200 低额出榜行置首：全出榜行入观测面（帽 10 内）
+    codes = [("600200", 1e7)] + [(f"6001{i:02d}", 6e7) for i in range(11)]
     _seed_freeze(db, codes)
     seen = {}
 
@@ -277,18 +275,17 @@ def test_candidates_cap_and_frozen_source(env):
     mod._tencent_snapshot = snap
     r = M.run_open_check_once(db, DATE, "09:30:05", now=_now(9, 30, 5))
     assert r["candidates_n"] == M.MAX_CANDIDATES == 10
-    assert "600200" in seen["codes"]                # form 退役：flee 出榜行入观测
+    assert "600200" in seen["codes"]                # 全出榜行入观测
     assert db[M.COLLECTION].docs[f"{DATE}:meta"]["candidateSource"] == "frozen_selection"
 
 
-def test_push_candidate_without_formtag_no_keyerror(env):
-    """根因回归：推送源候选行无 trialStrength.formTag（form_tag 仅 trial 股有），
-    旧 ts["formTag"] 直接键访问 KeyError→盘初确认链 candidates_read_failed 全断
-    （独立于 formTags 写库 bug）。改 .get 后 push 股 formTag=None 披露不筛。"""
+def test_push_candidate_without_trial_strength_no_keyerror(env):
+    """根因回归：推送源候选行无 trialStrength（lastAmount 缺）也能入候选不炸
+    （candidates .get 容错，不因缺 trialStrength 断盘初确认链）。"""
     db, calls = env
     db[FREEZE_COL].docs[DATE] = {
         "_id": DATE, "date": DATE,
-        "rows": [{"code": "600101", "trialStrength": {"formTag": "absorb", "lastAmount": 6e7}},
+        "rows": [{"code": "600101", "trialStrength": {"lastAmount": 6e7}},
                  {"code": "600300", "selectionSources": ["auction_push"]}]}
     import backend.operations.auction_open_check as mod
     mod._tencent_snapshot = lambda codes: {"ok": True, "items": {
@@ -297,7 +294,7 @@ def test_push_candidate_without_formtag_no_keyerror(env):
     r = M.run_open_check_once(db, DATE, "09:30:05", now=_now(9, 30, 5))
     assert r["ok"] and r["candidates_n"] == 2
     push_doc = db[M.COLLECTION].docs[f"{DATE}:600300"]
-    assert push_doc["formTag"] is None   # push 股无形态标签，披露 None 不伪装
+    assert push_doc["lastAmountAuction"] is None   # trialStrength 缺 → last_amount None 不伪装
 
 
 def test_qps_pacing_same_tick(env, monkeypatch):
