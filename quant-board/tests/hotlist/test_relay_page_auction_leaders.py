@@ -190,9 +190,6 @@ def test_trial_two_pct_columns_20261118(html):
     assert "stockSort: {key: 'maxN', dir: -1}" in html, "默认排序键=峰值额降序"
     assert "openSrc: r.open0925Src" in fn
     assert "open0925TdxN" not in fn, "TDX 应急退役（2026-11-20 单主链裁决）"
-    assert "撮合终值 ${AT.trialState.open0925N}" in fn
-    assert "腾讯补 ${AT.trialState.open0925SupN}" in fn
-    assert "/缺 ${AT.trialState.open0925MissingN}" in fn
     # 子标签已删（用户裁决）：单元格只留值，不再渲染源标签
     assert "kpl-sub>首帧" not in fn and "KPL_BID_TRIO_SRC[r.jjTurnoverSrc]" not in fn
 
@@ -215,11 +212,17 @@ def test_trial_null_last_sort(html):
 
 
 def test_trial_state_coverage_in_stats(html):
-    """review n4：trialState 0925/0915 覆盖计数进页头（fail-visible 页面层补齐）。"""
+    """状态栏最小化（用户裁决：删开发语义，只留「竞价试盘」）；覆盖缺口
+    fail-visible 转入 sbLog warn（不上屏）。"""
     assert "AT.trialState = (r && r.trialState) || null;" in html
     fn = _fn(html, "atRender")
-    assert "撮合终值" in fn and "腾讯补" in fn and "0915首帧" in fn and "seriesFirst0915N" in fn
-    assert "0915存档" not in fn, "0915 死计数器已随 3006 退役删除（review M1）"
+    assert "'竞价试盘 · 读口降级' : '竞价试盘'" in fn, "状态栏只留页名（全降级时显读口降级）"
+    # 开发语义不上屏：状态栏赋值只含页名/降级两分支
+    stats_stmts = [ln for ln in fn.splitlines() if "atStats').textContent" in ln]
+    assert len(stats_stmts) == 1 and "'竞价试盘'" in stats_stmts[0],         "状态栏单语句最小化，无拼接开发语义"
+    # 覆盖缺口仍可观测（sbLog warn，不上屏）
+    assert "cov.push(`撮合终值 腾讯补 ${AT.trialState.open0925SupN}/缺 ${AT.trialState.open0925MissingN}`)" in fn
+    assert "sbLog('warn', '[竞价试盘] ' + cov.join('；'))" in fn
 
 
 def test_bk_name_src_disclosure_20261119(html):

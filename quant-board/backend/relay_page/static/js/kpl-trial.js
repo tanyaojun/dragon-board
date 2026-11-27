@@ -813,29 +813,22 @@ function atRender(){
       : AT.doc ? ((sel && sel !== '__noboard__' && !rightRows.length) ? (AT.tabFilter.length ? '该板块今日无所选页签跟踪的个股（可取消勾选查看全部）' : '该板块今日无试盘个股（板块存在但成员未出涨停价试盘单）') : (AT.tabFilter.length ? '当日无所选页签跟踪的个股（可取消勾选查看全部）' : '试盘列表为空（当日全市场无试盘个股属合法事实）'))
       : '等待试盘日档到流') + '</td></tr></tbody>';
   frzPin($('atStockTable'), [0, 1]);   // 冻结 代码+名称
-  const d = AT.doc || {};
-  const fb = AT.fb ? ' · 日档回退 ' + AT.fb.requested + '→' + AT.fb.served : '';
-  $('atStats').textContent = AT.error && !AT.doc ? '竞价试盘 · 读口降级'
-    : `竞价试盘 · ${d.tradingDate || '--'} · ${d.nRows != null ? d.nRows : atRows().length} 只`
-      + (d.savedAt ? ' · 档龄 ' + esc(String(d.savedAt)) : '')
-      + (d.source === 'kpl_bidding_series_derived' ? ' · 源=官方序列派生(观测值口径)' : '')
-      + (AT.trialState && AT.trialState.state === 'frozen'
-        ? ' · 冻结派生档' + (AT.trialState.frozenAt ? ' ' + new Date(AT.trialState.frozenAt * 1000).toTimeString().slice(0, 5) : '')
-          + (AT.trialState.tickNAtFreeze != null ? `（冻结时 tick ${AT.trialState.tickNAtFreeze}）` : '') : '')
-      + (AT.prevPctMiss ? ` · 昨涨幅缺 ${AT.prevPctMiss}` : '')
-      + (AT.priceMiss ? ` · 现价缺 ${AT.priceMiss}` : '')
-      + (AT.nameMiss ? ` · 名称缺失 ${AT.nameMiss} 只` : '')
-      + (model.unboarded.length ? ` · 未分板块 ${model.unboarded.length} 只` : '') + fb
-      + (AT.trialState && AT.trialState.open0925N != null
-        ? ` · 撮合终值 ${AT.trialState.open0925N}${AT.trialState.open0925SupN ? `（腾讯补 ${AT.trialState.open0925SupN}）` : ''}/缺 ${AT.trialState.open0925MissingN}` : '')
-      + (AT.trialState && AT.trialState.seriesFirst0915N != null
-        ? ` · 0915首帧 ${AT.trialState.seriesFirst0915N}` : '');
-  $('atStats').textContent += (AT.unmapped && AT.unmapped.length)
-    ? ' · 桥未收录 ' + AT.unmapped.length + ' 词' : '';
-  if (AT.auctionState === 'not_due') $('atStats').textContent += ' · 竞价节点未冻结（9:27 后定档）';
-  else if (AT.auctionDegraded) $('atStats').textContent += ' · 竞价节点原料缺，显示 T-1 收盘定档';
-  else if (AT.auctionState === 'settled_unpersisted') $('atStats').textContent += ' · 竞价节点原料未闭合（未固化）';
-  else if (AT.auctionError) $('atStats').textContent += ' · 竞价节点读口降级';
+  // 状态栏只保留页名（用户裁决：开发语义不上屏）；
+  // 读口降级/覆盖缺口/档源回退等过程语义走 sbLog，不上屏
+  $('atStats').textContent = AT.error && !AT.doc ? '竞价试盘 · 读口降级' : '竞价试盘';
+  const cov = [];
+  if (AT.prevPctMiss) cov.push(`昨涨幅缺 ${AT.prevPctMiss}`);
+  if (AT.priceMiss) cov.push(`现价缺 ${AT.priceMiss}`);
+  if (AT.nameMiss) cov.push(`名称缺失 ${AT.nameMiss} 只`);
+  if (model.unboarded.length) cov.push(`未分板块 ${model.unboarded.length} 只`);
+  if (AT.trialState && (AT.trialState.open0925SupN > 0 || AT.trialState.open0925MissingN > 0))
+    cov.push(`撮合终值 腾讯补 ${AT.trialState.open0925SupN}/缺 ${AT.trialState.open0925MissingN}`);
+  if (AT.fb) cov.push(`日档回退 ${AT.fb.requested}→${AT.fb.served}`);
+  if (AT.unmapped && AT.unmapped.length) cov.push(`桥未收录 ${AT.unmapped.length} 词`);
+  if (AT.auctionState === 'not_due') cov.push('竞价节点未冻结（9:27 后定档）');
+  else if (AT.auctionDegraded) cov.push('竞价节点原料缺，显示 T-1 收盘定档');
+  else if (AT.auctionState === 'settled_unpersisted') cov.push('竞价节点原料未闭合');
+  if (cov.length && window.sbLog) sbLog('warn', '[竞价试盘] ' + cov.join('；'));
   if (AT.error && window.sbLog) sbLog('error', '[竞价试盘] ' + AT.error);
   if (AT.jy.error && window.sbLog) sbLog('error', '[竞价试盘] 韭研打标链：' + AT.jy.error);
   if (AT.auctionError && window.sbLog) sbLog('error', '[竞价试盘] 竞价冻结节点：' + AT.auctionError);
