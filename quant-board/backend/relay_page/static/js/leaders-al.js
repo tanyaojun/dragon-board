@@ -23,18 +23,6 @@ const AL_HARD_BADGE = {
   soft_meme: 'b-blue',
   insufficient: 'b-gray',
 }
-const AL_SEAT_CN = {
-  core_seat: '稳固',
-  contested_seat: '被挑战',
-  relay_seat: '接力位',
-  insufficient: '证据不足',
-}
-const AL_SEAT_BADGE = {
-  core_seat: 'b-red',
-  contested_seat: 'b-amber',
-  relay_seat: 'b-blue',
-  insufficient: 'b-gray',
-}
 const AL_DEPTH_CN = {
   igniting: '启动期',
   fermenting: '发酵期',
@@ -91,7 +79,6 @@ function alConfTip(r, key) {
   const a = {
     auction_leader_seal_today: r.choiceConfidence,
     leader_catalyst_hardness: r.leaderCatalystHardnessConfidence,
-    auction_seat_durability: r.auctionSeatDurabilityConfidence,
   }[key]
   if (a == null || typeof a !== 'number' || !isFinite(a)) return ''
   const p = Math.round(a * 100)
@@ -105,7 +92,6 @@ function alMatches(row, f) {
   if (f.board && (row.board || '未归属') !== f.board) return false
   if (f.choice && (row.choice || '') !== f.choice) return false
   if (f.hard && (row.leaderCatalystHardness || '') !== f.hard) return false
-  if (f.seat && (row.auctionSeatDurability || '') !== f.seat) return false
   if (f.outcome && alOutcomeKey(row) !== f.outcome) return false
   if (f.q) {
     const q = f.q.toLowerCase()
@@ -174,7 +160,6 @@ function alClear() {
     choice: '',
     outcome: '',
     hard: '',
-    seat: '',
     openKey: null,
     page: 1,
     mode: STATE.alUi.mode,
@@ -334,7 +319,6 @@ function alRenderBar() {
     alSel('板块', 'board', boards) +
     alSel('档位', 'choice', Object.entries(AL_CHOICE_CN)) +
     alSel('催化', 'hard', Object.entries(AL_HARD_CN)) +
-    alSel('身位', 'seat', Object.entries(AL_SEAT_CN)) +
     alSel('结局', 'outcome', [
       ['sealed', '当日封板'],
       ['broken', '未封'],
@@ -392,11 +376,11 @@ function alRenderRows() {
     th('竞价涨幅', 'pct') +
     th('实时涨幅', 'rpct') +
     th('封板概率', 'prob') +
-    '<th>档位</th><th>催化</th><th>身位</th>' +
+    '<th>档位</th><th>催化</th>' +
     '<th>题材深度</th><th>延续性</th><th title="事件/新闻/题材证据与监管风险徽章（昨收盘数据；悬停看明细）">事件</th><th>结局</th></tr>' +
     (pg.rows.length
       ? pg.rows.map((r) => alRowHtml(r, f)).join('')
-      : '<tr><td class="empty" colspan="14">无匹配竞价龙头（调整区间或筛选条件）</td></tr>')
+      : '<tr><td class="empty" colspan="13">无匹配竞价龙头（调整区间或筛选条件）</td></tr>')
   const ph = $('alPagerHost')
   if (ph) ph.innerHTML = alPager(pg.page, pg.total)
   regEnsureDates(
@@ -472,11 +456,6 @@ function alRowHtml(r, f) {
     AL_HARD_CN[r.leaderCatalystHardness] || r.leaderCatalystHardness || '-',
     AL_HARD_BADGE[r.leaderCatalystHardness] || 'b-gray',
     alConfTip(r, 'leader_catalyst_hardness'),
-  )
-  const seatCell = badge(
-    AL_SEAT_CN[r.auctionSeatDurability] || r.auctionSeatDurability || '-',
-    AL_SEAT_BADGE[r.auctionSeatDurability] || 'b-gray',
-    alConfTip(r, 'auction_seat_durability'),
   )
   const depthCell = badge(
     AL_DEPTH_CN[r.themeSpeculationDepth] || r.themeSpeculationDepth || '-',
@@ -582,8 +561,6 @@ function alRowHtml(r, f) {
     choice +
     '</td><td>' +
     hardCell +
-    '</td><td>' +
-    seatCell +
     '</td>' +
     '<td>' +
     depthCell +
@@ -594,7 +571,7 @@ function alRowHtml(r, f) {
     '</td><td>' +
     outcome +
     '</td></tr>' +
-    (open ? '<tr class="lg-detail"><td colspan="14">' + alDetailHtml(r) + '</td></tr>' : '')
+    (open ? '<tr class="lg-detail"><td colspan="13">' + alDetailHtml(r) + '</td></tr>' : '')
   )
 }
 function alOpenRow() {

@@ -91,7 +91,7 @@ def test_question_set_frozen_hash_and_versions():
     新闻核实改按业务/产业链关联 + sector_story 同口径。
     """
     assert A.QUESTION_SET_VERSION_THEME_LEADER == "v19"
-    assert A.AMMO_VERSION_THEME_LEADER == "2026-11-18e"   # 「无匹配」占位行整行缺席（用户裁决，2026-11-10 例外收窄）；题面 v19 hash 不变；前版 2026-11-18d = 投喂文本红线清洁
+    assert A.AMMO_VERSION_THEME_LEADER == "2026-11-28a"   # B1 证据块去噪（共享 builder 同批）；题面 v19 hash 不变；前版 2026-11-18e = 「无匹配」占位行整行缺席
     assert A.QUESTION_SET_HASH_THEME_LEADER == "96949f5a00fd"   # v19（2026-11-18 用户裁决 A 停牌分支＋投喂文本红线清洁）；前代 8f7f97a4680a = v18（跨代不可比，预登记 theme-leader-v19-suspension-branch-preregistration-20261118）
     # v17：个股级四题（续板/空间/催化硬度/身位稳固度）+ 板块级两题 + 事件题
     assert A.THEME_LEADER_KEYS == ("theme_speculation_depth", "theme_continuation",
@@ -2050,4 +2050,4 @@ def test_fmt_amount_yuan_negative_gate_and_none_recheck_20261119():
     assert _fmt_amount_yuan(500000.0) == "50.0万"
     ln = AL.auction_bid_line([{"label": "X", "item": {
         "bidding_pct": 5.0, "bidding_net": None, "bidding_amount": 1e7}}])
-    assert "竞价净额" not in ln and "竞价成交额 0.10亿" in ln
+    assert "竞价净额" not in ln and "竞价成交额 1000.0万" in ln

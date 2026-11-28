@@ -100,6 +100,17 @@ def _row_of(d: dict, sector: dict | None, with_narrative: bool,
     mseal = model.get("auction_leader_seal_today")
     mseal = mseal if isinstance(mseal, dict) else {}
     sec_answers = (sector or {}).get("answers") or {}
+    # 板块判定投影：优先读龙头档落库快照（打标时注入的板块判答，与叙事行
+    # 同源）；旧档无快照 → 回退读口当下板块档 join（历史行为）。两源不一致属板块档
+    # 被重跑的漂移，快照值即模型判答时所见真值。
+    _snap = d.get("sectorJudgmentSnapshot")
+    _snap = _snap if isinstance(_snap, dict) else {}
+    _depth_ans = sec_answers.get("theme_speculation_depth")
+    _cont_ans = sec_answers.get("theme_continuation")
+    depth_out = _snap.get("depth") or (
+        _depth_ans.get("choice") if isinstance(_depth_ans, dict) else d.get("themeSpeculationDepth"))
+    cont_out = _snap.get("continuation") or (
+        _cont_ans.get("choice") if isinstance(_cont_ans, dict) else d.get("themeContinuation"))
     # 竞价涨幅/实时涨幅（2026-11-14 修复：旧版 auctionPct 误存推送实时 pct）：
     #   新档（含 realtimePct）→ 落库 auctionPct 已是 bid 通道真竞价值，直读；
     #   旧档 → 读口 join bid 通道 bidding_pct 重建竞价涨幅，原 auctionPct 如实
@@ -134,10 +145,12 @@ def _row_of(d: dict, sector: dict | None, with_narrative: bool,
         "leaderCatalystHardnessConfidence": (answers.get("leader_catalyst_hardness") or {}).get("confidence"),
         "auctionSeatDurability": d.get("auctionSeatDurability"),
         "auctionSeatDurabilityConfidence": (answers.get("auction_seat_durability") or {}).get("confidence"),
-        "themeSpeculationDepth": sec_answers.get("theme_speculation_depth", {}).get("choice")
-        if isinstance(sec_answers.get("theme_speculation_depth"), dict) else d.get("themeSpeculationDepth"),
-        "themeContinuation": sec_answers.get("theme_continuation", {}).get("choice")
-        if isinstance(sec_answers.get("theme_continuation"), dict) else d.get("themeContinuation"),
+        "auctionProcessShape": d.get("auctionProcessShape"),
+        "trialSettlementPattern": d.get("trialSettlementPattern"),
+        "sealDeviationBasis": d.get("sealDeviationBasis"),
+        "sealDeviationMismatch": d.get("sealDeviationMismatch"),
+        "themeSpeculationDepth": depth_out,
+        "themeContinuation": cont_out,
         "modelChoice": mseal.get("choice"), "modelProbabilities": mseal.get("probabilities"),
         "gate": d.get("gate"), "status": d.get("status"),
         "sampleOrigin": d.get("sampleOrigin"), "computedAt": d.get("computedAt"),

@@ -330,15 +330,40 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
         state["perBoardCappedN"] = _capped
     picked.sort(key=lambda r: (r["_peakRatio"], r["code"]))
     board_n = Counter(r["board"] for r in mapped)
+    # 板内排位原料（全板有值试盘股全集；撮合涨幅/竞价成交额各自独立排）：
+    # 同板试盘对比行判据原料，单一事实源在本函数（AMMO 行只渲染）。
+    pct_pool: dict[str, list[float]] = {}
+    amt_pool: dict[str, list[float]] = {}
+    for r in mapped:
+        _b = r["board"]
+        _p = fnum(r.get("terminal_pct"))
+        _ja = fnum(r.get("jj_amount"))
+        if _p is not None:
+            pct_pool.setdefault(_b, []).append(_p)
+        if _ja is not None:
+            amt_pool.setdefault(_b, []).append(_ja)
+    pct_sorted = {b: sorted(v, reverse=True) for b, v in pct_pool.items()}
+    amt_sorted = {b: sorted(v, reverse=True) for b, v in amt_pool.items()}
     out: list[dict] = []
     for rank, r in enumerate(picked, 1):
+        _p_me = fnum(r.get("terminal_pct"))
+        _ja_me = fnum(r.get("jj_amount"))
+        _pp = pct_sorted.get(r["board"]) or []
+        _aa = amt_sorted.get(r["board"]) or []
         ts_payload = {"rank": rank,
+                      "board": r["board"],
                       "boardTrialN": board_n[r["board"]],
                       "caliber": caliber,
                       "peakRatio": round(r["_peakRatio"], 2),
                       "boardAmt": _amt.get(r["board"]),
                       "btier": MID_HOT_NAME,
                       "pct0925": r.get("terminal_pct"),
+                      # 板内排位（同板试盘对比行）：降序序位，并列取最小
+                      "pctRank": (_pp.index(_p_me) + 1) if _p_me is not None and _p_me in _pp else None,
+                      "pctBoardN": len(_pp),
+                      "jjAmount": _ja_me,
+                      "amtRank": (_aa.index(_ja_me) + 1) if _ja_me is not None and _ja_me in _aa else None,
+                      "amtBoardN": len(_aa),
                       # 开盘涨幅来源逐行披露（mbl_terminal/tencent_open）
                       "open0925Src": r.get("open0925Src"),
                       # 在池门原料逐行披露（§22：end_time≥09:25）

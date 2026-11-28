@@ -1856,7 +1856,7 @@ def test_theme_evidence_lines_top3_boards():
         # v4 换源：事件层 = 开盘啦题材事件（kpl_topic_events）
         "kpl_topic_events": FakeCol([
             {"_id": "2026-09-30:2499", "eventId": "2499", "day": "2026-09-30",
-             "title": "英伟达GTC大会来了！黃仁勋重磅演讲",
+             "title": "英伟达GTC大会：人形机器人平台发布",
              "content": "黄仁勋发表主题演讲，发布物理AI机器人平台",
              "source": "开盘啦", "hotVal": 46417, "detailFetched": True,
              "lastFetchDate": "2026-09-30"},

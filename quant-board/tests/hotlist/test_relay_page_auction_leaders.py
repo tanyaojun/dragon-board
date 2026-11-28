@@ -122,12 +122,27 @@ def test_dragon_source_removed_vA4(html):
 
 
 def test_auction_column_count_vA4(html):
-    """vA4 删领涨列后竞价表 14 列：表头无领涨、colspan 同步 14（防列数漂移）。"""
+    """vA4 删领涨列 + vA7 删身位列后竞价表 13 列：colspan 同步 13（防列数漂移）。"""
     head = _fn(html, "alRenderRows")
     assert "th('领涨'" not in head
-    assert 'colspan="14"' in head and 'colspan="15"' not in head
+    assert 'colspan="13"' in head and 'colspan="14"' not in head
     row = _fn(html, "alRowHtml")
-    assert 'colspan="14"' in row and 'colspan="15"' not in row
+    assert 'colspan="13"' in row and 'colspan="14"' not in row
+
+
+def test_auction_seat_column_removed_vA7(html):
+    """vA7 A1 身位题退役（2026-11-28 用户裁决前端同步）：竞价龙头页身位列/
+    身位筛选/seat 映射全拆除，历史档字段仅由读口透传（防回潮守卫）。"""
+    body = _fn(html, "alRowHtml")
+    assert "seatCell" not in body and "auctionSeatDurability" not in body
+    head = _fn(html, "alRenderRows")
+    assert "身位" not in head
+    bar = _fn(html, "alRenderBar")
+    assert "身位" not in bar and "'seat'" not in bar
+    assert "f.seat" not in _fn(html, "alMatches")
+    assert "auctionSeatDurability" not in _fn(html, "alMatches")
+    assert "seat:" not in _fn(html, "alClear")
+    assert "AL_SEAT_CN" not in html and "AL_SEAT_BADGE" not in html
 
 
 def test_event_cell_single_source_with_theme(html):

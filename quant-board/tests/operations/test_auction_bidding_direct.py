@@ -187,7 +187,8 @@ def test_bidding_series_line_rendering():
              "last": {"ts": 1765275910, "bidding_pct": 4.2}}
     line = bidding_series_line(facts)
     assert line and line.startswith("竞价过程事实：")
-    assert "首帧竞价涨幅 2.10%" in line and "委买额峰值 3.00亿" in line
+    assert "首帧涨幅 2.10%" in line and "委买额峰值 3.00亿" in line
+    assert line.index("首帧涨幅") < line.index("委买额峰值")   # 维度分组：涨幅组在前
     assert "观测值口径" not in line and "socket" not in line, "§1.2-8 开发注释禁进行文"
     assert bidding_series_line(None) is None
     assert bidding_series_line({"first": {"ts": 1, "bidding_pct": None}}) is None

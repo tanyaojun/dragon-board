@@ -144,8 +144,9 @@ def env(monkeypatch):
         return {"ok": True, "model": "fake", "usage": {"input_tokens": 100, "output_tokens": 20},
                 "answers": {k: {"choice": "mid_45_65" if k == "auction_leader_seal_today"
                                 else ("hard_fact" if k == "leader_catalyst_hardness"
-                                      else ("core_seat" if k == "auction_seat_durability"
-                                            else "fermenting")),
+                                      else ("steady_strong" if k == "auction_process_shape"
+                                            else ("anchor_aligned" if k == "seal_deviation_basis"
+                                                  else "fermenting"))),
                                 "confidence": 0.7,
                                 "probabilities": {"mid_45_65": 0.6}}
                             for k in (expected_keys or ())}}
@@ -212,7 +213,7 @@ def test_fire_writes_docs_and_idempotent(env):
     sector = col.docs[f"{DATE}:board:机器人"]
     assert leader["docKind"] == "leader" and leader["status"] == "ok"
     assert leader["auctionSealToday"] == "mid_45_65"
-    assert leader["questionSetVersion"] == "vA6"
+    assert leader["questionSetVersion"] == "vA7"
     assert leader["outcomeSealedToday"] is None
     assert "竞价看龙头推送（09:15 试盘价）：" in leader["narrative"]
     assert sector["docKind"] == "sector"
@@ -438,7 +439,7 @@ def test_bid_six_fields_with_ratio(env, monkeypatch):
     L.run(DATE, confirm_budget=True)
     n = db[L.COLLECTION].docs[f"{DATE}:603135"]["narrative"]
     # 竞昨比 = (11e6/(10*1.1*100))/20000*100 = 50%
-    assert "竞昨比 50.00%" in n and "涨停委买额 0.05亿" in n
+    assert "竞昨比 50.00%" in n and "涨停委买额 500.0万" in n
     assert "竞价涨幅 +10.00%" in n and "不可考" not in n
     cs = db[L.COLLECTION].docs[f"{DATE}:603135"]["corpusState"]
     assert cs["bidIn"] is True and cs["basisState"] == "ok"
@@ -730,7 +731,7 @@ def test_trial_state_contract_pending_and_renderer_wiring(env, monkeypatch):
     assert built["corpusState"]["trialState"]["prevPercentCross"] == "agree_3src"
     i_trial = built["narrative"].index("竞价试盘（09:15:01–09:18:13）")
     assert "首开 756万" in built["narrative"]
-    assert "试盘涨幅 +4.78%（09:18:13 时点）" in built["narrative"]
+    assert "撮合涨幅 +4.78%（09:18:13 时点）" in built["narrative"]
 
 
 def test_run_wires_trial_in_window(env, monkeypatch):
@@ -747,10 +748,59 @@ def test_run_wires_trial_in_window(env, monkeypatch):
     assert res["ok"]
     doc = db[L.COLLECTION].docs[f"{DATE}:603135"]
     assert "竞价试盘（09:15:00–09:25:00）：首开 211.6万" in doc["narrative"]
-    assert "试盘涨幅 -2.36%（竞价全程匹配）" in doc["narrative"]
+    assert "撮合涨幅 -2.36%（竞价全程匹配）" in doc["narrative"]
     ts = doc["corpusState"]["trialState"]
     assert ts["state"] == "ok" and ts["source"] == "kpl_bidding_series_derived"
     assert ts["n_rows"] == 1
+
+
+def test_b2_series_diff_anchor_and_board_bridge(env, monkeypatch):
+    """B2 竞价事实行整理：过程事实行撮合锚取值序（bid 通道 bidding_pct 优先、
+    试盘行 jj_percent 兜底）+ 板块归属口径桥（trialStrength.board/产业树名异名出轨）。"""
+    db, calls = env
+    monkeypatch.setattr(L.digest, "build_theme_evidence_block",
+                        lambda *a, **k: {"text": "题材证据块：测试", "state": {},
+                                         "industry": {"name": "国产算力芯片",
+                                                      "matched": True}})
+    from datetime import datetime, timedelta, timezone
+    tz = timezone(timedelta(hours=8))
+
+    def _ts(hm):
+        h, m, s = (int(x) for x in hm.split(":"))
+        return datetime.strptime(DATE, "%Y-%m-%d").replace(
+            hour=h, minute=m, second=s, tzinfo=tz).timestamp()
+
+    _seed_series(db, {"_id": DATE, "ticks": [
+        {"ts": _ts("09:15:00"), "it": [{"s": "000889", "bidding_pct": 7.20,
+                                        "zt_buy_amount": 2.0e7}]},
+        {"ts": _ts("09:25:00"), "it": [{"s": "000889", "bidding_pct": 6.14,
+                                        "zt_buy_amount": 2.0e7}]}]})
+    row = {"code": "000889", "name": "中嘉博创", "board": "国产算力", "pct": 6.14}
+    trial = {"source": "kpl_bidding_series_derived", "fetchedAt": "x",
+             "prevPercentCross": None,
+             "row": {"start_time": "09:15:00", "end_time": "09:25:00",
+                     "first_amount": 1.0e7, "jj_percent": 4.0}}
+    # ① bid 通道优先：bidding_pct=6.14 为撮合锚 → 首帧 7.20 回落 1.06 个百分点；桥双轨
+    built = L.build_one(
+        db, DATE, "2026-11-12", row, t1_row=None,
+        pool_prev={"items": {}, "degraded": None},
+        lanes={"bid": {"000889": {"bidding_pct": 6.14}}},
+        gene_corpus={}, notice_corpus={}, heat_corpus={}, reason_corpus={},
+        lhb_facts=None, base_rate_stats=None, sector_judgment=None,
+        board_codes=[row], trial=trial,
+        trial_strength={"board": "算力", "rank": 1, "pct0925": 6.14})
+    n = built["narrative"]
+    assert "首帧涨幅 7.20%" in n and "首帧→撮合回落 1.06 个百分点" in n
+    assert "板块归属：国产算力（试盘板块：算力；产业树：国产算力芯片）" in n
+    # ② bid 通道缺 → 试盘行 jj_percent 兜底（首帧 7.20 − 撮合 4.00 = 回落 3.20）
+    built2 = L.build_one(
+        db, DATE, "2026-11-12", row, t1_row=None,
+        pool_prev={"items": {}, "degraded": None}, lanes={},
+        gene_corpus={}, notice_corpus={}, heat_corpus={}, reason_corpus={},
+        lhb_facts=None, base_rate_stats=None, sector_judgment=None,
+        board_codes=[row], trial=trial)
+    assert "首帧→撮合回落 3.20 个百分点" in built2["narrative"]
+    assert "板块归属：国产算力（产业树：国产算力芯片）" in built2["narrative"]
 
 
 def test_run_out_of_window_trial_skipped(env, monkeypatch):

@@ -207,20 +207,23 @@ def test_r2_disabled_skip(monkeypatch):
 
 def test_run_series_maintenance_two_layers(monkeypatch):
     """维护入口：date<today 才扫描（今日热档不动）；压缩+offload 两层贯通。"""
-    db = _FakeArchiveDb("2026-11-16", _ticks())
-    seed_series(db.series, "2026-11-23", _ticks())   # 今日热档
+    today = dt.datetime.now(_TZ).date()
+    hot = today.isoformat()
+    archived = (today - dt.timedelta(days=7)).isoformat()
+    db = _FakeArchiveDb(archived, _ticks())
+    seed_series(db.series, hot, _ticks())            # 今日热档
     fake_store = _FakeStore()
     monkeypatch.setattr("backend.core.settings.get_settings",
                         lambda: types.SimpleNamespace(object_backup_enabled=True))
     monkeypatch.setattr("backend.data.archive.object_store.get_object_backup_store",
                         lambda: fake_store)
-    # 11-16 压缩 + 回拨 8 天后：单轮维护完成两日分层
+    # 历史档压缩 + 压缩时间回拨 8 天后：单轮维护完成两日分层
     old = (dt.datetime.now(_TZ) - dt.timedelta(days=8)).isoformat()
     r = M.run_series_maintenance(db, store=fake_store)
-    assert r["scanned"] == 1 and r["compressed"][0]["date"] == "2026-11-16"
-    assert "2026-11-23" not in [d.get("date") for d in r["compressed"]]
+    assert r["scanned"] == 1 and r["compressed"][0]["date"] == archived
+    assert hot not in [d.get("date") for d in r["compressed"]]
     assert r["ok"] is True
     db["kpl_bidding_series_archive"].update_one(
-        {"_id": "2026-11-16"}, {"$set": {"compressed_at": old}})
+        {"_id": archived}, {"$set": {"compressed_at": old}})
     r2 = M.run_series_maintenance(db, store=fake_store)
-    assert "2026-11-16" in r2["offloaded"] and fake_store.put_n == 1
+    assert archived in r2["offloaded"] and fake_store.put_n == 1

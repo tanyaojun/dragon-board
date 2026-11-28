@@ -304,7 +304,8 @@ _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 # 就是这 2 字）。只封泛词；2 字专有锚（俄乌/冰雪 等）不受影响，G2 修复
 # （俄乌重建↔俄乌和平）依赖它们。
 GENERIC_ANCHORS = ("应用", "科技", "智能", "数据", "概念", "技术", "消费", "能源", "金融",
-                   "经济")   # P1-1（review 2026-10-28）：冰雪/低空/银发/数字等「X经济」并存，不互锚
+                   "经济",   # P1-1（review 2026-10-28）：冰雪/低空/银发/数字等「X经济」并存，不互锚
+                   "国产")   # 横切国产算力/软件/替代/大飞机，经「国产」共享不构成题材关联证据
 
 
 def _shared_anchor(a: str, b: str) -> str | None:
@@ -412,6 +413,86 @@ def _days_between(a: str | None, b: str | None) -> int | None:
         return None
 
 
+# 陈旧条目剔除阈值：产业树催化原文条目 45 天（板块级催化时效）；
+# 板内解析摘录句 60 天（个股订单/互动类慢变量放宽一档）
+CATALYST_STALE_DAYS = 45
+EXCERPT_STALE_DAYS = 60
+
+# 语料日期形态（韭研/KPL 实抓样本均为「Y年M月D日/M月D日」）；无年补取数年，
+# 补年后晚于取数日回退上一年（跨年语义）
+_DATE_RE = re.compile(r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日")
+
+
+def _dated_age_days(text: str, date: str) -> int | None:
+    """文本首个日期距取数日天数；无日期/日期非法返回 None（不判陈旧）。"""
+    m = _DATE_RE.search(str(text or ""))
+    if not m:
+        return None
+    try:
+        d0 = datetime.strptime(date, "%Y-%m-%d")
+        y = int(m.group(1)) if m.group(1) else d0.year
+        dt = datetime(y, int(m.group(2)), int(m.group(3)))
+        if dt > d0 and not m.group(1):
+            dt = datetime(y - 1, int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+    return (d0 - dt).days
+
+
+def _filter_stale_dated_entries(content: str, date: str,
+                                *, max_age_days: int) -> str:
+    """产业树催化原文条目窗：带日期条目只出 max_age_days 天内，全陈旧保最新一条。
+
+    条目=换行分块（「N、」起新条目，续行并入；无编号整段=单条目）；条目日期=块内
+    首个日期；无日期条目（产业信息常设段等）不判陈旧。空正文原样返回。
+    """
+    text = str(content or "")
+    if not text.strip():
+        return text
+    blocks: list[str] = []
+    for ln in text.splitlines():
+        # 新块起点：编号条目行、节名行（短标签结尾冒号）——节名并入前条会随条目误删
+        if (re.match(r"\s*\d+、", ln)
+                or re.match(r"\s*[^，。；！？]{1,12}[:：]\s*$", ln)
+                or not blocks):
+            blocks.append(ln)
+        else:
+            blocks[-1] += "\n" + ln
+    kept: list[str] = []
+    stale: list[tuple[int, str]] = []
+    dated_n = 0
+    for b in blocks:
+        age = _dated_age_days(b, date)
+        if age is None:
+            kept.append(b)                    # 无日期块（节名/产业信息常设段）不判陈旧
+            continue
+        dated_n += 1
+        if age > max_age_days:
+            stale.append((age, b))
+        else:
+            kept.append(b)
+    if dated_n and dated_n == len(stale):     # 带日期条目全陈旧 → 保最新一条
+        kept.append(min(stale, key=lambda t: t[0])[1])
+    return "\n".join(kept)
+
+
+def _strip_stale_dated_sentences(text: str, date: str,
+                                 *, max_age_days: int) -> str:
+    """板内解析摘录句窗：带日期且距取数日超 max_age_days 的句子整句剔除。
+
+    句界=。！？；；无日期句不判陈旧；全部剔除返回空串（调用方摘录段整段缺席）。
+    """
+    out: list[str] = []
+    for sent in re.split(r"(?<=[。！？；])", str(text or "")):
+        if not sent.strip():
+            continue
+        age = _dated_age_days(sent, date)
+        if age is not None and age > max_age_days:
+            continue
+        out.append(sent.strip())
+    return "".join(out)
+
+
 def board_snapshot(db, date: str, board_name: str | None,
                    leader_code: str | None = None,
                    sealed_codes: frozenset[str] | set[str] | None = None) -> dict | None:
@@ -459,10 +540,10 @@ def corpus_state(db, *, date: str) -> dict:
 
 def match_kpl_events(events: list[dict], board_name: str | None,
                      *, limit: int = MAX_EVENTS) -> list[dict]:
-    """题材事件 → 板块：标题/正文命中关键词即算（确定性包含+共享子串锚，逐条带关联方式）。
+    """题材事件 → 板块：仅标题级命中（确定性包含+共享子串锚，逐条带关联方式）。
 
-    v12（2026-10-28 用户裁决）：附 `titleHit` 标志（标题级命中=强；仅正文/子串级=弱，
-    渲染时降级标注）；事件正文不再进叙事（仅标题+热度+日期）。
+    事件正文不进叙事，正文级命中的标题与题材无字面关系，不作关联证据；
+    titleHit 区分度随标题级单通道失去意义，字段退役。
     """
     base = normalize_name(board_name)
     if not base:
@@ -470,11 +551,9 @@ def match_kpl_events(events: list[dict], board_name: str | None,
     keys = board_keywords(board_name)
     out = []
     for ev in events or []:
-        title = str(ev.get("title") or "")
-        title_hit = _anchor_hit(base, keys, title)
-        hit = title_hit or _anchor_hit(base, keys, str(ev.get("content") or "")[:200])
+        hit = _anchor_hit(base, keys, str(ev.get("title") or ""))
         if hit:
-            out.append({**ev, "matchHow": hit["how"], "titleHit": title_hit is not None})
+            out.append({**ev, "matchHow": hit["how"]})
         if len(out) >= limit:
             break
     return out
@@ -627,47 +706,66 @@ def match_kpl_calendar(items: list[dict], board_name: str | None,
 
 def theme_heat_series(db, board_name: str | None, *, date: str,
                       days: int = 5) -> dict:
-    """题材热度序列（v5）：近 `days` 日该题材的新闻条数/事件数/最高热度按日聚合。
+    """题材热度序列：近 `days` 个交易日（截止 T-1）该题材的新闻条数/事件数/最高热度按交易日聚合。
 
-    题材延续性与炒作深度判据的核心原料：单日快照只能看「现在有没有催化」，
-    序列才能看「是否断流/见顶回落」。确定性聚合、零模型；匹配口径与事件/新闻相同
-    （Kword 标签优先 + 标题/正文确定性锚）。返回 {series: [{date, newsN, eventN, maxHot}],
-    any: bool}。
+    序列供「断流/见顶回落」趋势判读：取点轴=快照交易日历（周末/节假日零值点会压缩
+    真实趋势）；晨间槽当日条目不全，序列不含 T 点（假断流），当日事实由题材事件/
+    新闻节承载。非交易日条目归入其后首个交易日点（影响在下一交易日兑现）；
+    早于窗前一点或晚于 T-1 的条目不计。交易日轴不可得 → axisOk=False（热度行
+    整行缺席，不伪造「无痕迹」）。匹配口径与事件/新闻相同（Kword 标签优先 +
+    标题/正文确定性锚）。返回 {series: [{date, newsN, eventN, maxHot}], any: bool,
+    axisOk: bool}。
     """
     base = normalize_name(board_name)
     if not base:
-        return {"series": [], "any": False}
-    news = KS.get_news_items(db, date=date, include_past_recent=days - 1, window_days=0)
-    events = KS.get_topic_events(db, date=date, include_past_recent=days - 1, window_days=0)
+        return {"series": [], "any": False, "axisOk": False}
+    from backend.operations.jev_label_jiuyan import trading_dates_before
+    axis_ext = trading_dates_before(db, date, days + 1)
+    if len(axis_ext) < 2:
+        return {"series": [], "any": False, "axisOk": False}
+    axis = axis_ext[-days:]
+    prev_axis = axis_ext[-days - 1]
+    try:
+        span = (datetime.strptime(date, "%Y-%m-%d")
+                - datetime.strptime(prev_axis, "%Y-%m-%d")).days
+    except (TypeError, ValueError):
+        return {"series": [], "any": False, "axisOk": False}
+    news = KS.get_news_items(db, date=date, include_past_recent=span, window_days=0)
+    events = KS.get_topic_events(db, date=date, include_past_recent=span, window_days=0)
     news_matched = match_kpl_news(news, board_name, limit=10 ** 6)
     ev_matched = match_kpl_events(events, board_name, limit=10 ** 6)
-    by_day: dict[str, dict] = {}
+
+    def _bucket(d: str) -> int | None:
+        # 条目日期 → 轴点：首个 ≥ 日期的轴点（跨周末/节假日归下一交易日）；
+        # 窗首点只收窗前一交易日之后的条目（更早属窗前点）；晚于 T-1 无点可归。
+        for i, a in enumerate(axis):
+            if a >= d:
+                return i if (i > 0 or d > prev_axis) else None
+        return None
+
+    by_idx: dict[int, dict] = {}
     for it in news_matched:
-        d = it.get("eventDate") or ""
-        if not d:
+        d = str(it.get("eventDate") or "")
+        i = _bucket(d) if d else None
+        if i is None:
             continue
-        by_day.setdefault(d, {"date": d, "newsN": 0, "eventN": 0, "maxHot": None})
-        by_day[d]["newsN"] += 1
+        row = by_idx.setdefault(i, {"date": axis[i], "newsN": 0, "eventN": 0, "maxHot": None})
+        row["newsN"] += 1
     for ev in ev_matched:
-        d = ev.get("day") or ""
-        if not d:
+        d = str(ev.get("day") or "")
+        i = _bucket(d) if d else None
+        if i is None:
             continue
-        by_day.setdefault(d, {"date": d, "newsN": 0, "eventN": 0, "maxHot": None})
-        by_day[d]["eventN"] += 1
+        row = by_idx.setdefault(i, {"date": axis[i], "newsN": 0, "eventN": 0, "maxHot": None})
+        row["eventN"] += 1
         hv = ev.get("hotVal")
         if isinstance(hv, (int, float)):
-            cur = by_day[d]["maxHot"]
-            by_day[d]["maxHot"] = hv if cur is None else max(cur, hv)
-    from datetime import datetime, timedelta
-    try:
-        d0 = datetime.strptime(date, "%Y-%m-%d")
-    except (TypeError, ValueError):
-        return {"series": [], "any": False}
-    series = []
-    for i in range(days - 1, -1, -1):
-        d = (d0 - timedelta(days=i)).strftime("%Y-%m-%d")
-        series.append(by_day.get(d) or {"date": d, "newsN": 0, "eventN": 0, "maxHot": None})
-    return {"series": series, "any": any(s["newsN"] or s["eventN"] for s in series)}
+            cur = row["maxHot"]
+            row["maxHot"] = hv if cur is None else max(cur, hv)
+    series = [by_idx.get(i) or {"date": a, "newsN": 0, "eventN": 0, "maxHot": None}
+              for i, a in enumerate(axis)]
+    return {"series": series, "any": any(s["newsN"] or s["eventN"] for s in series),
+            "axisOk": True}
 
 
 def _heat_line(series: dict) -> str:
@@ -810,7 +908,9 @@ def build_theme_evidence_block(db, *, board_name: str, date: str,
         lines.append(
             f"板块级催化原文（「{node.get('name')}」，"
             f"热度 {node.get('hot')}，正文更新 {chg}，{gap_txt}）："
-            f"{_clip(node.get('content'), content_chars)}")
+            f"{_clip(_filter_stale_dated_entries(node.get('content'), date,
+                                                 max_age_days=CATALYST_STALE_DAYS),
+                     content_chars)}")
 
     # S3 驱动标签补充映射（2026-10-24b）：龙头驱动标签词命中产业树**不同**节点时
     # 并列披露一行（只补最优先一个；命中首通道同名节点/节点无正文 → 不重复不凑数）。
@@ -859,25 +959,30 @@ def build_theme_evidence_block(db, *, board_name: str, date: str,
                 lines.append(
                     f"产业树补充映射（龙头标签词「{term}」关联「{n2.get('name')}」，"
                     f"{unverified}热度 {n2.get('hot')}，"
-                    f"正文更新 {chg2}，{gap2_txt}）：{_clip(n2.get('content'), content_chars)}")
+                    f"正文更新 {chg2}，{gap2_txt}）："
+                    f"{_clip(_filter_stale_dated_entries(n2.get('content'), date,
+                                                         max_age_days=CATALYST_STALE_DAYS),
+                             content_chars)}")
                 s3_state = "injected" if mem == "member" else "injected_unverifiable"
                 break
             if s3_state in ("injected", "injected_unverifiable"):
                 break
 
-    # 当日题材事件（开盘啦 Topic：仅标题+热度+日期；2026-10-28 用户裁决，正文不出、弱匹配降级）
+    # 当日题材事件（开盘啦 Topic：仅标题+热度+日期；2026-10-28 用户裁决，正文不出）
     heat = (theme_heat_series(db, board_name, date=date, days=HEAT_WINDOW_DAYS)
             if (include_l2 and state.get("ok")) else None)
     if heat is not None:
         if heat.get("any"):
-            lines.append(f"题材热度序列（近 {HEAT_WINDOW_DAYS} 日）："
+            lines.append(f"题材热度序列（近 {HEAT_WINDOW_DAYS} 个交易日）："
                          f"{_heat_line(heat)}")
-        else:
-            lines.append(f"题材热度序列：近 {HEAT_WINDOW_DAYS} 日无该题材的新闻/事件痕迹")
+        elif heat.get("axisOk"):
+            lines.append(f"题材热度序列：近 {HEAT_WINDOW_DAYS} 个交易日无该题材的新闻/事件痕迹")
+        # 交易日轴不可得（axisOk=False）：热度行整行缺席，缺席状态由
+        # 结构化 heatSeries.axisOk 承载
     # 2026-11-18 用户裁决：「无匹配」占位行整行缺席（2026-11-10 保留例外收窄）；
     # 缺席状态只进结构化字段（events 空列表 + state.ok / doc.evidenceEventTitles）。
     if state.get("ok") and ev_hits:
-        lines.append("当日题材事件：")
+        lines.append("近三日题材事件：")
         for ev in ev_hits:
             src = f"，来源 {ev.get('source')}" if ev.get("source") else ""
             hot = f"，热度 {ev.get('hotVal')}" if ev.get("hotVal") is not None else ""
@@ -979,10 +1084,12 @@ def build_theme_evidence_block(db, *, board_name: str, date: str,
         for it in news_hits:
             stocks = it.get("stocks") or []
             top = [s for s in stocks if s.get("setTop")][:3] or stocks[:3]
-            # KPL Rate 本身就是百分数值（-1.74 = 当日 -1.74%），不再 ×100
+            # KPL Rate 本身就是百分数值（-1.74 = 当日 -1.74%），不再 ×100；
+            # Rate=0（未产生成交牌价）只出名，+0.00% 无判读信息量
             st_txt = "关联股 " + "、".join(
                 f"{s.get('name')}{s.get('rate'):+.2f}%"
-                if isinstance(s.get("rate"), (int, float)) else str(s.get("name"))
+                if isinstance(s.get("rate"), (int, float)) and s.get("rate") != 0
+                else str(s.get("name"))
                 for s in top) if top else ""
             # 语料卫生红线：匹配方式/弱匹配标注不进叙事（AGENTS §1.2-8）
             parens = f"（{st_txt}）" if st_txt else ""
@@ -1024,9 +1131,14 @@ def build_theme_evidence_block(db, *, board_name: str, date: str,
             board_resolved = True
             lead_chars = (leader_expound_chars
                           if leader_code and leader_expound_chars else content_chars)
-            lines.append(f"板内解析（「{board_name}」{board_stocks_n} 只{l2_tag}）："
-                         f"{lead_label} {lead.get('name')}（{str(lead.get('code') or '')[-6:]}）驱动标签「{tag_line}」｜"
-                         f"解析摘录：{_clip_excerpt(_compress_enum(body or exp), lead_chars)}")
+            excerpt = _compress_enum(_strip_stale_dated_sentences(
+                body or exp, date, max_age_days=EXCERPT_STALE_DAYS))
+            head = (f"板内解析（「{board_name}」{board_stocks_n} 只{l2_tag}）："
+                    f"{lead_label} {lead.get('name')}（{str(lead.get('code') or '')[-6:]}）"
+                    f"驱动标签「{tag_line}」")
+            # 摘录全为陈旧带日期句 → 「解析摘录」段整段缺席（不出占位），驱动标签段保留
+            lines.append(head + (f"｜解析摘录：{_clip_excerpt(excerpt, lead_chars)}"
+                                 if excerpt else ""))
         elif lead is not None:
             lines.append(f"板内解析（「{board_name}」{board_stocks_n} 只{l2_tag}）："
                          f"{lead_label} {lead.get('name')}（{str(lead.get('code') or '')[-6:]}）无异动解析")

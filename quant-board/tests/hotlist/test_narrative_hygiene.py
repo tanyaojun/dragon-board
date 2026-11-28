@@ -574,7 +574,8 @@ def test_hygiene_auction_no_unverifiable_noise():
     assert "不可考" not in bl and "竞价涨幅 +3.05%" in bl
     # 题面措辞同步：竞价三新题无「不可考」（theme_continuation 为 v17 复用共享对象，
     # 题面属题材链裁决范围，本轮不动，保持 is 同一对象身份）
-    for qk in ("auction_leader_seal_today", "leader_catalyst_hardness", "auction_seat_durability"):
+    for qk in ("auction_leader_seal_today", "leader_catalyst_hardness",
+               "auction_process_shape", "seal_deviation_basis"):
         assert "不可考" not in _json.dumps(AL.QUESTIONS_AUCTION_LEADER[qk], ensure_ascii=False)
     # 2026-11-13f review G1/G4：竞价专项禁词集（全局 FORBIDDEN 属 theme 链裁决不动）：
     # 「不可算」（theme 共享梯队行占位段经消费点过滤，见 test_auction_leader_label），

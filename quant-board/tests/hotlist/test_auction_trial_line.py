@@ -24,8 +24,7 @@ TP_ROW = {"start_time": "09:15:01", "end_time": "09:18:13",
 def test_full_row_tp_sample():
     ln = AL.auction_trial_line(TP_ROW)
     assert ln == ("竞价试盘（09:15:01–09:18:13）：首开 756万，首加 40万，最大 961万，"
-                  "最终 898万；试盘涨幅 +4.78%（09:18:13 时点），竞价成交 1398万，"
-                  "换手 0.15%")
+                  "最终 898万；撮合涨幅 +4.78%（09:18:13 时点）")
 
 
 def test_jj_group_needs_both_timepoints():
@@ -33,13 +32,13 @@ def test_jj_group_needs_both_timepoints():
     row = {**TP_ROW, "end_time": None}
     ln = AL.auction_trial_line(row)
     assert ln == "竞价试盘（09:15:01 起）：首开 756万，首加 40万，最大 961万，最终 898万"
-    assert "试盘涨幅" not in ln and "竞价成交" not in ln
+    assert "撮合涨幅" not in ln and "竞价成交" not in ln
 
 
 def test_full_window_annotated_as_match():
     row = {**TP_ROW, "end_time": "09:25:00"}
     ln = AL.auction_trial_line(row)
-    assert "试盘涨幅 +4.78%（竞价全程匹配）" in ln
+    assert "撮合涨幅 +4.78%（竞价全程匹配）" in ln
 
 
 def test_numeric_amounts_formatted():
@@ -48,7 +47,7 @@ def test_numeric_amounts_formatted():
            "jj_percent": -1.5, "jj_amount": 1_398_000.0}
     ln = AL.auction_trial_line(row)
     assert "首开 75.6万" in ln and "最大 96.1万" in ln
-    assert "试盘涨幅 -1.50%（09:20:11 时点）" in ln
+    assert "撮合涨幅 -1.50%（09:20:11 时点）" in ln
     assert "最终" not in ln and "换手" not in ln
 
 
@@ -141,7 +140,8 @@ def test_vA3_hard_oneword_bid_zero_is_true_zero_not_weak():
 
 def test_vA3_c_audit_trial_supply_alignment():
     """C 轨道审计回归（2026-11-14 base-rate-60d 评估后）：
-    ① 试盘行 9 个渲染字段全部被 settlement 题供给清单引用（无死引用/漏供给）；
+    ① 试盘行渲染字段全部被形态题供给清单引用（无死引用/漏供给）；成交/换手
+    不在试盘行（竞价行「竞价成交额/竞价换手」是判据引用的单一事实源）；
     ② 结局字段（percent 收盘涨幅）不渲染——试盘行是 09:25 前可观测事实，
     look-ahead 泄漏 = 叙事假证据（天普 11-12 池漏档同级教训）。"""
     trial = {"start_time": "09:15:01", "end_time": "09:18:13", "jj_percent": 4.78,
@@ -152,16 +152,18 @@ def test_vA3_c_audit_trial_supply_alignment():
              "pre_percent": 10.0, "price": "73.82", "bk_name": "半导体(3)"}
     ln = AL.auction_trial_line(trial)
     assert ln is not None
-    # ① 全字段渲染 + 判据供给清单引用（试盘行与题面供给对齐，缺一即漂移）
-    pairs = (("start_time", "09:15:01", "开始"), ("end_time", "09:18:13", "结束"),
-             ("jj_percent", "试盘涨幅", "试盘涨幅"), ("jj_amount", "竞价成交", "竞价成交"),
-             ("jj_turnover", "换手", "换手"), ("first_amount", "首开", "首开额"),
+    # ① 渲染字段 + 判据供给清单引用（试盘行与题面供给对齐，缺一即漂移）
+    pairs = (("start_time", "09:15:01", "时点"), ("end_time", "09:18:13", "时点"),
+             ("jj_percent", "撮合涨幅", "撮合涨幅"), ("first_amount", "首开", "首开额"),
              ("first_add", "首加", "首加额"), ("max_amount", "最大", "最大额"),
              ("last_amount", "最终", "最终额"))
-    supply = AL.QUESTIONS_AUCTION_LEADER["trial_settlement_pattern"]["instructions"]
+    supply = AL.QUESTIONS_AUCTION_LEADER["auction_process_shape"]["instructions"]
     for field, shown, cited in pairs:
         assert shown in ln, f"{field} 渲染缺席"
         assert cited in supply, f"{field} 未被判据供给清单声明（死引用或漏供给）"
+    # 成交/换手不进试盘行（判据引用走竞价行，供给清单仍声明竞价成交额/竞价换手）
+    assert "竞价成交" not in ln and "换手" not in ln and "1398" not in ln and "0.15" not in ln
+    assert "竞价成交额" in supply and "竞价换手" in supply
     # ② 结局字段不进叙事
     assert "9.99" not in ln and "收盘" not in ln and "流通市值" not in ln \
         and "73.82" not in ln and "半导体" not in ln
@@ -176,7 +178,7 @@ def test_trial_line_noncanonical_end_no_semantic_note():
         ln = AL.auction_trial_line(trial)
         assert ln is not None
         assert "竞价全程匹配" not in ln and end not in ln
-        assert "试盘涨幅" not in ln          # 时点不可锚 → 快照组不出
+        assert "撮合涨幅" not in ln          # 时点不可锚 → 快照组不出
         assert "最终 898.0万" in ln          # 量价累计段是真实事实，保留
 
 
@@ -209,3 +211,73 @@ def test_bid_line_all_missing_row_absent():
             "bidding_amount": None, "zt_buy_amount": None,
             "trio_state": "not_in_auction_pool"}
     assert AL.auction_bid_line([{"label": "榜外股", "item": item}]) is None
+
+
+# ══════ B2 竞价事实行整理（预登记 auction-leader-b2-narrative-tidy-20261128）══════
+
+def test_b2_trial_line_only_committee_trajectory():
+    """试盘行只留委买额轨迹：撮合涨幅段保留，竞价成交/换手不渲染（竞价行单一事实源）。"""
+    ln = AL.auction_trial_line(TP_ROW)
+    assert "撮合涨幅 +4.78%" in ln and "首开 756万" in ln and "最终 898万" in ln
+    assert "竞价成交" not in ln and "换手" not in ln and "1398" not in ln and "0.15" not in ln
+
+
+def test_b2_series_line_grouped_dimensions_with_diff():
+    """过程事实行按维度分组：涨幅组（首帧→末帧「→」链 + 差读数）与委买额组以
+    「；」分隔；首帧>撮合 → 回落差、<撮合 → 抬升差、两位零差/非数值不出。"""
+    facts = {"first": {"ts": 1765275305, "bidding_pct": 7.20},
+             "max": {"ts": 1765275760, "zt_buy_amount": 3.0e8},
+             "last": {"ts": 1765275910, "bidding_pct": 5.80}}
+    ln = AL.bidding_series_line(facts, matched_pct=6.14)
+    assert ln.startswith("竞价过程事实：")
+    assert "首帧涨幅 7.20%" in ln and "末帧 5.80%" in ln and "委买额峰值 3.00亿" in ln
+    assert "首帧→撮合回落 1.06 个百分点" in ln
+    assert ln.index("首帧涨幅") < ln.index("首帧→撮合") < ln.index("委买额峰值")
+    assert "；" in ln and "首帧竞价涨幅" not in ln
+    ln = AL.bidding_series_line(facts, matched_pct=8.0)
+    assert "首帧→撮合抬升 0.80 个百分点" in ln
+    ln = AL.bidding_series_line(facts, matched_pct=7.20)
+    assert "首帧→撮合" not in ln                       # 零差（含 |d|<0.005）不出
+    ln = AL.bidding_series_line(facts, matched_pct="6.14")
+    assert "首帧→撮合" not in ln                       # 非数值不参与
+
+
+def test_b2_series_line_diff_requires_first_frame_rendered():
+    """首帧段缺席（缺时点/缺值）→ 差段不出（不引叙事外事实）；单组渲染无「；」。"""
+    no_ts = {"first": {"bidding_pct": 7.20}, "last": {"ts": 1, "bidding_pct": 5.0}}
+    ln = AL.bidding_series_line(no_ts, matched_pct=4.0)
+    assert "首帧→撮合" not in ln and "首帧涨幅" not in ln and "末帧 5.00%" in ln
+    first_only = {"first": {"ts": 1765275305, "bidding_pct": 7.20},
+                  "max": {"ts": 1765275760, "zt_buy_amount": 3.0e8}}
+    ln = AL.bidding_series_line(first_only, matched_pct=6.14)
+    assert "首帧涨幅 7.20%" in ln and "首帧→撮合回落 1.06 个百分点" in ln
+    assert ln.index("首帧涨幅") < ln.index("首帧→撮合") < ln.index("委买额峰值")
+    amt_only = {"max": {"ts": 1765275760, "zt_buy_amount": 3.0e8}}
+    assert AL.bidding_series_line(amt_only) is None   # 无首/末帧=整行缺席（既有合同）
+    pct_only = {"first": {"ts": 1765275305, "bidding_pct": None},
+                "max": {"ts": 1765275760, "zt_buy_amount": 3.0e8},
+                "last": {"ts": 1765275910, "bidding_pct": None}}
+    ln = AL.bidding_series_line(pct_only)
+    assert ln == "竞价过程事实：委买额峰值 3.00亿（18:22:40）"   # 帧在而 pct 缺 → 仅额组
+
+
+def test_b2_board_belong_bridge_tracks():
+    """板块归属口径桥：推送概念/试盘板块/产业树各轨异名才出；产业树名与试盘板块
+    名同名一轨只出现一次；全同名无括注。"""
+    base = dict(date="2026-11-28", prev_date="2026-11-27",
+                leader_name="中嘉博创", leader_code="000889", board="国产算力",
+                push_line=None, bid_line=None, structure=None,
+                evidence_block="题材证据块：测试")
+    narr = AL.build_auction_leader_narrative(
+        push_board="算力", trial_board="算力", industry_name="国产算力芯片", **base)
+    assert ("板块归属：国产算力（竞价推送概念：算力；试盘板块：算力；"
+            "产业树：国产算力芯片）") in narr
+    narr = AL.build_auction_leader_narrative(
+        push_board="国产算力", trial_board="国产算力", industry_name="国产算力", **base)
+    assert "板块归属：国产算力\n" in narr and "竞价推送概念" not in narr
+    narr = AL.build_auction_leader_narrative(
+        push_board=None, trial_board="算力", industry_name="算力", **base)
+    assert "板块归属：国产算力（试盘板块：算力）" in narr
+    narr = AL.build_auction_leader_narrative(
+        push_board=None, trial_board=None, industry_name=None, **base)
+    assert "板块归属：国产算力\n" in narr and "（" not in narr.split("\n")[2]

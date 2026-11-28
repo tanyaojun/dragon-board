@@ -446,7 +446,7 @@ def test_rebuild_valid_ratio_carryover(fx):
     new_ln = new["bidLine"]
     if m and float(m.group(1)) > 0:
         assert f"竞昨比 {m.group(1)}%" in new_ln
-    assert "竞价净额 0.11亿" in new_ln   # 公布净额照出（11109148 → 0.11亿）
+    assert "竞价净额 1110.9万" in new_ln   # 公布净额照出（11109148 → 1110.9万）
     assert rep["ok"]
 
 

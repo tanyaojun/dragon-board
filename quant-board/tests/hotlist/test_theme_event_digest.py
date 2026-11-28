@@ -62,15 +62,34 @@ def _project(doc, projection):
     return {k: doc.get(k) for k, v in projection.items() if v}
 
 
+def _axis_dates(end: str, n: int) -> list[str]:
+    """测试交易日轴：end 之前 n 个「交易日」（只剔周末的简化日历，非真实节假日）。"""
+    from datetime import date as _d, timedelta
+    cur = _d.fromisoformat(end) - timedelta(days=1)
+    out = []
+    while len(out) < n:
+        if cur.weekday() < 5:
+            out.append(cur.isoformat())
+        cur -= timedelta(days=1)
+    return list(reversed(out))
+
+
+def _trading_frames(dates: list[str]) -> list[dict]:
+    return [{"datasetId": "dragonboard_live", "type": "half_hour", "tradingDate": d}
+            for d in dates]
+
+
 class FakeDb:
     def __init__(self, industry=None, topic=None, news=None, calendar=None,
-                 industry_stocks=None):
+                 industry_stocks=None, frames=None):
         self.cols = {
             "jiuyan_ai_industry": FakeCol(industry),
             "kpl_topic_events": FakeCol(topic),
             "kpl_theme_news": FakeCol(news),
             "kpl_theme_calendar": FakeCol(calendar),
             "jiuyan_industry_stocks": FakeCol(industry_stocks),
+            "snapshot_frames": FakeCol(frames if frames is not None else
+                                       _trading_frames(_axis_dates("2026-10-22", 11))),
         }
 
     def __getitem__(self, name):
@@ -88,7 +107,7 @@ NODES = [
      "contentChangedDate": None, "lastFetchDate": "2026-10-22"},
 ]
 
-# 开盘啦题材事件（真实样本：2026-10-21/22 实抓）
+# 开盘啦题材事件（真实样本：2026-10-21/22 实抓；GTC 标题按 B1 标题级单通道改名）
 TOPIC = [
     {"_id": "2026-10-21:2498", "kind": "kpl_topic_event", "eventId": "2498",
      "day": "2026-10-21",
@@ -97,7 +116,7 @@ TOPIC = [
      "source": "央视新闻", "hotVal": 38836, "num": 58, "detailFetched": True,
      "lastFetchDate": "2026-10-22"},
     {"_id": "2026-10-21:2499", "kind": "kpl_topic_event", "eventId": "2499",
-     "day": "2026-10-21", "title": "英伟达GTC大会来了！黃仁勋重磅演讲",
+     "day": "2026-10-21", "title": "英伟达GTC大会：人形机器人重磅演讲",
      "content": "黄仁勋将在21日发表主题演讲，聚焦物理AI与机器人。", "source": "开盘啦",
      "hotVal": 46417, "detailFetched": True, "lastFetchDate": "2026-10-22"},
 ]
@@ -124,11 +143,11 @@ CALENDAR = [
      "tagName": "会议", "stocks": [], "lastFetchDate": "2026-10-22"},
 ]
 
-# 韭研异动板内解析（L2，俄乌重建分组）
+# 韭研异动板内解析（L2，俄乌重建分组；互动句日期取 60 天窗内，B1 剔陈旧句不动它）
 RUSSIA_ACTION = [{"_id": "2026-10-22:final", "fields": [
     {"name": "俄乌重建", "count": 5, "stocks": [
         {"code": "sz001360", "name": "南矿集团",
-         "expound": "金属矿山设备+金矿\n1、2023年6月2日互动，俄罗斯市场主机和配件供应受限是公司的市场机会。"},
+         "expound": "金属矿山设备+金矿\n1、2026年9月2日互动，俄罗斯市场主机和配件供应受限是公司的市场机会。"},
         {"code": "sz002097", "name": "山河智能",
          "expound": "工程机械+超深振冲钻机\n1、2026年半年报，旋挖钻机、液压静压压桩机等。"},
     ]},
@@ -184,9 +203,9 @@ def test_block_contains_industry_and_kpl_sections():
     assert text.startswith(D.BLOCK_HEADER)
     assert "板块级催化原文（「国产机器人」" in text and "匹配方式" not in text
     # 开盘啦题材事件：仅标题+热度+日期（2026-10-28 用户裁决，正文不出）；
-    # GTC 为正文级命中（标题未含机器人）→ 弱匹配降级标注
-    assert "当日题材事件：" in text, "2026-10-30g：括号注删"
-    assert "- 2026-10-21 英伟达GTC大会来了！黃仁勋重磅演讲" in text
+    # B1 标题级单通道：正文级命中（标题无字面关联）整条不进
+    assert "近三日题材事件：" in text
+    assert "- 2026-10-21 英伟达GTC大会：人形机器人重磅演讲" in text
     assert "黄仁勋将在21日发表主题演讲" not in text, "事件正文不再进叙事（仅标题+热度+日期）"
     assert "弱匹配" not in text, "弱匹配标注撤出叙事（AGENTS §1.2-8）"
     # 前瞻日历（开盘啦）
@@ -257,7 +276,7 @@ def test_block_fail_visible_paths():
     # 2026-11-18 用户裁决：「无匹配」占位行整行缺席，缺席只进结构化字段
     out4 = D.build_theme_evidence_block(_db(topic=[], news=[], calendar=[]),
                                         board_name="机器人", date="2026-10-22")
-    assert "当日题材事件" not in out4["text"], "无命中整行缺席，不留占位"
+    assert "近三日题材事件" not in out4["text"], "无命中整行缺席，不留占位"
     assert "题材新闻/前瞻日历" not in out4["text"]
     assert "近两日题材新闻" not in out4["text"]
     assert "未来 3 日既定事件" not in out4["text"]
@@ -299,45 +318,77 @@ def test_relay_compat_shape_has_no_l2_or_news_sections():
     text = out["text"]
     assert "板内解析" not in text
     assert "近两日题材新闻" not in text
-    assert "当日题材事件" in text and "既定事件" in text, "relay 保留当日+未来事件层（来源=开盘啦）"
+    assert "近三日题材事件" in text and "既定事件" in text, "relay 保留近三日+未来事件层（来源=开盘啦）"
     assert "既定事件" in text
 
 
 # ── v5：题材热度序列（炒作深度/延续性判据的核心原料） ─────────────────────
 def test_heat_series_daily_aggregation_and_trend_line():
     db = _db()
+    # B1：T-1（10-21）有 Kword=俄乌重建 的新闻 1 条；当日条目不进序列（T-1 截止）
+    db.cols["kpl_theme_news"] = FakeCol([{**NEWS[0], "eventDate": "2026-10-21"}])
     out = D.build_theme_evidence_block(db, board_name="俄乌重建", date="2026-10-22",
                                        leader_code="001360")
     text = out["text"]
-    assert f"题材热度序列（近 {D.HEAT_WINDOW_DAYS} 日）：" in text
+    assert f"题材热度序列（近 {D.HEAT_WINDOW_DAYS} 个交易日）：" in text
     assert "断流/见顶" not in text
-    # 10-22 有 Kword=俄乌重建 的新闻 1 条
-    assert "10-22 新闻1·事件0" in text
+    assert "10-21 新闻1·事件0" in text
     # 无痕迹的连续零日区间化（2026-11-17 语料精简：断流事实无损，逐字重复删除）
-    assert "10-13~10-21 新闻0·事件0（连续9日）" in text
-    assert "10-20 新闻0·事件0" not in text
+    assert "10-08~10-20 新闻0·事件0（连续9日）" in text
     assert out["heatSeries"]["any"] is True
 
 
 def test_heat_series_empty_is_explicit_not_silent():
     db = _db(news=[], topic=[])
     out = D.build_theme_evidence_block(db, board_name="机器人", date="2026-10-22")
-    assert (f"题材热度序列：近 {D.HEAT_WINDOW_DAYS} 日无该题材的新闻/事件痕迹"
+    assert (f"题材热度序列：近 {D.HEAT_WINDOW_DAYS} 个交易日无该题材的新闻/事件痕迹"
             ) in out["text"] and "不代表无催化" not in out["text"]
     assert out["heatSeries"]["any"] is False
 
 
 def test_heat_window_widened_to_ten_days():
-    """S2（2026-10-24b）：窗 5→10 日——「断流/见顶」判据需要更长窗看趋势拐点。"""
+    """S2（2026-10-24b）：窗 5→10 交易日——「断流/见顶」判据需要更长窗看趋势拐点。"""
     assert D.HEAT_WINDOW_DAYS == 10
     db = _db()
+    db.cols["kpl_theme_news"] = FakeCol([{**NEWS[0], "eventDate": "2026-10-21"}])
     out = D.build_theme_evidence_block(db, board_name="俄乌重建", date="2026-10-22",
                                        leader_code="001360")
-    # 序列覆盖 10 个日槽（2026-11-17：连续零日区间化，9 零日+1 有痕日=10 槽）
-    seg = out["text"].split("题材热度序列（近 10 日）：", 1)[1].split("\n", 1)[0]
+    # 序列覆盖 10 个交易日槽（连续零日区间化，9 零日+1 有痕日=10 槽）
+    seg = out["text"].split("题材热度序列（近 10 个交易日）：", 1)[1].split("\n", 1)[0]
     parts = seg.split("；")
-    assert parts[0] == "10-13~10-21 新闻0·事件0（连续9日）"
-    assert parts[-1].startswith("10-22 ") and len(parts) == 2
+    assert parts[0] == "10-08~10-20 新闻0·事件0（连续9日）"
+    assert parts[-1].startswith("10-21 ") and len(parts) == 2
+
+
+def test_heat_series_trading_day_axis_b1():
+    """B1（2026-11-28）：取点轴=交易日、截止 T-1、周末条目归下一交易日点。
+
+    T 日（10-22）条目不进序列（晨间槽只有部分条目，T 点恒近零值=假断流）；
+    周六（10-10）条目归 10-12 点（影响在下一交易日兑现，数据不丢）。
+    """
+    db = _db()
+    db.cols["kpl_theme_news"] = FakeCol([
+        {**NEWS[0], "eventDate": "2026-10-22"},
+        {**NEWS[0], "_id": "news:w", "eventDate": "2026-10-10"},
+    ])
+    out = D.build_theme_evidence_block(db, board_name="俄乌重建", date="2026-10-22",
+                                       leader_code="001360")
+    seg = out["text"].split("题材热度序列（近 10 个交易日）：", 1)[1].split("\n", 1)[0]
+    assert "10-10" not in seg, "非交易日不出点"
+    assert "10-12 新闻1·事件0" in seg, "周六条目归下一交易日（10-12）"
+    assert "10-13~10-21 新闻0·事件0（连续7日）" in seg, "序列止于 T-1（10-21），无 T 日点"
+    assert "10-22" not in seg, "当日（10-22）条目不进序列"
+    assert out["heatSeries"]["axisOk"] is True
+
+
+def test_heat_series_absent_when_trading_axis_unavailable():
+    """B1：交易日轴不可得（snapshot_frames 无档）→ 热度行整行缺席（不伪造「无痕迹」），
+    缺席状态由结构化 axisOk=False 留痕。"""
+    db = _db(news=[], topic=[])
+    db.cols["snapshot_frames"] = FakeCol([])
+    out = D.build_theme_evidence_block(db, board_name="机器人", date="2026-10-22")
+    assert "题材热度序列" not in out["text"]
+    assert out["heatSeries"]["axisOk"] is False and out["heatSeries"]["any"] is False
 
 
 def test_heat_series_absent_in_relay_compat_shape():
@@ -360,6 +411,11 @@ def test_shared_anchor_generic_words_are_not_anchors():
     # 不因泛词在板名里扫描序靠前就连坐（修复前此处返回 None）
     assert D._shared_anchor("智能驾驶", "智能网联驾驶辅助政策出台") == "驾驶", \
         "泛词「智能」不得否决专有锚「驾驶」"
+    # B1（2026-11-28）补「国产」：横切多题材（国产算力/软件/替代/大飞机），
+    # 经「国产」关联不构成题材证据；只跳过不否决——「算力」专有锚不受连坐
+    assert D._shared_anchor("国产算力", "国产替代政策加码") is None, "「国产」泛词不当锚"
+    assert D._shared_anchor("国产算力", "算力国产化率提升") == "算力", \
+        "泛词「国产」不得否决专有锚「算力」"
     for w in D.GENERIC_ANCHORS:
         assert len(w) == 2, "黑名单只封 2 字泛词（更长锚自带区分度）"
 
@@ -750,7 +806,8 @@ def test_alias_ai_video_board_normalized_key():
     ev = {"title": "AI视频概念异动：红果短剧流量新高", "content": "",
           "day": "2026-11-02", "hotVal": 88}
     ev_hits = D.match_kpl_events([ev], "AI影视/传媒")
-    assert ev_hits and ev_hits[0]["titleHit"] is True, "标题级命中=强关联"
+    assert ev_hits and ev_hits[0]["matchHow"] == "包含", "标题级命中放行"
+    assert "titleHit" not in ev_hits[0], "B1 标题级单通道后 titleHit 退役"
     cal = {"tagName": "会议", "brief": "AI视频产业大会将于11月5日举行", "date": "2026-11-05"}
     assert D.match_kpl_calendar([cal], "AI影视/传媒"), "日历 brief 包含锚命中"
     # 短剧/影视短剧/AI短剧 同归 AI视频
@@ -863,8 +920,9 @@ def test_alias_yiliao_yiyao_anchor_ai_medical():
     assert (m["node"] or {}).get("name") == "AI医疗", "alias 精确命中 level1 裸节点，医疗器械不入池"
 
 
-# 2026-11-14b 竞价链原料修复：L2 回退 + 龙头解析全文（天普 605255 复盘）
-LONG_EXP_CORE = "2023年6月2日互动，俄罗斯市场主机和配件供应受限是公司的市场机会，公司已布局俄语区售后服务网络。"
+# 2026-11-14b 竞价链原料修复：L2 回退 + 龙头解析全文（天普 605255 复盘）；
+# 核心句不带日期（截断治理测试与 B1 剔陈旧句正交）
+LONG_EXP_CORE = "俄罗斯市场主机和配件供应受限是公司的市场机会，公司已布局俄语区售后服务网络。"
 LONG_ACTION = [{"_id": "2026-10-22:final", "fields": [
     {"name": "俄乌重建", "count": 1, "stocks": [
         {"code": "sz001360", "name": "南矿集团",
@@ -1175,3 +1233,114 @@ def test_heat_line_zero_run_compression():
                       {"date": "2026-11-09", "newsN": 0, "eventN": 0, "maxHot": None},
                       {"date": "2026-11-10", "newsN": 2, "eventN": 0, "maxHot": None}]}
     assert D._heat_line(one) == "11-08 新闻1·事件0；11-09 新闻0·事件0；11-10 新闻2·事件0"
+
+
+# ── B1（2026-11-28）题材证据块去噪：标题级事件 / 陈旧条目剔除 / 关联股零涨幅 ──
+def test_events_title_level_only_body_hits_dropped():
+    """B1：题材事件只放行标题级命中——正文级命中（标题与题材无字面关系）整条不进
+    事件节与结构化列表（事件正文已不进叙事，正文级命中只剩「不知为何在场」的标题）。"""
+    events = [{"_id": "e:body", "day": "2026-10-22", "title": "某发布会举行",
+               "content": "会上介绍机器人新品路线图", "source": "开盘啦", "hotVal": 10,
+               "detailFetched": True, "lastFetchDate": "2026-10-22"}]
+    out = D.build_theme_evidence_block(_db(topic=events, news=[], calendar=[]),
+                                       board_name="机器人", date="2026-10-22")
+    assert "近三日题材事件" not in out["text"] and out["events"] == []
+
+
+def test_news_zero_rate_stock_name_only():
+    """B1：关联股 Rate=0（未产生成交牌价）只出名——+0.00% 无判读信息量且易误读为平盘。"""
+    news = [{**NEWS[0], "stocks": [
+        {"code": "001360", "name": "南矿集团", "rate": 0, "setTop": 1},
+        {"code": "002097", "name": "山河智能", "rate": -1.74, "setTop": 1}]}]
+    out = D.build_theme_evidence_block(_db(news=news), board_name="俄乌重建",
+                                       date="2026-10-22")
+    assert "关联股 南矿集团、山河智能-1.74%" in out["text"]
+    assert "+0.00%" not in out["text"]
+
+
+STALE_DATED_ACTION = [{"_id": "2026-10-22:final", "fields": [
+    {"name": "俄乌重建", "count": 1, "stocks": [
+        {"code": "sz001360", "name": "南矿集团",
+         "expound": "金属矿山设备+金矿\n"
+                    "1、2023年6月2日互动，俄罗斯市场主机和配件供应受限。\n"
+                    "2、2026年10月2日公告，签订海外矿山设备订单。"}]}]}]
+
+
+def test_l2_excerpt_stale_dated_sentences_dropped():
+    """B1：板内解析摘录剔 60 天前带日期句（整句剔除，无日期句不判陈旧）。"""
+    db = _db()
+    db.cols["jiuyan_action"] = FakeCol(STALE_DATED_ACTION)
+    res = D.build_theme_evidence_block(db, board_name="俄乌重建", date="2026-10-22",
+                                       leader_code="001360")
+    text = res["text"]
+    assert "2023年6月2日" not in text, "60 天前带日期句整句剔除"
+    assert "2026年10月2日公告" in text, "60 天内带日期句保留"
+    assert "驱动标签「金属矿山设备+金矿」" in text, "摘录剔除不动驱动标签段"
+    assert res["boardResolved"] is True
+
+
+def test_l2_excerpt_all_stale_dated_drops_excerpt_segment():
+    """B1：摘录全部为陈旧带日期句 → 「解析摘录」段整段缺席（不出占位），驱动标签段保留。"""
+    db = _db()
+    db.cols["jiuyan_action"] = FakeCol([{"_id": "2026-10-22:final", "fields": [
+        {"name": "俄乌重建", "count": 1, "stocks": [
+            {"code": "sz001360", "name": "南矿集团",
+             "expound": "金属矿山设备+金矿\n1、2023年6月2日互动，俄罗斯市场主机和配件供应受限。"}]}]}])
+    res = D.build_theme_evidence_block(db, board_name="俄乌重建", date="2026-10-22",
+                                       leader_code="001360")
+    assert "解析摘录" not in res["text"]
+    assert "板内解析（「俄乌重建」" in res["text"]
+    assert "金属矿山设备+金矿" in res["text"] and res["boardResolved"] is True
+
+
+STALE_ENTRY_CONTENT = (
+    "事件：\n"
+    "1、2026年10月21日盘后讯，人形机器人新品发布。\n"
+    "2、2026年9月10日盘后讯，某厂商宣布扩产。\n"
+    "3、2026年6月16日盘前讯，玻璃基板技术验证进展。\n"
+    "产业信息：\n"
+    "1、据机构研报，2029年市场规模约2.12亿美元。")
+
+
+def test_industry_content_dated_entries_45d_window():
+    """B1：催化原文带日期条目只出 45 天内条目（6-16 条目剔）；无日期常设段不动。"""
+    nodes = [{"code": "0079", "name": "机器人", "level": 1, "hot": 1.0,
+              "content": STALE_ENTRY_CONTENT,
+              "contentChangedDate": "2026-10-22", "lastFetchDate": "2026-10-22"}]
+    out = D.build_theme_evidence_block(_db(industry=nodes, topic=[], news=[], calendar=[]),
+                                       board_name="机器人", date="2026-10-22")
+    text = out["text"]
+    assert "2026年6月16日" not in text, "45 天外条目剔除"
+    assert "2026年10月21日" in text and "2026年9月10日" in text
+    assert "产业信息" in text and "2029年市场规模" in text, "无日期段不判陈旧"
+
+
+def test_industry_content_all_stale_keeps_newest_entry():
+    """B1：条目全陈旧 → 保最新一条（证据不整段缺席），次新条目剔除。"""
+    nodes = [{"code": "0079", "name": "机器人", "level": 1, "hot": 1.0,
+              "content": "事件：\n1、2026年6月16日盘前讯，玻璃基板技术验证进展。\n"
+                         "2、2026年4月16日下午，台积电一季度会议。\n",
+              "contentChangedDate": "2026-10-22", "lastFetchDate": "2026-10-22"}]
+    out = D.build_theme_evidence_block(_db(industry=nodes, topic=[], news=[], calendar=[]),
+                                       board_name="机器人", date="2026-10-22")
+    text = out["text"]
+    assert "2026年4月16日" not in text
+    assert "2026年6月16日" in text, "全陈旧保最新一条"
+
+
+def test_dated_filters_unit_semantics():
+    """B1 助手单测：无年日期回退上一年；阈值边界（恰 45/60 天保留）；跨年补年。"""
+    # 无年补年：取数年内未来日期回退上一年（12月30日 遇 1 月取数）
+    assert D._dated_age_days("12月30日公告", "2026-01-05") == 6
+    # 恰在阈值上不剔（>max 才剔）；混合条目剔陈留新；单条目全陈旧保唯一一条
+    assert D._dated_age_days("2026年9月7日", "2026-10-22") == 45
+    both = "1、2026年10月1日讯，A。\n2、2026年9月6日讯，B。"
+    assert D._filter_stale_dated_entries(both, "2026-10-22",
+                                         max_age_days=45) == "1、2026年10月1日讯，A。"
+    assert D._filter_stale_dated_entries("1、2026年9月6日讯，A。", "2026-10-22",
+                                         max_age_days=45) == "1、2026年9月6日讯，A。"
+    # 句级：无日期句保留；空输入空输出
+    sents = "2023年1月1日纪要，X。新签订单公告。"
+    assert D._strip_stale_dated_sentences(sents, "2026-10-22",
+                                          max_age_days=60) == "新签订单公告。"
+    assert D._strip_stale_dated_sentences("", "2026-10-22", max_age_days=60) == ""

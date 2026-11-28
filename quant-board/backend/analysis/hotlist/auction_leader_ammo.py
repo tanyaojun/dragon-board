@@ -23,13 +23,12 @@ from backend.operations.auction_trial_derive import normalize_trial_time
 _TIME_PAT = re.compile(r"^\d{2}:\d{2}(:\d{2})?$")   # 规范 hh:mm(:ss)（finding-2 防御）
 from backend.analysis.hotlist.theme_leader_ammo import (
     QUESTIONS_THEME_LEADER,
-    _fmt_amount_yuan,
     _qnum,
     _questions_hash,
 )
 
-QUESTION_SET_VERSION_AUCTION_LEADER = "vA6"   # 2026-11-18 投喂文本红线清洁（用户裁决）：共享题源（题材深度/延续/硬度 instructions）随题材 v19 清洁被动变更→换代 vA6（vA5 未首烧零代际成本）；判据语义零变动。前版 vA5 = fb671c8f0223（含 B4 接线 + review 清洁度修；再前 vA4 = cd5639a7407f，跨代不可比）
-AMMO_VERSION_AUCTION_LEADER = "2026-11-19a"   # 竞价三字段单一投影层（用户裁决彻底版）：净额状态门缺位整段缺席（掉池股未公布不烘 0）、额=col10 掉池前虚拟观测、换手派生；留池真 0 照出；bidLine/bidLineState 结构化字段供外科重建。题面 vA6 hash 不变。前版 2026-11-18d = 共享题材证据块「无匹配」占位行整行缺席；再前 2026-11-18c = jj_percent 权威换源（3006 存档 09:25 开盘涨幅）
+QUESTION_SET_VERSION_AUCTION_LEADER = "vA7"   # 2026-11-28 过程形态换代（预登记 auction-leader-vA7-process-shape-seat-retirement-20261128，用户裁决）：身位题退役（85 份已结算档 core/contested 差 4.6pp 且必引证据 0 在场）、trial_settlement_pattern 换 auction_process_shape（一字/非一字 72%/48% 主轴保留、时点轴退役）、封板题竞昨比改正+催化升档确证删除（soft_meme 73%>hard_fact 36% 反直觉）+偏离依据结构化小题 seal_deviation_basis。前版 vA6 = f945412269fd（跨代不可比）
+AMMO_VERSION_AUCTION_LEADER = "2026-11-28b"   # B2 竞价事实行整理（预登记 auction-leader-b2-narrative-tidy-20261128）：试盘行只留委买额轨迹（成交/换手归竞价行单一事实源）+过程事实行按维度分组并给首帧→撮合差读数+板块归属行口径桥（推送概念/试盘板块/产业树各轨异名才出）。前版 2026-11-28a = vA7 同批：同板试盘对比行（roster 板内排位单源）+当日涨跌幅限制行+试盘行「撮合涨幅」正名（值自 2026-11-18c 起源=MBL 撮合冻结）+竞价链金额刻度统一（≥1亿 亿/否则 万，消 652万→0.07亿 误导）。再前 2026-11-19a = 竞价三字段单一投影层
 
 # 板块级子集（原文复用 v17，一字不改）
 AUCTION_SECTOR_QUESTIONS = ("theme_speculation_depth", "theme_continuation")
@@ -43,136 +42,105 @@ QUESTIONS_AUCTION_LEADER = {
                         "（涨停）的概率落在哪一档。只判概率档位，不预测价格、不给买卖"
                         "建议。硬规则：①锚对齐：概率中枢=「竞价封板基础率」锚行（程序"
                         "直算、随窗滚动的历史竞价龙头当日封板率）；档位偏离中枢一档以上"
-                        "（上调或下调），理由必须点名锚行具体数字，并给出锚未覆盖的当日"
-                        "新证据（竞价承接突变、催化硬度、身位竞争等），不得凭整体行情"
-                        "乐观或悲观移动档位；锚行缺席时按在场证据判档且 confidence ≤0.6，"
-                        "不得以「无历史锚」判 insufficient；②量化证据：「竞价」行（高开"
-                        "幅度/竞价额/竞价换手/竞价净额/竞昨比/涨停委买额/同板对比；竞昨比="
-                        "竞价额/昨日成交额，涨停委买额=一字封队强度）与「竞价试盘」行（开始/"
-                        "结束试盘时点、试盘涨幅、首开额/最终额）是当日承接的两条可量化"
-                        "判据源，双时点合读（时点语义与背离读法详见形态题③）。一字板分支："
-                        "09:25 匹配价≈涨停限制且竞价成交/换手为零时按硬一字读法，竞价零值"
-                        "是「无对手盘」而非抛压，不得作负证据，涨停委买额作封队强度证据；"
-                        "可撤窗（09:20 前）结束试盘不得单独作负"
-                        "证据（撤单后由真实委托承接封板是常见活板形态），须与试盘涨幅"
-                        "符号/强度、最终额相对首开额的增减合读；试盘涨幅为负（end 时点"
-                        "跌破昨收）可作显著负证据；试盘行缺席时回退按竞价行判据，不得"
-                        "悬空引用缺席行。竞价放量高开且净额为正=承接强；竞价缩量低开或"
-                        "净额大幅为负=承接弱。偏离中枢而引用时必须点名具体数字；行缺席"
-                        "时不得以该行为由调档，也不得自行补 0；③催化与身位：有明确日期"
-                        "与新鲜度的题材证据（产业树/题材事件·新闻/前瞻日历/板内解析）"
-                        "权重高于结构特征；引用新闻须按业务/产业链关联核实；「催化硬度」"
-                        "「身位」两题同调用判答可作交叉引用；④缺失门：三层证据（产业树/"
-                        "题材事件·新闻/板内解析）同时缺失判 insufficient（程序强制覆盖，"
-                        "原答另存备查），不得用结构特征硬填空档；⑤昨日结构事实（连板高度/"
-                        "首封时点/昨日封板与否）与涨停基因行（历史打板画像）只作背景佐证，"
-                        "不得单独定档。",
+                        "（上调或下调）须在「偏离依据」题选对应证据类型，偏离不得凭整体"
+                        "行情乐观或悲观；锚行缺席时按在场证据判档且 confidence ≤0.6，"
+                        "不得以「无历史锚」判 insufficient；②量化证据：「竞价」行（竞价"
+                        "涨幅/竞价净额/竞价换手/竞价成交额/竞昨比/涨停委买额/同板竞价"
+                        "对比；竞昨比=竞价成交量/昨日成交量×100，涨停委买额=一字封队"
+                        "强度）、「竞价试盘」行（撮合涨幅、首开额/首加额/最大额/最终额）"
+                        "与「同板试盘对比」行（板内撮合涨幅与成交额排位、板均值）是当日"
+                        "承接的三条可量化判据源，时点语义与轨迹合读详见形态题。一字板"
+                        "分支：09:25 匹配价≈涨停限制且竞价成交/换手为零时按硬一字读法，"
+                        "竞价零值是「无对手盘」而非抛压，不得作负证据，涨停委买额作封队"
+                        "强度证据；试盘行缺席时回退按竞价行判据，不得悬空引用缺席行。"
+                        "竞价放量高开且净额为正=承接强；竞价缩量低开或净额大幅为负=承接"
+                        "弱。偏离而引用时必须点名具体数字；行缺席时不得以该行为由调档，"
+                        "也不得自行补 0；③背景披露：题材证据块、「催化硬度」题判答、昨日"
+                        "结构事实（连板高度/首封时点/昨日封板与否）与涨停基因行（历史"
+                        "打板画像）只作背景佐证——催化硬度与当日封板在已结算样本上无"
+                        "稳定同向关系，不得以催化硬度或身位类结构特征升降档；④缺失门："
+                        "三层证据（产业树/题材事件·新闻/板内解析）同时缺失判 "
+                        "insufficient，不得用结构特征硬填空档。",
         "criteria": {
             "high_ge65": "高概率≥65%：竞价放量高开且净额为正（承接强），或硬一字"
-                         "（09:25 匹配≈限价且成交/换手为零、涨停委买额成封队）且试盘/末帧"
-                         "顶近限价；催化硬而新鲜（硬事实/当日新增题材事件·新闻/未来 1-2 日"
-                         "既定事件），身位稳固或同板竞价对比领先",
-            "mid_45_65": "中等 45%-65%：承接与催化一强一弱，或与锚中枢同档；典型：催化"
-                         "新鲜但竞价缩量/净额为负，或竞价强但催化陈旧",
-            "low_25_45": "偏低 25%-45%：竞价缩量低开或净额大幅为负（承接弱），或催化"
-                         "陈旧无新增且身位被同板竞价对比挑战",
+                         "（撮合≈限价且成交/换手为零、涨停委买额成封队）；同板试盘"
+                         "对比排位靠前或板均值显著为正可作佐证",
+            "mid_45_65": "中等 45%-65%：承接证据一强一弱，或与锚中枢同档；典型：竞价"
+                         "强但净额/首加额偏弱，或高开但同板试盘对比落后",
+            "low_25_45": "偏低 25%-45%：竞价缩量低开或净额大幅为负（承接弱），或同板"
+                         "试盘对比全面落后且无独立承接证据",
             "verylow_lt25": "很低<25%：竞价大幅低开+净额大幅流出，且题材退潮（板块判定"
                             "=退潮期/临近结束）或昨日断板今日无承接",
             "insufficient": "证据不足：三层证据（产业树/题材事件·新闻/板内解析）同时"
                             "缺失；锚行缺席本身不是 insufficient 理由",
         },
     },
-    # vA3 方向解耦（裁决①：资金并入形态题判据；硬度题保留可证实性单维度）：
-    # 负面硬事实（澄清公告/风险提示等公司级可证实事实）按硬事实计档，不因利空降档——
-    # 方向影响由封板题/形态题合读，本题只判「有多可证实」不判方向（vA2 天普澄清案）
+    # 方向解耦（vA3 裁决保留）：负面硬事实按硬事实计档，本题只判「有多可证实」不判方向。
     "leader_catalyst_hardness": {
         **QUESTIONS_THEME_LEADER["leader_catalyst_hardness"],
-        # vA5（2026-11-18 B5）：竞价叙事无爆发原因行/打标交叉行（题材链专属装配位），
-        # 证据清单同步收窄防悬空引用；③交叉参考规则保留（条件式，行缺席不触发）。
-        # ①继承题材 v18 驱动归因（valence 中性：是否驱动事实）；⑤方向解耦沿 vA3 裁决保留（两维正交：①判
-        # 「是不是驱动事实」，⑤判「驱动事实不因利空降档」；澄清/否认类归①处理）。
+        # 竞价叙事无爆发原因行/打标交叉行（题材链专属装配位），证据清单收窄防悬空引用；
+        # ③交叉参考规则保留（条件式，行缺席不触发）。
         "instructions": QUESTIONS_THEME_LEADER["leader_catalyst_hardness"]["instructions"]
                         .replace("（涨停原因行/爆发原因行/板内解析/题材证据块/打标交叉行/"
                                  "公告计数行）",
                                  "（涨停原因行/板内解析/题材证据块/公告计数行）")
-                        + "⑤方向解耦：负面硬事实（风险提示、股东减持等公司级可证实事实）"
+                        + "⑥方向解耦：负面硬事实（风险提示、股东减持等公司级可证实事实）"
                         "若为驱动事实同样按硬事实计档——硬度只判「可证实性」，不判利好"
                         "利空方向；其对封板/形态的影响由封板题与形态题合读，本题不得因"
                         "方向利空而降档至软催化（澄清/否认类按①驱动归因处理）。",
     },
-    # vA5 B4（2026-11-18）：龙虎榜行接为 T−1 背景佐证（与题材身位题跨链对齐；
-    # 盘前链 T−1 榜单不作当日承接确证，区别于题材盘后链身位题①点名消费）。
-    "auction_seat_durability": {
+    # 过程形态题（vA7，预登记 §2 A2）：主轴=撮合涨幅相对当日涨跌幅限制（一字/非一字
+    # 分裂为已结算档最强单变量）；过程轴=首帧→撮合回落（探索性，判据不嵌率值分布）。
+    "auction_process_shape": {
         "type": "choice",
-        "instructions": "仅依据所给证据（昨日梯队/结构行、同板入选股间"
-                        "竞价高开与竞价额对比、热度排名行、龙虎榜行（T−1 主力净额/"
-                        "席位买入/机构净买，背景佐证）、题材热度行、板块判定行），"
-                        "判断该竞价龙头在板块内的**身位稳固度**——是稳固核心、被挑战，"
-                        "还是可替代的接力位。只判身位性质，不预测价格、不给买卖建议。"
-                        "硬规则：①判档必须点名昨日梯队领先差/同板竞价对比/"
-                        "热度排名中至少一项具体事实；②同板对比中竞价额为零且高开≈限价"
-                        "的入选股按一字无对手盘读，不作额落后（与封板题一字板分支同口径）；"
-                        "龙虎榜行（T−1 榜单）只作背景佐证，不证明当日承接，不作定档确证；"
-                        "高开幅度与竞价额均落后于同板其他入选股且无独立催化时默认 "
-                        "relay_seat，除非昨日高度显著领先（领先差≥1 板）或热度排名 Top3；"
-                        "③板块判定=退潮期/"
-                        "临近结束时默认不得判 core_seat；④板块结构缺席且三层证据（产业树/"
-                        "题材事件·新闻/板内解析）同时缺席才判 insufficient；证据部分缺位"
-                        "按在场证据判档并降低置信。",
+        "instructions": "仅依据所给证据（竞价试盘行：撮合涨幅、首开额/首加额/最大额/"
+                        "最终额；竞价过程事实行：首帧涨幅/委买额峰值/末帧涨幅与时点；"
+                        "竞价行：竞价涨幅/竞价成交额/竞价换手；当日涨跌幅限制行），判断"
+                        "该股当日集合竞价的**过程形态**属哪一档。形态档全部为 09:25 前"
+                        "可观测事实，不涉及对日内走势或收盘的预测，不给买卖建议。硬规则："
+                        "①主轴=撮合涨幅相对当日涨跌幅限制的位置（顶近限制/一半以上/"
+                        "一半以下/为负），限制值以「当日涨跌幅限制」行为准；②过程轴="
+                        "首帧涨幅与撮合涨幅之差：首帧明显高于撮合（差 ≥3 个百分点）为"
+                        "冲高回落形态，理由须点名首帧与撮合两个数字；委买额轨迹（首开→"
+                        "首加→最大→最终）只作档内合读——撤减不等于弱、维持不等于强，"
+                        "不得单凭增减定档；③撮合涨幅以竞价行/试盘行为准，首帧涨幅以"
+                        "竞价过程事实行为准，行缺席时该轴不得引用，也不得自行补 0；"
+                        "④竞价试盘行、竞价过程事实行、竞价行全部缺席判 insufficient。",
         "criteria": {
-            "core_seat": "身位稳固：昨日高度领先（领先差≥1 板）或热度/催化无可替代，"
-                         "且当日竞价对比不落后于同板入选股，板块判定活跃",
-            "contested_seat": "身位被挑战：与同板入选股竞价对比持平或热度分流（排名非"
-                              "Top3），但板块仍活跃，走向取决于开盘后卡位",
-            "relay_seat": "接力位：高位卡位/情绪接力驱动、无独立催化、同板竞价对比落后，"
-                          "随时可被替代",
-            "insufficient": "证据不足：板块结构缺席且三层证据同时缺席；部分缺位按在场"
-                            "证据判档并降低置信",
+            "oneword_seal": "一字封板型：撮合涨幅顶近当日涨停限制（≥95%）且竞价成交/"
+                            "换手≈零（无对手盘），涨停委买额成封队",
+            "steady_strong": "稳强型：撮合涨幅不低于当日限制一半，且首帧涨幅与撮合涨幅"
+                             "之差 <3 个百分点（过程平稳，未大幅冲高回落）",
+            "spike_fade": "冲高回落型：首帧涨幅比撮合涨幅高 ≥3 个百分点（竞价曾冲高后"
+                          "回落承接）；合读委买额轨迹与撮合涨幅绝对水平",
+            "weak_open": "弱开型：撮合涨幅低于当日限制一半或为负",
+            "insufficient": "竞价试盘行、竞价过程事实行、竞价行全部缺席",
         },
     },
-    # vA3 新增（预登记 §2.2，五档均为 09:25 可观测事实，不问结局；校准梯度见预登记 §1，
-    # 禁嵌题面——题面随每次投喂重复注入，嵌率烧 token 且锚定偏差）
-    "trial_settlement_pattern": {
+    # 偏离依据题（vA7，预登记 §2 A3）：把封板题「偏离须点名证据」义务结构化，可审计。
+    "seal_deviation_basis": {
         "type": "choice",
-        "instructions": "仅依据所给证据（竞价试盘行：开始/结束试盘时点、试盘涨幅、首开额/"
-                        "首加额/最大额/最终额、竞价成交/换手；竞价行：09:25 匹配价、竞价"
-                        "成交额/换手；竞价过程事实行：首帧/峰值/末帧时点与涨幅；结构行："
-                        "连板/昨日封板），判断该股当日集合竞价试盘的"
-                        "**结算形态**属哪一档。形态档全部为 09:25 前可观测事实，不涉及对"
-                        "日内走势或收盘的预测，不给买卖建议。硬规则：①主锚=结束试盘时点"
-                        "三档（09:25:00 全匹配 / 09:20–09:25 不可撤窗 / 09:20 前可撤窗）"
-                        "×试盘涨幅相对当日涨跌幅限制的强度（顶死≥95% / 一半以上 / 一半"
-                        "以下 / 为负）；试盘行在场但结束试盘时点/试盘涨幅缺席（序列观测源）"
-                        "时，以竞价过程事实行末帧时点/涨幅作结束试盘观测代理，confidence "
-                        "≤0.6，理由须点名末帧时点；②资金姿态合读：最终额相对首开额的增减（含首加额）"
-                        "只作档内合读证据——撤单后资金撤减不等于弱（试盘单退出后由真实"
-                        "委托承接是常见活板形态），维持挂着不等于强，不得单凭增减定档；"
-                        "③试盘涨幅是「结束试盘时点」快照、竞价行是 09:25 匹配冻结值，"
-                        "两者背离本身是形态信息，合读时须分别点名时点；④试盘行缺席判 "
-                        "insufficient，不得以竞价行硬填形态档。",
+        "instructions": "与「当日封板概率」题同调用：你的封板档位相对「竞价封板基础率」"
+                        "锚行所处档位，偏离（上调/下调）所依据的证据类型是哪一类。只选"
+                        "依据类型，不重复判概率。封板档位与锚行档位相同 → 选 "
+                        "anchor_aligned；偏离时必须能在叙事中点名对应证据行的具体数字，"
+                        "点不出具体数字选 other；锚行缺席时按实际依据类型选。",
         "criteria": {
-            "hard_oneword": "硬一字形态：结束试盘=09:25:00（竞价全程匹配）且试盘涨幅"
-                            "顶近当日涨停限制，竞价行匹配价亦≈限价；试盘锚字段缺席时，"
-                            "竞价行 09:25 匹配≈限价且成交/换手为零（无对手盘）+末帧涨幅"
-                            "顶近限价可共证本档",
-            "no_cancel_settle": "不可撤窗定型：结束试盘落在 09:20–09:25（不可撤单窗内"
-                                "最后定型），试盘涨幅未顶死或试盘有反复",
-            "cancel_weak": "可撤窗撤单+试盘负涨幅：结束试盘在 09:20 前，且试盘涨幅为负"
-                           "（end 时点已跌破昨收）",
-            "cancel_neutral": "可撤窗撤单+低强度：结束试盘在 09:20 前，试盘涨幅为正但"
-                              "低于当日涨跌幅限制的一半",
-            "cancel_strong": "可撤窗撤单+高强度：结束试盘在 09:20 前，但试盘涨幅不低于"
-                             "当日涨跌幅限制的一半",
-            "insufficient": "试盘行缺席（非涨停价试盘/榜外/采集缺席）；竞价行不能替代"
-                            "试盘行定形态档",
+            "anchor_aligned": "与锚同档，未偏离",
+            "auction_evidence": "竞价承接证据：竞价六件套（净额/成交额/竞昨比/涨停委买"
+                                "额）或同板试盘对比排位的具体数字",
+            "process_evidence": "过程形态证据：首帧→撮合涨幅回落、委买额轨迹、一字形态"
+                                "的具体数字",
+            "catalyst_evidence": "当日新增催化证据：当日题材事件/新闻/公告的具体条目",
+            "other": "其他证据或无法点名具体数字",
         },
     },
 }
 QUESTION_SET_HASH_AUCTION_LEADER = _questions_hash(QUESTIONS_AUCTION_LEADER)
 AUCTION_LEADER_KEYS = tuple(QUESTIONS_AUCTION_LEADER)
-# 个股级子集（同调用判答零额外调用次数；vA3 = 4 题）
+# 个股级子集（同调用判答零额外调用次数；vA7 = 4 题：身位题退役，过程形态+偏离依据进场）
 AUCTION_LEADER_QUESTIONS = ("auction_leader_seal_today", "leader_catalyst_hardness",
-                            "trial_settlement_pattern", "auction_seat_durability")
+                            "auction_process_shape", "seal_deviation_basis")
 
 
 # ── 叙事行（纯数据事实；None=整行缺席） ─────────────────────────────────────
@@ -204,6 +172,64 @@ def auction_push_line(entries: list[dict] | None, *,
     # 裸并置矛盾锚致 jev 自判 insufficient——002172 当日 -10.06% vs -0.90% 实证；
     # 市场机制语义属数据事实，非口径/采集开发注释，红线 8 用户显式裁决豁免）
     return "竞价看龙头推送（09:15 试盘价）：" + "；".join(parts)
+
+
+def _auction_amount(v: Any) -> str | None:
+    """竞价链金额统一刻度：缺 None；≥1亿=X.XX亿，否则=X.X万（与试盘行同刻度，
+    消「652万→0.07亿」式非零显零误导）。"""
+    if v is None or isinstance(v, bool) or v == "":
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f"{f / 1e8:.2f}亿" if abs(f) >= 1e8 else f"{f / 1e4:.1f}万"
+
+
+def price_limit_pct(code: Any) -> int | None:
+    """当日涨跌幅限制（%）：688/30 开头（科创板/创业板）20、4/8 开头（北交所）30、
+    其余主板 10。ST 5% 不由代码段承载（选股资格链已剔 ST）。"""
+    c = str(code or "").strip()[-6:]
+    if not (len(c) == 6 and c.isdigit()):
+        return None
+    if c.startswith(("688", "30")):
+        return 20
+    if c[0] in "48":
+        return 30
+    return 10
+
+
+def auction_limit_line(code: Any) -> str | None:
+    """当日涨跌幅限制行：形态题主轴读数锚（程序直算）。"""
+    pct = price_limit_pct(code)
+    return f"当日涨跌幅限制：{pct}%" if pct else None
+
+
+def auction_trial_peer_line(strength: dict | None) -> str | None:
+    """同板试盘对比行（试盘板块 root 口径）：板内撮合涨幅/成交额排位 + 板均值。
+
+    排位原料单一事实源 = trial_strength_roster（trialStrength 载荷
+    pctRank/pctBoardN/amtRank/amtBoardN/board/boardOpenMean/jjAmount）；
+    旧冻结档无新字段 → None 整行缺席（fail-visible）。"""
+    if not isinstance(strength, dict):
+        return None
+    board = str(strength.get("board") or "").strip()
+    pct_n = strength.get("pctBoardN")
+    pct_rank = strength.get("pctRank")
+    pct = strength.get("pct0925")
+    if not board or not (isinstance(pct_n, int) and pct_n > 0
+                         and isinstance(pct_rank, int) and isinstance(pct, (int, float))):
+        return None
+    segs = [f"撮合涨幅 {pct:+g}% 板内第 {pct_rank}/{pct_n}"]
+    amt_rank, amt_n, amt = (strength.get("amtRank"), strength.get("amtBoardN"),
+                            strength.get("jjAmount"))
+    if (isinstance(amt_rank, int) and isinstance(amt_n, int) and amt_n > 0
+            and isinstance(amt, (int, float))):
+        segs.append(f"竞价成交额 {_auction_amount(amt)} 板内第 {amt_rank}/{amt_n}")
+    mean = strength.get("boardOpenMean")
+    if isinstance(mean, (int, float)):
+        segs.append(f"板均值 {mean:+g}%")
+    return f"同板试盘对比（试盘板块「{board}」{pct_n} 只）：" + "；".join(segs)
 
 
 def auction_bid_line(entries: list[dict] | None) -> str | None:
@@ -245,11 +271,11 @@ def auction_bid_line(entries: list[dict] | None) -> str | None:
             continue
         seg = f"{entry.get('label') or '该股'} "
         seg += f"竞价涨幅 {pct:+.2f}%" if pct is not None else ""
-        seg += f" 竞价净额 {_fmt_amount_yuan(net)}" if net is not None else ""
+        seg += f" 竞价净额 {_auction_amount(net)}" if net is not None else ""
         seg += f" 竞价换手 {tur:g}%" if tur is not None else ""
-        seg += f" 竞价成交额 {_fmt_amount_yuan(amt)}" if amt is not None else ""
+        seg += f" 竞价成交额 {_auction_amount(amt)}" if amt is not None else ""
         seg += f" 竞昨比 {ratio:.2f}%" if ratio is not None else ""
-        seg += f" 涨停委买额 {_fmt_amount_yuan(ztb)}" if ztb is not None else ""
+        seg += f" 涨停委买额 {_auction_amount(ztb)}" if ztb is not None else ""
         peers = [p for p in (entry.get("peers") or []) if isinstance(p, dict)]
         if peers:
             # 身位题硬规则②引用「高开幅度与竞价额均落后」→ peers 额可读必须入叙事
@@ -263,7 +289,7 @@ def auction_bid_line(entries: list[dict] | None) -> str | None:
                     txt += f" {p['pct']:+.2f}%"
                 amt = _qnum(p.get("amount"))
                 if amt is not None:
-                    txt += f" 额 {_fmt_amount_yuan(amt)}"
+                    txt += f" 额 {_auction_amount(amt)}"
                 return txt
             cmp_txt = "、".join(t for t in (_peer_txt(p) for p in peers[:3]) if t)
             seg += f"；同板竞价对比 {cmp_txt}"
@@ -274,9 +300,8 @@ def auction_bid_line(entries: list[dict] | None) -> str | None:
 
 
 def _trial_amount(v: Any) -> str | None:
-    """试盘金额：数值（元）→ 亿/万双门槛（≥1亿才用亿；试盘主力档 100万–1亿若走
-    _fmt_amount_yuan 的 100万门槛会渲染成 X.XX亿 非零显零式误导，961万→0.10亿）；
-    「961万」等上游串 → 原样透传；缺/0 → None。"""
+    """试盘金额：数值（元）→ 亿/万双门槛（与 _auction_amount 同刻度）；
+    「961万」等上游串 → 原样透传；缺/0 → None（试盘侧 0=缺席）。"""
     if v is None or isinstance(v, bool) or v == "" or v == 0:
         return None
     if isinstance(v, (int, float)):
@@ -287,7 +312,7 @@ def _trial_amount(v: Any) -> str | None:
 
 
 def _trial_pct(v: Any) -> str | None:
-    """试盘百分：数值 → +X.XX%（涨幅）/X.XX%（换手）形态；上游串原样透传；缺/0 → None。"""
+    """试盘百分：数值 → +X.XX%（撮合涨幅）形态；上游串原样透传；缺/0 → None。"""
     if v is None or isinstance(v, bool) or v == "" or v == 0:
         return None
     if isinstance(v, (int, float)):
@@ -296,23 +321,19 @@ def _trial_pct(v: Any) -> str | None:
     return s or None
 
 
-def _trial_turnover(v: Any) -> str | None:
-    if v is None or isinstance(v, bool) or v == "" or v == 0:
-        return None
-    if isinstance(v, (int, float)):
-        return f"{float(v):g}%"
-    s = str(v).strip()
-    return s or None
-
-
-def bidding_series_line(facts: dict | None) -> str | None:
-    """竞价过程事实行（2026-11-16 socket 序列观测值；与 WzsLinker 试盘行并列不互替）。
+def bidding_series_line(facts: dict | None, matched_pct: float | None = None) -> str | None:
+    """竞价过程事实行（socket 序列观测值；与 WzsLinker 试盘行并列不互替）。
 
     facts = 逐股过程事实（kpl_bidding_series 派生：first/max/last 观测帧）。
     语义纪律（只留 docstring/结构化字段，§1.2-8 开发注释禁进行文）：first=观测首帧、
     max=委买额观测峰值、last=末帧——观测值事实，非 KPL 委托簿统计语义（首开/首加/
     撤后余额），不冒充试盘行；缺帧/缺字段整段缺席（不补 0，§红线8）；来源与时点
     溯源走 corpusState.mblState/trialState 与序列读口。
+    按维度分组：涨幅组（首帧→末帧，组内「→」链）与委买额组以「；」分隔。
+    matched_pct = 当日撮合涨幅（bid 通道 bidding_pct 优先，试盘行 jj_percent 兜底；
+    非数值不参与）：首帧段在场且差两位非零时给「首帧→撮合回落/抬升 N 个百分点」
+    程序读数（形态题过程轴=首帧与撮合之差，读数兜底跨行作差）；首帧段缺席
+    （缺时点/缺值）→ 差段不出，不引叙事外事实。
     """
     if not isinstance(facts, dict):
         return None
@@ -330,31 +351,52 @@ def bidding_series_line(facts: dict | None) -> str | None:
             return None
     def _yi(v):
         try:
-            return f"{float(v) / 1e8:.2f}亿"
+            return _auction_amount(v)
         except (TypeError, ValueError):
             return None
     first, mx, last = facts.get("first"), facts.get("max"), facts.get("last")
     if not first and not last:
         return None
-    segs = []
+    first_seg = None
     if first:
         p = _pct(first.get("bidding_pct"))
         t = _ts(first.get("ts"))
         if p and t:
-            segs.append(f"首帧竞价涨幅 {p}（{t}）")
-    if mx:
-        y = _yi(mx.get("zt_buy_amount"))
-        t = _ts(mx.get("ts"))
-        if y and t:
-            segs.append(f"委买额峰值 {y}（{t}）")
+            first_seg = f"首帧涨幅 {p}（{t}）"
+    last_seg = None
     if last:
         p = _pct(last.get("bidding_pct"))
         t = _ts(last.get("ts"))
         if p and t:
-            segs.append(f"末帧 {p}（{t}）")
-    if not segs:
+            last_seg = f"末帧 {p}（{t}）"
+    diff_seg = None
+    if first_seg:
+        fp = first.get("bidding_pct")
+        if (isinstance(fp, (int, float)) and not isinstance(fp, bool)
+                and isinstance(matched_pct, (int, float)) and not isinstance(matched_pct, bool)):
+            d = round(float(fp) - float(matched_pct), 2)
+            if d > 0:
+                diff_seg = f"首帧→撮合回落 {d:.2f} 个百分点"
+            elif d < 0:
+                diff_seg = f"首帧→撮合抬升 {abs(d):.2f} 个百分点"
+    amt_seg = None
+    if mx:
+        y = _yi(mx.get("zt_buy_amount"))
+        t = _ts(mx.get("ts"))
+        if y and t:
+            amt_seg = f"委买额峰值 {y}（{t}）"
+    groups = []
+    pct_segs = [s for s in (first_seg, last_seg) if s]
+    if pct_segs:
+        g = " → ".join(pct_segs)
+        if diff_seg:
+            g += "，" + diff_seg
+        groups.append(g)
+    if amt_seg:
+        groups.append(amt_seg)
+    if not groups:
         return None
-    return "竞价过程事实：" + " → ".join(segs)
+    return "竞价过程事实：" + "；".join(groups)
 
 
 def auction_trial_line(trial: dict | None) -> str | None:
@@ -367,10 +409,14 @@ def auction_trial_line(trial: dict | None) -> str | None:
     §红线8 缺数据处理），与竞价侧「真零=事实」（一字板分支供给）不同，两行
     口径不同是有意设计。
 
-    时点纪律（勘察 §4 语义警示）：jj_percent/jj_amount/jj_turnover 是 end_time
-    时点快照——end_time ≥ 09:25 标「竞价全程匹配」，早于则标「{end} 时点」；
-    start/end 任一缺或非 hh:mm 规范格式 → 时点不可锚，快照三列整组不出
-    （review finding-2：非规范串不得参与 ≥09:25 语义比较，事实不可出）。
+    时点纪律（勘察 §4 语义警示）：jj_percent 是 end_time 时点快照——end_time ≥ 09:25
+    标「竞价全程匹配」，早于则标「{end} 时点」；start/end 任一缺或非 hh:mm 规范
+    格式 → 时点不可锚，撮合涨幅段整组不出（非规范串不得参与 ≥09:25 语义比较，
+    事实不可出）。「撮合涨幅」（vA7 正名）：该值自换源起=MBL 撮合冻结开盘涨幅
+    （jj_percent），旧名「试盘涨幅」失真。
+    成交/换手不进试盘行（竞价行「竞价成交额/竞价换手」是判据引用的单一事实源，
+    避免同一撮合时点量值双行重复投喂）；jj_amount/jj_turnover 只随试盘结构化
+    载荷流转（同板对比行的板内排位继续消费 roster 聚合值）。
     语义警示：first/first_add/max/last_amount 语义待窗内与 App 同屏核对，
     只出 App 原名数值、不解释含义；pre_percent 不进叙事（结构行已覆盖昨日
     事实，交叉值走 corpusState.trialState.prevPercentCross 结构化留痕）。
@@ -379,8 +425,8 @@ def auction_trial_line(trial: dict | None) -> str | None:
         return None
     start = normalize_trial_time(trial.get("start_time"))
     end = normalize_trial_time(trial.get("end_time"))
-    # review finding-2：时点语义（≥09:25 比较与快照注）仅对规范 hh:mm(:ss) 开放；
-    # 非规范串（含未补零带冒号）不得参与字典序比较——时点不可锚 = 快照事实不可出
+    # 时点语义（≥09:25 比较与快照注）仅对规范 hh:mm(:ss) 开放；非规范串（含未补零
+    # 带冒号）不得参与字典序比较——时点不可锚 = 快照事实不可出
     canon = bool(start and _TIME_PAT.match(str(start))) and bool(end and _TIME_PAT.match(str(end)))
     amounts = "，".join(
         txt for txt in (
@@ -396,14 +442,8 @@ def auction_trial_line(trial: dict | None) -> str | None:
     if canon:
         note = "竞价全程匹配" if end >= "09:25" else f"{end} 时点"
         pct = _trial_pct(trial.get("jj_percent"))
-        amt = _trial_amount(trial.get("jj_amount"))
-        tur = _trial_turnover(trial.get("jj_turnover"))
-        parts = [p for p in (
-            f"试盘涨幅 {pct}（{note}）" if pct else None,
-            f"竞价成交 {amt}" if amt else None,
-            f"换手 {tur}" if tur else None) if p]
-        if parts:
-            auction_seg = "；" + "，".join(parts)
+        if pct:
+            auction_seg = f"；撮合涨幅 {pct}（{note}）"
     body = amounts + (auction_seg or "")
     if not body:
         return None
@@ -444,17 +484,17 @@ def auction_structure_line(facts: dict | None, *, prev_date: str) -> str | None:
     zt = facts.get("ztTime")
     if streak is None and sealed is None and not zt:
         return None
-    seg = f"昨日（{prev_date}）结构："
+    segs: list[str] = []
     if isinstance(streak, int):
-        seg += f"连板 {streak} 板"
+        segs.append(f"连板 {streak} 板")
     if sealed is True:
-        seg += "，昨日封板" + (f"（首封 {zt}）" if zt else "")
+        segs.append("昨日封板" + (f"（首封 {zt}）" if zt else ""))
     elif sealed is False:
-        seg += "，昨日未封板"
+        segs.append("昨日未封板")
     gain = facts.get("gain10")
     if isinstance(gain, (int, float)):
-        seg += f"，10 日涨幅 {gain:g}%"
-    return seg
+        segs.append(f"10 日涨幅 {gain:g}%")
+    return f"昨日（{prev_date}）结构：" + "，".join(segs)
 
 
 def auction_board_structure_line(members: list[dict] | None, *,
@@ -504,6 +544,8 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
                                    trial_line: str | None = None,
                                    bidding_series_line: str | None = None,
                                    trial_selection: str | None = None,
+                                   peer_line: str | None = None,
+                                   limit_line: str | None = None,
                                    ladder_line: str | None = None,
                                    base_rate: str | None = None,
                                    sector_judgment: str | None = None,
@@ -515,11 +557,16 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
                                    regulatory_line: str | None = None,
                                    lhb_facts_line: str | None = None,
                                    push_board: str | None = None,
+                                   trial_board: str | None = None,
+                                   industry_name: str | None = None,
                                    evidence_block: str) -> str:
     """个股级晨间叙事（顺序固定，便于逐字复现与回归比对）。
 
-    push_board：KPL 推送的题材炒作概念（2026-11-13 裁决：板块归属取韭研板块名，
-    推送概念仅作事实并列披露，供 jev 交叉理解推送语境）。
+    板块归属行口径桥：归属板名外的同股异名各轨并列——push_board（KPL 推送的
+    题材炒作概念，2026-11-13 裁决：板块归属取韭研板块名，推送概念作事实并列
+    披露）、trial_board（试盘板块 root 名，与 ABM 归属分轨）、industry_name
+    （产业树节点名）；各轨仅在与归属板名异名时出现（产业树名另与试盘板块名
+    去重），同名不占位。
     2026-11-18a（用户裁决，广百案例审计 B 类）：`market_line` 参数删除——昨日盘面
     事实行四题零消费且封板题①明令「不得凭整体行情乐观或悲观移动档位」（题材链
     2026-11-17a 同款判例）；板块级叙事 build_auction_sector_narrative 不受影响。
@@ -530,11 +577,18 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
     lines = [f"{date} 交易日 · 竞价龙头盘前投喂"]
     lines.append(f"待判龙头：{leader_name}（{leader_code}）")
     if belong:
+        bridges = []
         if push_board and push_board != board:
-            belong += f"（竞价推送概念：{push_board}）"
+            bridges.append(f"竞价推送概念：{push_board}")
+        if trial_board and trial_board != board:
+            bridges.append(f"试盘板块：{trial_board}")
+        if industry_name and industry_name != board and industry_name != trial_board:
+            bridges.append(f"产业树：{industry_name}")
+        if bridges:
+            belong += f"（{'；'.join(bridges)}）"
         lines.append(belong)
-    for ln in (push_line, trial_line, bidding_series_line, trial_selection,
-               bid_line, structure, ladder_line, base_rate,
+    for ln in (push_line, limit_line, trial_line, bidding_series_line, trial_selection,
+               peer_line, bid_line, structure, ladder_line, base_rate,
                sector_judgment, theme_heat_line, gene_line, reason_line,
                popularity_rank_line, notice_count_line, regulatory_line, lhb_facts_line):
         if ln:
