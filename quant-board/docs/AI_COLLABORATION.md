@@ -410,3 +410,12 @@ v3 + 审计 `2026-09-30-emotion-score-audit.md` + 校准 `2026-09-30-emotion-sco
   `no_reason_corpus`（当日 `/zt-reasons` 本身 `no_zt_reason_snapshot`，短会话下 2203 与 2103
   同病），非缺陷。**jev 侧纪律**：本落库只供原料，接进题面/判据属方案变更须走 hotlist-jev
   预登记；语料 schema 单一事实源=`docs/kpl-socket/README.md §11.6`。测试：archiver 6 + 路由 3。
+- **pc 轨补齐 261 EXEC（2026-11-28，服务端开始常态下发 261 驱动）**：11-28 观测 59 会话
+  31 死因 anti_cheat（~1.2s 会话循环），生产 `codec=pc` 此前仅 enc/dec/wbe、`_answer_anti_cheat`
+  必走 `exec_unavailable` 断连。照 §十白盒 PC 化同款方法补 `WbEmu.exec`/`PCEmulatorCodec.exec`
+  （导出 `SocketRepository_execEncryptedHex` @ `0x34bbf0`，`(env, jclass, jstring, jint d) →
+  EDX:EAX 符号 int64`，JNI 槽 169/170 既有 mock；无新增门位）。伪造输入对拍矩阵 10 例 +
+  50 次重复执行与设备 signsvc 定案行为逐字节一致（一律 `Long.MIN_VALUE`）；`_answer_anti_cheat`
+  按 `getattr(codec, "exec", None)` 自适应零改动。真实作答待开盘收到真实 261 在场观测
+  （验收：`anti_cheat_rounds>0` 且 `death_cause_counts` 无 anti_cheat 升级）。详见
+  `docs/kpl-socket/README.md` §十/§11.10.1/§3.4。

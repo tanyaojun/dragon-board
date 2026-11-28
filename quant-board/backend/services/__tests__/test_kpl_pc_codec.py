@@ -3,7 +3,7 @@
 
 覆盖：
 1. 工件缺失 → PCEmuError fail-visible（初始化前置检查，不触碰 unicorn）
-2. 懒初始化仅一次 + FakeCore 语义（wbe hex / enc/dec bytes / 空输出 → None）
+2. 懒初始化仅一次 + FakeCore 语义（wbe hex / enc/dec bytes / exec int64 / 空输出 → None）
 3. native 异常 → PCEmuError 且核实例被丢弃（下次调用重建）
 4. 与 SignSvcAdbCodec 接口签名对齐（双轨 duck-type 合同）
 5. serve_kpl_socket KPL_CODEC 开关（pc/adb/非法值）
@@ -51,6 +51,14 @@ class FakeCore:
         if self.fail_on == "dec":
             raise RuntimeError("[pcemu] abort() called")
         return cipher[1:]
+
+    def exec(self, challenge, d):
+        self.calls.append(f"exec:{challenge}:{d}")
+        if self.fail_on == "exec":
+            raise RuntimeError("[pcemu] abort() called")
+        if challenge == "MIN":
+            return -(2 ** 63)  # Long.MIN_VALUE：native 对非本会话挑战串的合法答案
+        return 4242
 
 
 def _codec_with(tmp_path: Path, core: FakeCore) -> PCEmulatorCodec:
@@ -116,9 +124,36 @@ def test_native_failure_raises_and_rebuilds(tmp_path):
     assert sig == "0102"
 
 
+def test_exec_answer_passthrough(tmp_path):
+    """EXEC 正常路径：白盒 int64 答案原样透传（Long.MIN_VALUE 由调用方判 VM 失败）。"""
+    core = FakeCore()
+    codec = _codec_with(tmp_path, core)
+    assert codec.exec("deadbeef0123456789abcdef", 7) == 4242
+    assert core.calls[-1] == "exec:deadbeef0123456789abcdef:7"
+
+
+def test_exec_long_min_value_passthrough(tmp_path):
+    """Long.MIN_VALUE 是 native 合法答案（伪造挑战串定案行为），不得吞成 None 或异常。"""
+    core = FakeCore()
+    codec = _codec_with(tmp_path, core)
+    assert codec.exec("MIN", 0) == -(2 ** 63)
+
+
+def test_exec_native_failure_raises_and_rebuilds(tmp_path):
+    """exec native 异常 → PCEmuError + 丢核重建（与 enc/dec/wbe 同款 fail-visible）。"""
+    core = FakeCore()
+    codec = _codec_with(tmp_path, core)
+    core.fail_on = "exec"
+    with pytest.raises(PCEmuError):
+        codec.exec("c", 1)
+    assert codec._core is None
+    core.fail_on = None
+    assert codec.exec("c", 1) == 4242
+
+
 def test_codec_interface_aligned_with_adb():
-    """双轨 duck-type 合同：enc/dec/wbe/close 签名与 SignSvcAdbCodec 一致。"""
-    for name in ("enc", "dec", "wbe", "close"):
+    """双轨 duck-type 合同：enc/dec/wbe/exec/close 签名与 SignSvcAdbCodec 一致。"""
+    for name in ("enc", "dec", "wbe", "exec", "close"):
         a = inspect.signature(getattr(PCEmulatorCodec, name))
         b = inspect.signature(getattr(SignSvcAdbCodec, name))
         assert list(a.parameters) == list(b.parameters), name

@@ -193,7 +193,7 @@ QuantBoard 主后端 :8000
   `ErrResp {'code':1002,'msg':'连接错误：1002'}` 紧跟断连（此前为 1106）；重连链自愈、会话期
   数据全量到流，属例行噪声，前端白名单 code∈{1106,1002} 只计统计不上横幅
 - 稳定性合同 = 重连链（app 同款 ReconnectManager，2s 间隔重连），**不是单连接长寿命**
-- 261/262 反作弊轮：服务端从未下发（2026-10-26 至今）；**客户端作答链已于 2026-11-08 实现**（signsvc EXEC 注入，App 口径逐字节对照，见 §11.10），上线后未观测到 261，属备而不用。
+- 261/262 反作弊轮：**客户端作答链 2026-11-08 实现**（signsvc EXEC 注入，App 口径逐字节对照，见 §11.10）。服务端下发史：2026-10-26 起 32 天未下发；2026-11-20 唯一 hint 配置期首见连发（§3.13，回退后止）；**2026-11-28 起常态下发**（59 会话 31 死因 anti_cheat、~1.2s 会话循环）——同日 pc 轨补齐 EXEC（§十），pc/adb 双轨均可作答。
 - **个股详情四通道（2010/2014/2030/2202）socket 订阅实弹阴性（2026-11-11 盘中开火，未定案）**：
   env `KPL_STOCK_DETAIL_SUBS=1` 开火（订阅面=涨停池 30 只，每 lane 每 tick 1 帧+0.3s 停顿，
   频控预算池成员×4 帧/会话）。抓帧取证（`KPL_DEBUG` C/S 帧日志 + WS 事件流）：① 13×4=52 帧
@@ -710,7 +710,8 @@ pushes 16060 在流、fc_fail=1031/rt_fail=1103 全 no_pool_date、bid_series_ok
 **三轮（同日实弹）：唯一 hint 回退止死循环**。二轮 restart 后连续 261 反作弊
 挑战（death_cause=anti_cheat、sessions 轮转、setup 0.7s 早退）；README §2 记载
 「261 自 2026-10-26 从未下发」→ 唯一 hint 为服务端新行为触发源；pc codec
-（unicorn）仅 enc/dec/wbe **无 EXEC 作答能力**（§11.10 作答链在 signsvc/adb 轨），
+（unicorn）当时仅 enc/dec/wbe **无 EXEC 作答能力**（§11.10 作答链在 signsvc/adb 轨；
+2026-11-28 pc 轨已补 EXEC，见 §十），
 adb 兑底轨无设备在线 → 无法存活。回退后实弹：死循环止（sessions=1、261=0）、
 fc_ok/rt_ok/pid 池恢复、**板块推送部分恢复（34 sector/40s，订阅面 710）**——
 多 chunk 全量覆盖仍缺（burst 内部分 chunk 无 ack=pending 19）。
@@ -901,10 +902,11 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.Co
 
 1. ~~**3006 有符号 varint 修复**~~：已修复（§四，含负数回归用例）。
 2. ~~**quotas 列语义与 App UI 对照**~~：已完成（§四）——关键位（[0]/[1]/[2]/[3]/[7]-[12]）经独立源交叉对照与自洽验证确认；其余 60+ 列接入新消费字段时增量核对。
-3. **261/262 反作弊轮**（条件性，无法主动触发）：服务端从未下发 261；客户端作答链已于
-   2026-11-08 实现并单测覆盖 §11.10，但实测 signsvc `execEncryptedHex` 对伪造 hex 一律返
-   `Long.MIN_VALUE`（见 §11.10 证据），**真机能否作答只取决于是否收到真实 261 密文**——
-   至此不再有“需人工接入”的开发项。
+3. **261/262 反作弊轮**（2026-11-28 起已常态）：服务端 2026-11-28 起常态下发 261（此前仅
+   2026-11-20 唯一 hint 期首见，§3.13）；客户端作答链 adb 轨 2026-11-08、pc 轨 2026-11-28（§十）
+   均已实现并单测覆盖 §11.10，伪造 hex 两轨定案行为一致（一律 `Long.MIN_VALUE`）；
+   **真机作答成功待收到真实 261 在场观测**——`anti_cheat_rounds>0` 且 `death_cause_counts`
+   无 anti_cheat 升级、会话寿命回到 eof_clean 主导档即收口。
 4. ~~**serve_kpl_socket.py 归档债**~~：已裁定（2026-10-27）——`backend/serve_relay_page.py + relay_page/` 是已入库的同款先例（独立进程入口 + 静态页目录），`serve_kpl_socket.py + kpl_page/` 布局遵循该先例，不再迁移。
 5. **凭据已 env 化**（2026-10-27 提交前修复）：代码无凭据默认值（默认游客），正式账户值须环境变量注入，本地参考值存 `.tmp_review/kpl_credentials.env`（gitignored）；转常驻生产服务时统一收进 `.env.local` 加载链并考虑 token 失效监控。
 6. **认证 token 轮换未跟踪**（条件性）：当前值失效时需重新提取；失效表现为 610 拒绝（非 1002，认证会 fail-visible 报错）。
@@ -972,6 +974,7 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.Co
 | PC ENC/DEC 差分 | 设备 ENC → PC DEC 逐字节还原 4/4；PC roundtrip 5/5（密文含随机 IV，逐字节比对走 DEC 还原等价） |
 | :8002 PC 轨实测 | `codec=pc` 完成 610 认证 → streaming：板块 quotes + 个股 stock_quotes + 打板/情绪 7 类事件全到流；会话 TTL 断连后重连链正常 |
 | 长跑稳定性 | 420 次连续 enc/dec/wbe 调用输出零漂移（free-list + 临时数组回收修复后）；`/api/kpl/status` 的 `codec` 字段可观察当前轨 |
+| PC EXEC 对拍 | 伪造输入矩阵 10 例（ascii/合法格式 hex32/hex64/d 变体/奇长/超长/非 hex/空）+ 50 次重复执行，与设备 signsvc 定案行为（`exec_probe_20261108.py` 四发）逐字节一致——一律 `Long.MIN_VALUE`；真实作答待收到真实 261 验证（2026-11-28 起服务端常态下发） |
 
 ### 10.2 实现要点（勿回退的硬事实）
 
@@ -991,6 +994,15 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.Co
   `UC_ERR_WRITE_UNMAPPED`（codec 层有兜底：异常丢核重建，但根治靠回收）。
 - **unicorn 教训**：UC_HOOK_CODE 首次执行前注册；R_386_32 必须 S+A；x86-32 GS 基址方案
   不生效（NULL 页映射替代 canary）；堆 64MB 与 0x56000000 arena 不得重叠。
+- **EXEC（261 反作弊作答，2026-11-28 增补）**：导出
+  `Java_..._SocketRepository_execEncryptedHex` @ `0x34bbf0`，合同
+  `(env, jclass, jstring, jint d) → EDX:EAX 符号 int64`（`call` 后读 EAX/EDX 组装，失败
+  `EDX=0x80000000/EAX=0` 即 `Long.MIN_VALUE`）；依赖 JNI 槽 169/170
+  （GetStringUTFChars/ReleaseStringUTFChars，既有 mock）。wrapper→核心 `0x34c150`
+  （挑战串校验：非空/偶数长度 ≤0x400/纯 hex；以 `d` 为种子 LCG 解扰）→ 内层白盒 `0x34bcb0`，
+  全程原生执行；未见第三门位，合法格式 hex 全链路在既有两门位+现役 mock 下无 abort/uc 异常
+  （对拍矩阵见 §10.1）。伪造串一律 `Long.MIN_VALUE` 原样透传，VM 失败判定归
+  `_answer_anti_cheat`（不发假答案→断连重连）。
 
 ### 10.3 双轨切换与工件提取
 
@@ -1437,7 +1449,7 @@ jev 投喂口径：消费方按 `stock_id` 与涨停池成员 join，把 `gene` 
 
 ### 11.10 261 反作弊轮作答与 2203 涨停原因语料落库（2026-11-08 增补）
 
-#### 11.10.1 261 → 262 作答链（App 口径逐字节对照，已实现、未触发）
+#### 11.10.1 261 → 262 作答链（App 口径逐字节对照；2026-11-28 起 pc/adb 双轨可作答、服务端常态下发）
 
 - 服务端主动帧 `261 AntiCheatChallenge{pb f1: data}`：`data[0:32]`=token、
   `data[32:36]`=BE32 `d`、`data[36:]`=`US_ASCII` 挑战串（App: `new String(payload,36,len-36,US_ASCII)`）；
@@ -1452,13 +1464,17 @@ jev 投喂口径：消费方按 `stock_id` 与涨停池成员 join，把 `gene` 
   socket 路径才显式断连；不应答必然被服务器踢，本实现取断连，退避 5s 防周期 261 刷屏；
   发 0 会被判作弊）。
 - 代码：`kpl_socket_protocol.parse_anti_cheat_261` / `anti_cheat_challenge` /
-  `build_anti_cheat_ans_262`；`SignSvcAdbCodec.exec`；`KplCollectorService._answer_anti_cheat`
-  （`_dispatch` 261 分支，`sender/next_seq` 由收流循环注入，不另建发送通道）；
+  `build_anti_cheat_ans_262`；`SignSvcAdbCodec.exec`（signsvc `EXEC|<串>|<d>`）、
+  `PCEmulatorCodec.exec`（pc 轨白盒直调，2026-11-28 增补，§十）；
+  `KplCollectorService._answer_anti_cheat`
+  （`_dispatch` 261 分支，`sender/next_seq` 由收流循环注入，不另建发送通道；按
+  `getattr(codec, "exec", None)` 双轨自适应）；
   status 新增 `anti_cheat_rounds`。
 - **实测证据（2026-11-08，`.tmp_review/exec_probe_20261108.py`，独立 signsvc 进程四发）**：
   任意伪造挑战串（ascii/hex32/hex64/d 变体）均返 `RES -9223372036854775808`（即 MIN_VALUE）
   → 逆向确认 `SocketRepository.execEncryptedHex` 先校验「偶数长度 ≤0x400 的 hex」，再进白盒
-  执行；伪造密文解密必失败。故**真机作答只能在收到真实 261 时验证**，而服务器至今不下发。
+  执行；伪造密文解密必失败。故**真机作答只能在收到真实 261 时验证**——服务器 2026-11-28
+  起常态下发（§3.4），pc 轨同日补齐 EXEC（§十，对拍矩阵同一行为），开盘在场观测作答。
 - 测试（全 mock）：协议 3 例（f1 提取 / token+d+ASCII 拆分 / 262 字节与负数补码）；collector
   7 例（正常作答帧/会话内 261 发帧/VM 失败不发假答案/codec 无 exec/ENC 回退明文/短载荷忽略/
   非 ASCII 拒答）。

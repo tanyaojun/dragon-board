@@ -5,6 +5,8 @@
 - enc(plain: bytes) -> Optional[bytes]     GCM 加密（失败 None / 硬错误 PCEmuError）
 - dec(cipher_hex: str) -> Optional[bytes]  GCM 解密
 - wbe(challenge, device_id, conn_type, cur_time) -> Optional[str]  白盒签名 hex
+- exec(challenge: str, d: int) -> Optional[int]  261 反作弊轮白盒作答（Long.MIN_VALUE
+  原样透传，VM 失败判定归调用方 _answer_anti_cheat）
 - close() -> None
 
 fail-visible：缺工件 / native abort / unicorn 异常 → PCEmuError（SignSvcError 子类，
@@ -145,6 +147,17 @@ class PCEmulatorCodec:
             self._drop_core_locked()
             raise PCEmuError(f"PC wbe 失败: {e}") from e
         return out.hex() if out else None
+
+    def exec(self, challenge: str, d: int) -> Optional[int]:
+        try:
+            core = self._ensure()
+            with self._lock:
+                return core.exec(challenge, d)
+        except PCEmuError:
+            raise
+        except Exception as e:
+            self._drop_core_locked()
+            raise PCEmuError(f"PC exec 失败: {e}") from e
 
     def close(self) -> None:
         with self._lock:

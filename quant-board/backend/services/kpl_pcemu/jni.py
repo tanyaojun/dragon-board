@@ -42,6 +42,7 @@ ADDR_INIT_BAX_PWD = 0x347c10
 ADDR_WBE = 0x3483c0
 ADDR_ENC = 0x34af20
 ADDR_DEC = 0x34b710
+ADDR_EXEC = 0x34bbf0
 
 # JNI 函数表槽位（canonical 32-bit jni.h 索引，与 binary 实测偏移逐一对齐）
 JNI = {
@@ -841,5 +842,25 @@ class WbEmu(Emu):
         try:
             self.call(ADDR_DEC, (ENV_PTR, 0x1, h))
             return self._ba_out()
+        finally:
+            self._gc_temp_arrays(before)
+
+    def exec(self, challenge: str, d: int) -> int:
+        """execEncryptedHex(挑战串, d) → int64（261 反作弊轮作答）。
+
+        导出 0x34bbf0 合同：(env, jclass, jstring, jint d) → EDX:EAX 符号 int64；
+        依赖 JNI 槽 169 GetStringUTFChars / 170 ReleaseStringUTFChars（均已 mock）。
+        核心自校验：挑战串非空 / 偶数长度 ≤0x400 / 纯 hex，不合法 → Long.MIN_VALUE；
+        伪造串（含合法格式 hex）白盒评估同样返 Long.MIN_VALUE（设备 signsvc 定案行为），
+        是否可作答由调用方按 -2**63 判定，本方法原样透传。
+        """
+        before = set(self.byte_arrays)
+        try:
+            a = self._mk_ref(challenge)
+            self.call(ADDR_EXEC, (ENV_PTR, 0x1, a, d & 0xFFFFFFFF))
+            lo = self.uc.reg_read(UC_X86_REG_EAX)
+            hi = self.uc.reg_read(UC_X86_REG_EDX)
+            v = (hi << 32) | lo
+            return v - (1 << 64) if v >= (1 << 63) else v
         finally:
             self._gc_temp_arrays(before)
