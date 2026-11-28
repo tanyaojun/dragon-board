@@ -348,8 +348,10 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
     float_n = 0
     frozen_n = 0
     open_n = 0
+    open_term_n = 0
     open_sup_n = 0
     open_live_n = 0
+    open_series_n = 0
     first0915_n = 0
     for code, f in facts.items():
         first, last, mx = f.get("first"), f.get("last"), f.get("max")
@@ -395,11 +397,13 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             # 半缺位防制：price 仅在 pct 在场时顺带取（pct 缺=整行缺席披露）
             open_pr = _f(mt.get("price"))
             open_src = "mbl_terminal"
+            open_term_n += 1
         elif _f(st.get("pct")) is not None:
             open_pct = _f(st.get("pct"))
             open_pr = _f(st.get("price"))
             open_src = "tencent_open"
             open_sup_n += 1
+            open_term_n += 1
         elif _f((live_rows.get(c6) or {}).get("pct")) is not None:
             # 实时快照兜底：值=该日 09:26 前最后快照，与终值差值=撮合前漂移，
             # open0925Src="tencent_live" 逐股披露可辨
@@ -408,6 +412,15 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             open_pr = _f(_lv.get("price"))
             open_src = "tencent_live"
             open_live_n += 1
+        elif not matched and pct_last is not None:
+            # 窗内过程口径（gate 终值档落库前，matched 当日档缺位）：在池股
+            # 开盘涨幅=序列末帧竞价涨幅（与 pid8 竞价列表同源同屏，随流刷新）；
+            # gate 档落库后本分支不再生效（matched 在场=终值权威，双源缺席股
+            # 保持 None 缺席披露），open0925Src="series_last" 逐股披露可辨
+            open_pct = pct_last
+            open_pr = _f((last or {}).get("price"))
+            open_src = "series_last"
+            open_series_n += 1
         else:
             open_pct = open_pr = open_src = None
         if open_src is not None:
@@ -511,8 +524,10 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
            "firstAddN": first_add_n, "floatJoinedN": float_n,
            "frozenJoinedN": frozen_n,
            "open0925N": open_n,
+           "open0925TerminalN": open_term_n,
            "open0925SupN": open_sup_n,
            "open0925LiveN": open_live_n,
+           "open0925SeriesN": open_series_n,
            "open0925MissingN": len(rows) - open_n,
            "seriesFirst0915N": first0915_n,
            "trioCensus": trio_census, "trioState": trio_state,

@@ -109,7 +109,8 @@ def _candidates(db: Any, date: str) -> tuple[list[dict], str]:
         trial_rows, tstate = load_trial_rows(db, date)
         if not trial_rows:
             return [], "no_trial_rows"
-        cal = ("terminal" if int(tstate.get("open0925N") or 0) > 0 else "process")
+        cal = ("terminal" if int(tstate.get("open0925TerminalN") or 0) > 0
+               else "process")
         rows, _rs = trial_strength_roster(
             db, date, trial_rows, max_total=TRIAL_STRENGTH_MAX_PER_DAY, caliber=cal)
     out: list[dict] = []

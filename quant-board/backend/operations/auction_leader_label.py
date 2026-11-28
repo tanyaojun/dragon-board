@@ -1093,12 +1093,13 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     # （fail-visible，双源不受影响，不兑底选龙）
     if frozen_doc is None:
         # 09:25:40 硬闸门（2026-11-20 任务 C）：窗内首跑睡到闸门再判口径；
-        # 终值到（derive open0925N>0=matched 覆盖在场）→终值口径榜；
+        # 终值到（derive open0925TerminalN>0=matched 终值链覆盖在场；实时/
+        # 过程口径源 tencent_live/series_last 不计）→终值口径榜；
         # 未到→过程口径榜（试盘强度，pid8 过程量）+显式缺席披露，不回退替代源。
         # dry_run/历史重跑不睡（纯库读 matched 判口径，确定性）。
         if not dry_run and _in_auction_window():
             _sleep_until_terminal_gate()
-        _covered = int(trial_state.get("open0925N") or 0)
+        _covered = int(trial_state.get("open0925TerminalN") or 0)
         caliber = "terminal" if _covered > 0 else "process"
         if _covered > 0:
             gate_state = {"state": "terminal_arrived", "coveredN": _covered,

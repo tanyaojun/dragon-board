@@ -560,6 +560,15 @@ function atAcceptCls(v, r){
   return '';
 }
 function atPct(v){ const n = atNum(v); return n == null ? '--' : kfmtNum(n) + '%'; }
+function atOpenTip(r){
+  const src = r.openSrc === 'mbl_terminal' ? '当前源=MBL 撮合终值'
+    : r.openSrc === 'tencent_open' ? '当前源=腾讯 gate 终值补源（榜外股）'
+    : r.openSrc === 'tencent_live' ? '当前源=腾讯窗内实时快照（双源缺位股，非终值，与撮合终值存在撮合前漂移）'
+    : r.openSrc === 'series_last' ? '当前源=序列末帧竞价涨幅（gate 终值档落库前的窗内过程口径，随流实时刷新）'
+    : '当前源=缺位（无可用数据）';
+  return '开盘涨幅＝09:25 撮合开盘涨幅（终值链 mbl_terminal＞tencent_open＞tencent_live；窗内过程值带 * 标记）。' + src
+    + (r.openPrN != null ? '（开盘价 ' + r.openPrN + '）' : '');
+}
 function atAgg(members){
   const pcts = members.map(m => atNum(m.jj_percent)).filter(v => v != null);
   const turs = members.map(m => atNum(m.jj_turnover)).filter(v => v != null);
@@ -791,7 +800,7 @@ function atRender(){
       + `<td${nameTip ? ` title="${esc(nameTip)}"` : ''}>${esc(name)}</td>`
       + `<td class="kpl-sub" title="板块归属（韭研粗桶口径，多归属·分隔；未分板块显 --）">${r.boardStr ? esc(r.boardStr) : '--'}</td>`
       + `<td class="kpl-uni ${kcls(r.aucPctN)}" title="${esc(pctTip)}">${atPct(r.aucPctN)}</td>`
-      + `<td class="kpl-uni ${kcls(r.openPctN)}" title="开盘涨幅＝09:25 撮合开盘价相对昨收；无撮合数据时按当日开盘价推算${r.openPrN != null ? '（开盘价 ' + r.openPrN + '）' : ''}">${atPct(r.openPctN)}</td>`
+      + `<td class="kpl-uni ${kcls(r.openPctN)}" title="${atOpenTip(r)}">${atPct(r.openPctN)}${r.openSrc === 'tencent_live' || r.openSrc === 'series_last' ? '*' : ''}</td>`
       + `<td class="kpl-uni" title="${atDerived ? '竞价换手＝09:25 撮合成交量占流通股本比例；无撮合公布时按成交额÷流通市值估算' : '竞价换手＝试盘结束时点的撮合换手率'}">${atPct(r.jjTurN)}</td>`
       + `<td class="kpl-uni" title="${atDerived ? '竞价成交额＝09:25 撮合成交金额；掉池股为掉池前最后观测值' : '竞价成交额＝试盘结束时点的撮合成交金额'}">${r.jjAmtN != null ? kfmtAmt(r.jjAmtN) : '--'}</td>`
       + `<td class="kpl-uni ${r.acceptCls}" title="承接度＝竞价成交额÷峰值额×100%（峰值额＝竞价期间委买金额最高值）；无数据显 --，可超 100%。色档：10-30 且竞价成交额>2000万 红；全程在池至 09:25 撮合黄；其他黑。">${atPct(r.acceptN)}</td>`

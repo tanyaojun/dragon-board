@@ -124,10 +124,10 @@ def test_derive_fields_from_series():
     # 委买额时序统计：首帧/峰值/末帧
     assert r["first_amount"] == 7.0e6 and r["max_amount"] == 9.0e6
     assert r["last_amount"] == 8.98e6
-    # 终值语义（2026-11-19 裁决②）：jj_percent=Type=7→TDX 应急；本 fixture 无
-    # matched/open_pct → 如实 None（不回退末帧）；jj_amount/jj_turnover 接投影层
+    # 终值链无 matched 档 → 窗内过程口径：pct0925/jj_percent=序列末帧竞价
+    # 涨幅（open0925Src/jjSource="series_last"）；jj_amount/jj_turnover 接投影层
     # （无公布锚→series 窗内虚拟观测；换手缺市值→None+no_float_cap）
-    assert r["jj_percent"] is None and r["jjSource"] is None
+    assert r["jj_percent"] == 4.78 and r["jjSource"] == "series_last"
     assert r["jj_amount"] == 1.3979616e7
     assert r["jjAmountSrc"] == "series_virtual"
     assert r["jj_turnover"] is None and r["jjTurnoverSrc"] is None
@@ -192,9 +192,10 @@ def test_derive_nan_not_zero():
     doc = _doc()
     doc["ticks"][0]["it"][0]["bidding_pct"] = float("nan")
     rows, _ = M.derive_trial_rows_from_series(FakeSeriesDb(doc), "2026-11-17")
-    # NaN 污染首帧 bidding_pct → pct0915=None（不伪装 0）；终值无源 jj_percent=None
+    # NaN 污染首帧 bidding_pct → pct0915=None（不伪装 0）；窗内过程口径取
+    # 末帧（未污染）→ jj_percent=4.78
     assert rows["605255"]["pct0915"] is None
-    assert rows["605255"]["jj_percent"] is None
+    assert rows["605255"]["jj_percent"] == 4.78
 
 
 def test_derive_jj_terminal_matched_priority():
@@ -245,8 +246,8 @@ def test_derive_jj_bid_frozen_for_mbl_absent():
         DbWithBid(_doc(), _mbl_rows()), "2026-11-17")
     r = rows["605255"]
     assert r["jj_amount"] == 3e7 and r["jjAmountSrc"] == "bid_frozen"
-    # jj_percent 不再回退 bid（终值链=Type=7→TDX）；无源→None
-    assert r["jj_percent"] is None and r["jjSource"] is None
+    # jj_percent 不回退 bid（终值链=matched 档；缺档=窗内过程口径 series_last）
+    assert r["jj_percent"] == 4.78 and r["jjSource"] == "series_last"
 
 
 def test_derive_jj_frozen_partial_fallback():
@@ -257,7 +258,8 @@ def test_derive_jj_frozen_partial_fallback():
     rows, _ = M.derive_trial_rows_from_series(
         FakeSeriesDb(_doc(), mbl), "2026-11-17")
     r = rows["605255"]
-    assert r["jj_percent"] is None and r["jjSource"] is None  # MBL 不再入 jj 链
+    # MBL 不再入 jj 链；matched 缺档 → 窗内过程口径=末帧 4.78（非 MBL raw 5.5）
+    assert r["jj_percent"] == 4.78 and r["jjSource"] == "series_last"
     assert r["jj_amount"] == 1.3979616e7
     assert r["jjAmountSrc"] == "series_virtual"
 
@@ -413,7 +415,7 @@ def test_derive_filters_late_ticks():
     assert state["tickN"] == 3
     r = rows["605255"]
     assert r["last_amount"] == 8980000.0, "末帧必须是 09:16:20 tick，非 09:32 开盘后污染帧"
-    assert r["jj_percent"] is None  # 终值无源（末帧不再入 jj 链）
+    assert r["jj_percent"] == 4.78  # 窗内过程口径取窗内末帧，非 09:32 污染帧
 
 
 def test_derive_filters_early_ticks():
@@ -469,15 +471,16 @@ def test_derive_pct0915_series_first():
 
 
 def test_derive_open0925_missing_single_source_disclosure():
-    """单主链（2026-11-20 用户裁决）：MBL 终值缺 → 开盘涨幅列如实缺席
-    （TDX 应急退役，不回退 MBL/bid/末帧观测）；jj 链同源缺席（jjSource=None）。"""
+    """matched 终值档缺位（窗内）→ 开盘涨幅=序列末帧竞价涨幅过程口径
+    （open0925Src/jjSource="series_last" 随流刷新）；TDX 应急链保持退役。"""
     rows, state = M.derive_trial_rows_from_series(
         FakeSeriesDb(_doc(), _mbl_rows()), "2026-11-17")
-    assert state["open0925N"] == 0 and state["open0925MissingN"] == 1
+    assert state["open0925N"] == 1 and state["open0925MissingN"] == 0
+    assert state["open0925SeriesN"] == 1 and state["open0925TerminalN"] == 0
     assert "open0925TdxN" not in state, "TDX 计数器随应急链退役删除"
-    assert rows["605255"]["jjSource"] is None
-    assert rows["605255"]["pct0925"] is None and rows["605255"]["p0925"] is None
-    assert rows["605255"]["open0925Src"] is None
+    assert rows["605255"]["jjSource"] == "series_last"
+    assert rows["605255"]["pct0925"] == 4.78
+    assert rows["605255"]["open0925Src"] == "series_last"
 
 
 def test_derive_open0925_legacy_open_pct_field_ignored():
@@ -488,9 +491,10 @@ def test_derive_open0925_legacy_open_pct_field_ignored():
     rows, state = M.derive_trial_rows_from_series(
         FakeSeriesDb(doc, _mbl_rows()), "2026-11-17")
     r = rows["605255"]
-    assert r["pct0925"] is None and r["p0925"] is None
-    assert r["open0925Src"] is None and r["jjSource"] is None
-    assert state["open0925N"] == 0 and state["open0925MissingN"] == 1
+    # 残留字段不消费：值来自序列末帧过程口径（4.78），非 legacy 0.0/4.40
+    assert r["pct0925"] == 4.78 and r["open0925Src"] == "series_last"
+    assert r["jjSource"] == "series_last"
+    assert state["open0925N"] == 1 and state["open0925TerminalN"] == 0
 
 
 def test_derive_open0925_price_without_pct_not_half_broken():
@@ -618,9 +622,11 @@ def test_pct_gap_fields():
     r = rows["605997"]
     assert r["pctLastTick"] == 10.0
     assert r["pctGap"] == pytest.approx(10.0 - (-8.2))    # 末帧撑价假象 18.2pp
-    # 撮合终值缺（无 matched）→ pctGap None；pctLastTick 仍在
+    # matched 缺档（窗内）→ pct0925=末帧过程口径 → pctGap=0（同源无落差）
     rows2, _ = M.derive_trial_rows_from_series(FakeSeriesDb(doc, mbl), "2026-11-17")
-    assert rows2["605997"]["pctGap"] is None
+    assert rows2["605997"]["pctGap"] == pytest.approx(0.0)
+    assert rows2["605997"]["pct0925"] == 10.0
+    assert rows2["605997"]["open0925Src"] == "series_last"
     assert rows2["605997"]["pctLastTick"] == 10.0
 
 

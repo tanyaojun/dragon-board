@@ -185,7 +185,12 @@ def test_trial_two_pct_columns_20261118(html):
     assert "openPctN: atNum(r.pct0925)" in fn and "openPrN: atNum(r.p0925)" in fn
     assert "lbThSort('竞价涨幅', 'aucPctN'" in fn
     assert "lbThSort('开盘涨幅', 'openPctN'" in fn
-    assert "开盘涨幅＝09:25 撮合开盘价相对昨收；无撮合数据时按当日开盘价推算" in fn
+    # 三级终值链 + 窗内过程口径分源 tooltip（atOpenTip）；过程口径（tencent_live/
+    # series_last）带 * 标记上屏可辨
+    assert "title=\"${atOpenTip(r)}\"" in fn
+    assert "r.openSrc === 'tencent_live' || r.openSrc === 'series_last' ? '*'" in fn
+    assert "当前源=序列末帧竞价涨幅" in html and "当前源=腾讯窗内实时快照" in html
+    assert "无撮合数据时按当日开盘价推算" not in fn, "旧推算语义已退役"
     # 11-23 需求后默认峰值额降序（a435f0e1/5e1e8e46 wording 同步，§22 同轮）
     assert "stockSort: {key: 'maxN', dir: -1}" in html, "默认排序键=峰值额降序"
     assert "openSrc: r.open0925Src" in fn

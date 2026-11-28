@@ -267,7 +267,7 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
             trial_rows0, _src_state = load_trial_rows(db, d0)
             # 分层出榜（2026-11-20 任务 C）：与打标链同口径判定（终值在场→
             # 终值口径榜；读口无闸门睡眠，纯库读确定性）
-            _cal = ("terminal" if int(_src_state.get("open0925N") or 0) > 0
+            _cal = ("terminal" if int(_src_state.get("open0925TerminalN") or 0) > 0
                     else "process")
             trows, _tstate = trial_strength_roster(
                 db, d0, trial_rows0, max_total=TRIAL_STRENGTH_MAX_PER_DAY,

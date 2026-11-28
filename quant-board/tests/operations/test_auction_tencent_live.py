@@ -154,3 +154,39 @@ def test_derive_priority():
     # 额/换手兜底：600004 trio 投影缺位（tick 无 bidding_amount）→ live 填充不缺行
     assert rows["600004"].get("jj_amount") == 12345.0, "板块金额聚合不缺行"
     assert rows["600004"].get("jjAmountSrc") == "tencent_live"
+
+
+def test_derive_inwindow_series_last():
+    """gate 终值档缺位（窗内）：在池股开盘涨幅=序列末帧竞价涨幅（过程口径，
+    随流刷新）；matched 档在场即退役，双源缺席股保持 None 缺席披露。"""
+    import backend.services.kpl_daban_archiver as arch
+    from backend.operations import auction_trial_derive as D
+    db = FakeDb()
+    db["kpl_morning_bidding_raw"].docs[DATE] = {"_id": DATE, "rows": {}}
+    orig = arch.load_bidding_series
+
+    def fake_load(db_, date, *, codes_only=False):
+        return {"storage": "hot", "codes": ["600001"],
+                "ticks": [
+                    {"ts": _now(9, 15, 3).timestamp(), "n": 1, "it": [
+                        {"s": "600001", "price": 10.0, "bidding_pct": 1.0,
+                         "zt_buy_amount": 1000.0}]},
+                    {"ts": _now(9, 24, 57).timestamp(), "n": 2, "it": [
+                        {"s": "600001", "price": 10.6, "bidding_pct": 6.0,
+                         "zt_buy_amount": 2000.0}]}]}
+    arch.load_bidding_series = fake_load
+    try:
+        rows, census = D.derive_trial_rows_from_series(db, DATE)
+        assert rows["600001"]["open0925Src"] == "series_last"
+        assert rows["600001"]["pct0925"] == 6.0, "窗内过程口径=末帧竞价涨幅"
+        assert rows["600001"]["p0925"] == 10.6, "窗内过程价=末帧撮合价"
+        assert census.get("open0925SeriesN") == 1
+        # matched 档在场 → series_last 退役：matched/sup/live 皆缺 → None 缺席披露
+        db["kpl_auction_matched"].docs[DATE] = {
+            "_id": DATE, "rows": {"999999": {"pct": 10.0}}, "supplement_rows": {}}
+        rows2, census2 = D.derive_trial_rows_from_series(db, DATE)
+    finally:
+        arch.load_bidding_series = orig
+    assert rows2["600001"]["open0925Src"] is None
+    assert rows2["600001"]["pct0925"] is None
+    assert census2.get("open0925SeriesN") == 0

@@ -37,7 +37,13 @@
 - 额/换手：`mbl_terminal` > `tencent_open` > trio 投影（额或换手在场才消费，
   全 None 不占位）> `tencent_live`；板块金额聚合因此不缺行；
 - live 行永不被终值消费方读到为终值：gate 档落库后终值双源在场即胜出；
-  两处兜底只在双源缺位时生效，`open0925Src/jjAmountSrc="tencent_live"` 结构化披露。
+  两处兜底只在双源缺位时生效，`open0925Src/jjAmountSrc="tencent_live"` 结构化披露；
+- 窗内过程口径（gate 终值档落库前，`kpl_auction_matched` 当日档缺位）：在池股
+  开盘涨幅=序列末帧竞价涨幅（`open0925Src/jjSource="series_last"`，随流刷新，
+  前端带 `*` 标记）；gate 档落库后本口径退役，双源缺席股保持 None 缺席披露；
+- 终值/过程口径判据=`open0925TerminalN`（mbl_terminal+tencent_open 计数，
+  tencent_live/series_last 不计），label/routes/open_check 三处消费点同源；
+  窗内实时快照仅在撮合价更新后入档（采集器 pct 缺席不猜，unparsed 退避）。
 
 ## 5. 部署与验证
 
