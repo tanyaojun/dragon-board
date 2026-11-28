@@ -496,8 +496,9 @@ function alRowHtml(r, f) {
   const trialTxt = r.trialStrength
     ? '竞价强度入选：撮合 ' +
       (r.trialStrength.pct0925 != null ? r.trialStrength.pct0925 + '%' : '-') +
-      '，板内排名 ' +
-      r.trialStrength.rank
+      '，全局强度升序第 ' +
+      r.trialStrength.rank +
+      '（每板前三入选）'
     : ''
   const trialBad = srcs.includes('auction_trial_strength')
     ? ' <span class="badge b-green" title="' +

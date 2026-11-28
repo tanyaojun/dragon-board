@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """竞价龙头链 vA4 题集 + 叙事行（预登记 auction-leader-vA2-preregistration-20261114，
-基线 vA1）。选龙双源：KPL 09:15 推送 ∪ 竞价试盘强度板块前三（2026-11-15 用户裁决
-移除韭研 T−1 龙序源——实测封板概率极低，vA4 清理身位题龙序判据）；身位题措辞
+基线 vA1）。选龙人群=竞价试盘强度单源板块前三（2026-11-28 用户裁决：KPL 推送源
+退出选股；2026-11-15 用户裁决移除韭研 T−1 龙序源）；身位题措辞
 「同板推送股」→「同板入选股」（B5 换代）。
 
 代际纪律：独立题集常量/独立 hash/独立 AMMO 戳（跨代不可比）；板块两题与催化硬度题
@@ -418,7 +418,8 @@ def auction_trial_line(trial: dict | None) -> str | None:
 def auction_trial_selection_line(strength: dict | None) -> str | None:
     """竞价强度入选行（第三源 trial 龙头专属；纯数据事实，无判据指引）。
 
-    strength = trialStrength 载荷（rank/pct0925）；任一缺 → None（整行缺席）。"""
+    strength = trialStrength 载荷（rank/pct0925）；任一缺 → None（整行缺席）。
+    rank = 当日入选名单内 peakRatio 全局升序序位（低 ratio=大单挂板型优先）。"""
     if not isinstance(strength, dict):
         return None
     rank = strength.get("rank")
@@ -427,7 +428,7 @@ def auction_trial_selection_line(strength: dict | None) -> str | None:
     pct = strength.get("pct0925")
     if not isinstance(pct, (int, float)) or isinstance(pct, bool):
         return None
-    return f"竞价强度入选：撮合 {pct:+g}%，板内排名 {rank}"
+    return f"竞价强度入选：撮合 {pct:+g}%，全局升序第 {rank}"
 
 
 def auction_structure_line(facts: dict | None, *, prev_date: str) -> str | None:
@@ -460,7 +461,7 @@ def auction_board_structure_line(members: list[dict] | None, *,
                                  prev_date: str | None) -> str | None:
     """板块级昨日结构行：板内入选股昨日封板家数 + 高度分布（纯事实）；prev_date 缺 → None。
 
-    成员 = 双源入选股全集（推送 ∪ 竞价强度），措辞「推送 N 只」→「入选 N 只」。
+    成员 = 当日入选股全集（竞价强度单源人群），措辞「推送 N 只」→「入选 N 只」。
     """
     if not prev_date:
         return None
@@ -483,9 +484,8 @@ def auction_board_structure_line(members: list[dict] | None, *,
 def auction_base_rate_line(stats: dict | None) -> str | None:
     """竞价封板基础率锚行（程序直算滚动；无已结算样本 → None 整行缺席）。
 
-    vA4：锚行披露人群构成（推送 a/竞价强度 b；互斥优先级 auction_push >
-    auction_trial_strength，trial 桶=仅竞价强度源股；vA1 旧档按推送计；
-    已退役韭研龙序源历史档不计入）。
+    锚人群=竞价强度单源（2026-11-28 裁决：推送源退出选股随队退役，历史推送
+    单源档与已退役韭研龙序档同不计入），人群构成段随双源退役一并撤除。
     """
     if not isinstance(stats, dict):
         return None
@@ -493,12 +493,7 @@ def auction_base_rate_line(stats: dict | None) -> str | None:
     rate = stats.get("rate")
     if not isinstance(n, int) or n <= 0 or not isinstance(rate, (int, float)):
         return None
-    comp = ""
-    if isinstance(stats.get("nPush"), int):
-        comp = f"：推送 {stats['nPush']}"
-        if isinstance(stats.get("nTrial"), int):
-            comp += f"/竞价强度 {stats['nTrial']}"
-    return (f"竞价封板基础率：历史竞价龙头当日封板率 {rate:.1f}%（{n} 样本{comp}，"
+    return (f"竞价封板基础率：历史竞价龙头当日封板率 {rate:.1f}%（{n} 样本，"
             f"窗 {stats.get('start') or '?'}~{stats.get('end') or '?'}）")
 
 

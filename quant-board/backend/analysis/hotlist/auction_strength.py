@@ -20,7 +20,7 @@
 > 近 60 日打标分组兜底（assign_root_boards，与线上读口 get_auction_trial 同口径）；
 桥接 helpers 单源在 services/jev/jiuyan_board（2026-11-15 自 api 下沉）。
 
-fail-visible：trial_rows 缺/空 → 整源缺席 + reason（双源不受影响，不兜底选龙）；
+fail-visible：trial_rows 缺/空 → 整源缺席 + reason（trial 单源即选股人群，不兜底选龙）；
 未映射股排除计 unmappedN；无合格股 → 0 候选 + reason=no_qualified（非错误）。
 
 分层出榜（2026-11-20 用户裁决任务 C，收敛只发生在排序/出榜层）：
@@ -138,7 +138,6 @@ TRIAL_CALIBERS = (TRIAL_CALIBER_PROCESS, TRIAL_CALIBER_TERMINAL)
 
 def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
                           max_per_board: int | None = None,   # 退役参数（兼容保留，忽略）
-                          max_total: int | None = None,
                           tier: str | None = None,             # 退役参数（兼容保留，忽略）
                           caliber: str = TRIAL_CALIBER_PROCESS) -> tuple[list[dict], dict]:
     """第三源选龙（2026-11-26 裁决：资格链见模块头注；form_tag/甜区披露退役）。
@@ -152,8 +151,8 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     （peakRatio 升序全局 rank，tie→code 序，§17 裁决③）；
     state = {state, date, mappedN, unmappedN, selectedN,
     frameGateHits, reason?}。
-    max_total = 每日软上限（超限截断记账，fail-visible）。max_per_board/tier
-    参数退役保留兼容（忽略）。
+    全局每日软上限已拆除（2026-11-28 用户裁决：截断股无档页面不可见；
+    出榜数=每板前三之和）。max_per_board/tier 参数退役保留兼容（忽略）。
     """
     state: dict = {"state": "ok", "date": date, "mappedN": 0, "unmappedN": 0,
                    "selectedN": 0}
@@ -163,8 +162,6 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     state["selection"] = ("frame_peak: ST→在池(end_time≥09:25,§22)"
                           "→板块均值门→中热额档[1e8,5e8)→金额地板jj≥3e7(§22)"
                           "→帧指纹硬剔四条(§19-§20,①⑥归入地板)→peakRatio升序每板前三")
-    if max_total is not None:
-        max_total = max(0, max_total)   # 负值钳 0（评审：截断记账不得虚增/负切片）
     if not trial_rows:
         return [], {**state, "state": "absent", "reason": "no_trial_rows"}
     rows: list[dict] = []
@@ -334,7 +331,7 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     picked.sort(key=lambda r: (r["_peakRatio"], r["code"]))
     board_n = Counter(r["board"] for r in mapped)
     out: list[dict] = []
-    for rank, r in enumerate(picked[:max_total] if max_total is not None else picked, 1):
+    for rank, r in enumerate(picked, 1):
         ts_payload = {"rank": rank,
                       "boardTrialN": board_n[r["board"]],
                       "caliber": caliber,
@@ -355,9 +352,6 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
                       "lastAmount": fnum(r.get("last_amount"))}
         out.append({"code": r["code"], "name": names.get(r["code"]), "board": r["board"],
                     "trialStrength": ts_payload})
-    if max_total is not None and len(picked) > max_total:
-        state["cap"] = max_total
-        state["truncatedN"] = len(picked) - max_total
     state["selectedN"] = len(out)
     if not out:
         # review F7：缺席计数改 mapped 行内（全局 terminalAbsentN 与 mapped

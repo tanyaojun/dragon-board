@@ -24,8 +24,9 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+from backend.core.limit_rules import limit_ratio
 from backend.operations.diagnose_auction_criteria_comparison import (
-    _fnum, _limit_by_code, _mean, is_tradeable, outcome_triplet)
+    _fnum, _mean, is_tradeable, outcome_triplet)
 
 _ROOT = Path(__file__).resolve().parents[2]
 HIST_DIR = (_ROOT / "data" / "backups" / "auction_criteria_comparison"
@@ -68,9 +69,9 @@ def pick_mbl_amount(rows, cap: int = 6) -> list[str]:
 
 
 def pick_non_limit_equal(rows) -> list[str]:
-    """全部竞价未涨停在池股（bidding_pct < limit×0.99，代码前缀制度）。"""
+    """全部竞价未涨停在池股（bidding_pct < limit×0.99，制度比例单源 limit_rules）。"""
     return sorted(c for c, r in rows.items()
-                  if _bp(r) is not None and _bp(r) < _limit_by_code(c) * 0.99)
+                  if _bp(r) is not None and _bp(r) < limit_ratio(c) * 100 * 0.99)
 
 
 def pick_mbl_equal(rows) -> list[str]:

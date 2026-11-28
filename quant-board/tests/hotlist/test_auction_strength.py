@@ -181,18 +181,18 @@ def test_roster_sorted_by_peak_ratio():
     assert out[0]["trialStrength"]["peakRatio"] == 10.0
 
 
-def test_roster_max_total_truncation():
-    """软上限截断：peakRatio 全局升序保留。"""
+def test_roster_no_global_cap_per_board_top3_only():
+    """全局软上限已拆除（2026-11-28 裁决）：出榜=每板前三之和，无 cap/truncatedN。"""
     db = FakeDb()
     rows = _form_fixture(db, [
         ("600101", "absorb", "机器人", {"max_amount": 5.8e7}),
         ("600100", "absorb", "机器人", {"max_amount": 2.9e7}),
         ("600102", "absorb", "机器人", {"max_amount": 1e9}),   # ratio 10 最前
-        ("600103", "absorb", "机器人", {"max_amount": 1.45e7}),  # 689.7 垫底
+        ("600103", "absorb", "机器人", {"max_amount": 1.45e7}),  # 板内第 4 被 top3 挡
     ])
-    out, state = AS.trial_strength_roster(db, DATE, rows, max_total=2)
-    assert state["cap"] == 2 and state["truncatedN"] == 1
-    assert [r["code"] for r in out] == ["600102", "600101"]   # peakRatio 升序 top2
+    out, state = AS.trial_strength_roster(db, DATE, rows)
+    assert [r["code"] for r in out] == ["600102", "600101", "600100"]
+    assert "cap" not in state and "truncatedN" not in state
 
 
 def test_roster_empty_trial_absent():
@@ -310,15 +310,13 @@ def test_roster_bridge_degraded_fail_visible(monkeypatch):
     assert all(r["name"] is None for r in out)   # 名称缺位缺位披露（不阻断）
 
 
-def test_roster_negative_max_total_clamped():
-    """负 max_total → 钳 0（截断记账不得虚增/负切片）。"""
+def test_roster_retired_params_ignored():
+    """退役参数（max_per_board/tier）保留兼容忽略，不影响出榜。"""
     db = FakeDb()
     rows = _form_fixture(db, [("600100", "absorb", "机器人"),
                               ("600101", "absorb", "机器人", {"pct0925": 7.0})])
-    out, state = AS.trial_strength_roster(db, DATE, rows, max_total=-2)
-    assert out == []
-    assert state["cap"] == 0 and state["truncatedN"] == 2
-    assert state["selectedN"] == 0 and state["reason"] == "no_qualified"
+    out, state = AS.trial_strength_roster(db, DATE, rows, max_per_board=1, tier="x")
+    assert len(out) == 2 and state["selectedN"] == 2
 
 
 def test_roster_nan_row_excluded_not_misincluded():

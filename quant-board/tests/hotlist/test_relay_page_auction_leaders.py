@@ -142,11 +142,12 @@ def test_event_cell_single_source_with_theme(html):
 
 def test_trial_strength_source_badge_20261115(html):
     """第三源徽章（预登记 auction-leader-trial-strength-source-preregistration-20261115）：
-    「竞价强度」源徽章 title 披露撮合涨幅/板内排名（esc 注入）；
+    「竞价强度」源徽章 title 披露撮合涨幅/全局强度升序名次（esc 注入）；
     推送缺席徽章仅推送源行（trial 单源股推送缺席是预期态）。"""
     body = _fn(html, "alRowHtml")
     assert "auction_trial_strength" in body and "竞价强度" in body
-    assert "r.trialStrength" in body, "title 必须由 trialStrength 拼装撮合涨幅/板内排名"
+    assert "全局强度升序" in body, "title 必须披露全局升序名次语义（非板内排名）"
+    assert "r.trialStrength" in body, "title 必须由 trialStrength 拼装撮合涨幅/全局强度升序名次"
     assert "esc(trialTxt" in body, "title 注入前必须 esc"
     assert "trialBad" in body
 

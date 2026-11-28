@@ -747,18 +747,18 @@ def test_hygiene_auction_trial_strength_lines():
     st = {"rank": 2, "pct0925": 2.5, "boardTrialN": 9}
     ln2 = AL.auction_trial_selection_line(st)
     _assert_clean(ln2, "auction_trial_selection_line")
-    assert "竞价强度入选" in ln2 and "撮合 +2.5%" in ln2 and "板内排名 2" in ln2
+    assert "竞价强度入选" in ln2 and "撮合 +2.5%" in ln2 and "全局升序第 2" in ln2
     # 缺数据整行缺席（不留占位）
     _assert_absent(AL.auction_trial_selection_line(None), "trial_selection(无载荷)")
     _assert_absent(AL.auction_trial_selection_line({**st, "pct0925": None}),
                    "trial_selection(缺撮合涨幅)")
     _assert_absent(AL.auction_trial_selection_line({**st, "rank": None}),
                    "trial_selection(缺排名)")
-    # 锚行双桶构成（vA4 退役 jiuyan；第三源样本在场）
+    # 锚行人群=竞价强度单源（2026-11-28 裁决：推送桶退役，构成段随双源撤除）
     ln3 = AL.auction_base_rate_line({"n": 10, "rate": 40.0, "nPush": 5,
                                      "nTrial": 2, "start": "2026-11-13", "end": "2026-11-14"})
-    _assert_clean(ln3, "auction_base_rate_line(双桶)")
-    assert "推送 5/竞价强度 2" in ln3 and "韭研龙" not in ln3
+    _assert_clean(ln3, "auction_base_rate_line")
+    assert "推送" not in ln3 and "韭研龙" not in ln3 and "10 样本" in ln3
 
 
 def test_hygiene_auction_bidding_series_line():

@@ -160,11 +160,12 @@ def test_mbl_join_budget_parallel_pending(env, monkeypatch):
                for d in db[L.COLLECTION].docs.values())
 
 
-def test_push_missing_early_return_has_total_s(env):
+def test_trial_absent_early_return_has_total_s(env, monkeypatch):
+    """trial 整源缺席早退（人群=trial 单源，2026-11-28 裁决）也报全程耗时（review nit）。"""
     db, calls = env
-    db["kpl_live_daily"].docs[DATE]["auctionPush"]["stocks"] = []
+    monkeypatch.setattr(L, "trial_strength_roster", _T._REAL_ROSTER)
     res = L.run(DATE, confirm_budget=True)
-    assert res["ok"] and res["skippedReason"] == "auction_push_missing"
+    assert res["ok"] and res["skippedReason"] == "auction_trial_absent"
     assert res["timings"]["total_s"] >= 0, "早退路径也报全程耗时（review nit）"
 
 

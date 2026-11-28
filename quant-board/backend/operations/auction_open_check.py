@@ -55,7 +55,7 @@ _TZ_CST = timezone(timedelta(hours=8))
 # 竞价末帧委买半数仍在即承接未撤。首版只披露不选股，阈值漂移不伤主链。）
 CONF_DROP = 0.02
 CONF_FLOOR = 0.5
-# 候选帽（≤10 只 → 批量 1 发/槽；roster 软上限 6 + 双源重叠余量）
+# 候选帽（≤10 只 → 批量 1 发/槽；roster 出榜=每板前三之和，帽独立承担频控预算）
 MAX_CANDIDATES = 10
 # 日发数上限（三槽各 1 发；弹前门控 fail-visible）
 DAILY_CALL_CAP = 3
@@ -95,8 +95,7 @@ def _candidates(db: Any, date: str) -> tuple[list[dict], str]:
     观测面=全部出榜行（2026-11-21 起不按形态筛）。
     返回 ([{code, last_amount}], source)；无候选 → ([], reason)。
     """
-    from backend.operations.auction_leader_label import (
-        TRIAL_STRENGTH_MAX_PER_DAY, load_frozen_selection)
+    from backend.operations.auction_leader_label import load_frozen_selection
     rows: list[dict] = []
     src = "frozen_selection"
     fz, _st = load_frozen_selection(db, date)
@@ -111,8 +110,7 @@ def _candidates(db: Any, date: str) -> tuple[list[dict], str]:
             return [], "no_trial_rows"
         cal = ("terminal" if int(tstate.get("open0925TerminalN") or 0) > 0
                else "process")
-        rows, _rs = trial_strength_roster(
-            db, date, trial_rows, max_total=TRIAL_STRENGTH_MAX_PER_DAY, caliber=cal)
+        rows, _rs = trial_strength_roster(db, date, trial_rows, caliber=cal)
     out: list[dict] = []
     for r in rows:
         ts = r.get("trialStrength") or {}

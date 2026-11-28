@@ -35,6 +35,8 @@ from pathlib import Path
 
 import bson
 
+from backend.core.limit_rules import limit_ratio
+
 _ROOT = Path(__file__).resolve().parents[2]
 ARCHIVE_PATH = (_ROOT / "data" / "backups" / "auction_trial_raw_retire_20261118"
                 / "dragon_board_quant" / "auction_trial_raw.bson.gz")
@@ -80,21 +82,11 @@ def drawdown_pct(row: dict) -> float | None:
     return (mx - last) / mx * 100.0
 
 
-def _limit_by_code(code: str) -> float:
-    """涨跌幅制度按代码前缀（ST 5% 日档无 names 不可判，局限声明）。"""
-    c = str(code)
-    if c.startswith(("300", "301", "688", "689")):
-        return 20.0
-    if c.startswith(("8", "4", "92")):
-        return 30.0
-    return 10.0
-
-
 def is_one_word(code: str, jj_percent) -> bool:
     """疑似一字板=竞价撮合涨幅≥涨停幅×0.99（开盘即涨停不可买，
-    回测绝对收益 inflated 的偏差源；精确制度口径替代 ≥9.9 粗估）。"""
+    回测绝对收益 inflated 的偏差源；制度比例单源 core/limit_rules）。"""
     jp = _fnum(jj_percent)
-    return jp is not None and jp >= _limit_by_code(code) * 0.99
+    return jp is not None and jp >= limit_ratio(code) * 100 * 0.99
 
 
 # ── 四组选股（T 日 09:25 信息集） ────────────────────────────────────────
@@ -182,7 +174,7 @@ def is_tradeable(rec: dict) -> bool:
     """可交易=开盘未封涨停（open_pct < limit×0.99）；open_pct 缺→回退
     竞价终值口径（jj_percent < limit×0.99， auction 未涨停⇒开盘大概率
     未涨停）；两者均缺→保守视为可交易（不静默剔除）。"""
-    lim = _limit_by_code(rec["code"]) * 0.99
+    lim = limit_ratio(rec["code"]) * 100 * 0.99
     op = _fnum(rec.get("open_pct"))
     if op is not None:
         return op < lim

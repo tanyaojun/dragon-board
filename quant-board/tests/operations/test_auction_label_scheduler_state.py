@@ -262,7 +262,7 @@ def test_c_first_run_writes_freeze_doc(env):
     doc = db[FREEZE_COL].docs[DATE]
     assert doc["slot"] == "s0925" and doc["frozenAt"] and doc["unionN"] >= 1
     assert [r["code"] for r in doc["rows"]] == ["603135"]
-    assert doc["rows"][0]["selectionSources"] == ["auction_push"]
+    assert doc["rows"][0]["selectionSources"] == ["auction_trial_strength"]
 
 
 def test_c_frozen_rows_survive_underlying_drift(env):
@@ -270,14 +270,12 @@ def test_c_frozen_rows_survive_underlying_drift(env):
     db[FREEZE_COL].docs[DATE] = {
         "_id": DATE, "date": DATE, "unionN": 1, "slot": "s0925",
         "frozenAt": "2026-11-19T09:26:00+08:00",
-        "selection": {"pushN": 1, "unionN": 1},
+        "selection": {"unionN": 1},
         "rows": [{"code": "603135", "name": "中重科技", "board": "机器人",
-                  "boardSource": "auction_push", "pushBoard": "机器人",
-                  "pct": 3.0, "selectionSources": ["auction_push"]}]}
-    # 人为篡改底层选择原料（open_pct 修正/推送名单漂移场景替身）：top1 换股
-    db["kpl_live_daily"].docs[DATE]["auctionPush"]["stocks"] = [
-        {"code": "600000", "name": "浦发银行", "pct": 9.9, "board": "银行",
-         "boardRaw": "银行"}]
+                  "boardSource": "jiuyan_root_trial", "pushBoard": None,
+                  "pct": None, "selectionSources": ["auction_trial_strength"]}]}
+    # 人为篡改底层选择原料（roster 漂移场景替身：env mock roster 无法篡改，
+    # 冻结命中即不走重算——板籍/来源/trialStrength 快照原样，D3 根治）
     res = L.run(DATE, confirm_budget=True)
     assert res["ok"], res
     assert res["selectionFrozen"] is True

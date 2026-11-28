@@ -2,9 +2,10 @@
 """竞价龙头投喂读口 + 单只重跑（vA2，预登记 auction-leader-vA2-preregistration-20261114）。
 
 合同镜像 /theme-leaders（date | start/end | with_narrative；500 档上限+truncated；
-sector doc 合入个股行；缺档行 labelMissing 披露——行源 = labels ∪ auctionPush roster
-∪ 竞价强度 trial roster（同一 trial_strength_roster 实现，禁第二套；vA4 已退役
-jiuyan 龙序源），打标停跑不阻断清单，fail-visible）。
+sector doc 合入个股行；缺档行 labelMissing 披露——行源 = labels ∪ 竞价强度 trial
+roster（同一 trial_strength_roster 实现，禁第二套；vA4 已退役 jiuyan 龙序源；
+2026-11-28 裁决推送源退出选股，auctionPush 归档仅作日期索引），打标停跑不阻断
+清单，fail-visible）。
 """
 from __future__ import annotations
 
@@ -207,8 +208,8 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
                        else _legacy_evidence_fields(db, d_date, d.get("board"), ev_cache))
         rows.append(_row_of(d, sector_docs.get((d_date, str(d.get("board")))),
                             bool(with_narrative), bid_map.get((d_date, d_code)), ev_override))
-    labeled = {(r["tradingDate"], r["code"]) for r in rows}
-    # 推送 roster 缺档行（打标停跑/当日未跑不阻断清单，fail-visible）
+    # 日期枚举（2026-11-28 裁决：推送源退出选股——live 归档仅作日期索引，
+    # 推送缺档行循环拆除，行源 = labels ∪ trial roster）
     live_q: dict[str, Any] = {"_id": date} if date else {}
     if not date:
         rng2: dict[str, Any] = {}
@@ -219,48 +220,32 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
         if rng2:
             live_q = {"_id": rng2}
     missing = 0
-    roster_error = None
     roster_truncated = False
+    live_index_error = None
     live_docs: list[dict] = []
     try:
-        # 投影只取 auctionPush（重文档 items 不进读口）；无参模式 500 帽与 labels 同口径
-        live_docs = sorted(db[LIVE_COLLECTION].find(live_q, {"auctionPush": 1}),
+        # 投影只取 _id（重文档不进读口）；无参模式 500 帽与 labels 同口径
+        live_docs = sorted(db[LIVE_COLLECTION].find(live_q, {"_id": 1}),
                            key=lambda d: str(d.get("_id") or ""), reverse=True)
         if not date and not start and not end:
             roster_truncated = len(live_docs) > 500
             live_docs = live_docs[:500]
-        for ld in live_docs:
-            push = ld.get("auctionPush") or {}
-            for s in push.get("stocks") or []:
-                key = (str(ld.get("_id")), str(s.get("code")))
-                if key in labeled:
-                    continue
-                missing += 1
-                # 口径与 _row_of 对齐（评审 M1）：auctionPct=真竞价（缺档行无 bid 值
-                # → None 不拿实时冒充），推送实时 pct 落 realtimePct；行不进表
-                # （alRows 过滤），但读口合同统一，防后续消费方复现原 bug
-                rows.append({"tradingDate": str(ld.get("_id")), "code": s.get("code"),
-                             "name": s.get("name"), "board": s.get("board"),
-                             "auctionPct": None, "realtimePct": s.get("pct"),
-                             "labelMissing": True})
-    except Exception as exc:  # noqa: BLE001 — 直播归档读失败不阻断 labels 清单（fail-visible 留痕）
-        roster_error = f"{type(exc).__name__}: {exc}"
-    # 缺档行日期集 = live 归档日 ∪ labels 日（单 date 模式即该日）；第三源 trial 按需补行
+    except Exception as exc:  # noqa: BLE001 — 归档读失败不阻断 labels 清单（fail-visible 留痕）
+        live_docs = []
+        live_index_error = f"{type(exc).__name__}: {exc}"
+    # 缺档行日期集 = live 归档日 ∪ labels 日（单 date 模式即该日）；trial 按需补行
     # （vA4：jiuyan 龙序源已退役 2026-11-15，不再补 jiuyan 缺档行）
     dates = ({date} if date else
              {str(ld.get("_id")) for ld in live_docs}
              | {str(r.get("tradingDate")) for r in rows})
     seen = {(r["tradingDate"], r["code"]) for r in rows}
-    missing_by_key = {(r["tradingDate"], r["code"]): r for r in rows
-                      if r.get("labelMissing")}
     # 竞价强度 roster 缺档行（第三源 2026-11-15 预登记：同一 trial_strength_roster
     # 实现按需计算；trial_rows=官方序列派生单主链（load_trial_rows 单实现，§7.17
     # raw 退役，与打标链/试盘读口同序，禁第二套）；失败留痕不阻断）
     trial_roster_error = None
     try:
         from backend.analysis.hotlist.auction_strength import trial_strength_roster
-        from backend.operations.auction_leader_label import (
-            SOURCE_TRIAL_STRENGTH, TRIAL_STRENGTH_MAX_PER_DAY)
+        from backend.operations.auction_leader_label import SOURCE_TRIAL_STRENGTH
         for d0 in sorted(dates):
             if not d0:
                 continue
@@ -269,19 +254,10 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
             # 终值口径榜；读口无闸门睡眠，纯库读确定性）
             _cal = ("terminal" if int(_src_state.get("open0925TerminalN") or 0) > 0
                     else "process")
-            trows, _tstate = trial_strength_roster(
-                db, d0, trial_rows0, max_total=TRIAL_STRENGTH_MAX_PER_DAY,
-                caliber=_cal)
+            trows, _tstate = trial_strength_roster(db, d0, trial_rows0, caliber=_cal)
             for tr in trows:
                 key = (d0, tr["code"])
                 if key in seen:
-                    # 双源缺档行合并披露（N3 同款：追加源标签 + 强度载荷）
-                    row0 = missing_by_key.get(key)
-                    if row0 is not None:
-                        srcs = row0.get("selectionSources") or ["auction_push"]
-                        if SOURCE_TRIAL_STRENGTH not in srcs:
-                            row0["selectionSources"] = srcs + [SOURCE_TRIAL_STRENGTH]
-                        row0["trialStrength"] = tr["trialStrength"]
                     continue
                 seen.add(key)
                 missing += 1
@@ -313,10 +289,10 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
     except Exception as exc:  # noqa: BLE001 — join 失败不阻断 labels 清单
         open_check_error = f"{type(exc).__name__}: {exc}"
     nf: dict[str, Any] = {"labelMissingRows": missing}
+    if live_index_error:
+        nf["liveIndexError"] = live_index_error
     if open_check_error:
         nf["openCheckError"] = open_check_error
-    if roster_error:
-        nf["rosterError"] = roster_error
     if trial_roster_error:
         nf["trialRosterError"] = trial_roster_error
     if roster_truncated:
@@ -352,12 +328,19 @@ class AuctionLeaderRerunPayload(BaseModel):
 def post_auction_leader_rerun(payload: AuctionLeaderRerunPayload) -> dict[str, Any]:
     """单只竞价龙头-日重跑（force 覆盖幂等；computedAt 真重判校验，F6 同款）。
 
+    竞价窗门（2026-11-28 用户裁决：盘后重跑拆除）：仅 [09:25,09:30) 可重跑，
+    窗外结构化拒绝零 token——盘后重跑以当日漂移库态重算选股字段会污染冻结
+    人群（11-27 000158 案：16:20 重跑长出 trial 标签）。
     预算披露：force 下同板块 sector doc 一并重判（共 2 次 jev 调用，页内 confirm 同款文案）。
     """
     if not ((os.environ.get("JEV_TYPESAFE_KEY") or "").strip()
             or (os.environ.get("JEV_CF_TOKEN") or "").strip()):
         return {"ok": False, "errorCode": "missing_token",
                 "error": "JEV_TYPESAFE_KEY / JEV_CF_TOKEN not configured"}
+    from backend.operations.auction_leader_label import _in_auction_window
+    if not _in_auction_window():
+        return {"ok": False, "errorCode": "outside_auction_window",
+                "error": "竞价龙头重跑仅限竞价窗 09:25-09:30（盘后重跑已拆除）"}
     date = (payload.date or "").strip()
     code = (payload.code or "").strip()[-6:]
     if not date or not code:
@@ -381,7 +364,7 @@ def post_auction_leader_rerun(payload: AuctionLeaderRerunPayload) -> dict[str, A
         return {"ok": False, "degraded": True, "reason": f"auction_leader_rerun_failed: {exc}"}
     if doc is None:
         return {"ok": False, "errorCode": "not_written",
-                "error": f"{date}:{code} 无存档（该 code 不在当日选龙名单：推送/竞价强度）"}
+                "error": f"{date}:{code} 无存档（该 code 不在当日选龙名单：竞价强度出榜股）"}
     if before is not None and doc.get("computedAt") == before_at:
         return {"ok": False, "errorCode": "not_rerun",
                 "error": f"{date}:{code} computedAt 未刷新（入口跳过或幂等命中，未真重判）"}

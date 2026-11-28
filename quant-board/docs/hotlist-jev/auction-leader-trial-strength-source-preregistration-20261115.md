@@ -1,8 +1,14 @@
 # 竞价龙头第三源预登记（2026-11-15）：竞价试盘强度板块前三（严格档，并集补充）
 
 > 状态：裁决冻结（2026-11-15 用户三点确认）；代码落地与本文同轮（红线 5）。
+> **【2026-11-28 用户裁决三连退役】**①「并集补充/双源」语义作废：KPL 推送源退出
+> 选股，竞价强度升为唯一选股源（推送仅存语料推送行/直播归档/披露）；②「每日软上限
+> max_total=6/`--trial-max`/截断记账」拆除：截断股无档页面不可见，出榜=每板前三之和；
+> ③「第三源不单独触发」作废：trial 即人群，整源缺席=当日跳过（缺席不冻结）。
+> 现行资格链以 `backend/analysis/hotlist/auction_strength.py` 头注为准；
+> 锚人群桶翻转（trial 存活，推送/jiuyan 退役桶不计入）见 `source_bucket`。
 > 基线 = `auction-leader-vA2-preregistration-20261114.md` / vA3（题集现行代际）。
-> 双源骨架（09:26 挂链/退避/六件套/补源/结算/幂等/单只重跑/relay rv-auction）全部沿用，
+> 双源骨架（09:26 挂链/退避/六件套/补源/结算/幂等/relay rv-auction）继续沿用，
 > 本文只登记第三源增量。真实 jev 开火仅走 `--confirm-budget` / 预登记日包络挂链
 > （AGENTS §1.2-7）；一切自动化测试 mock jev，禁真调用。
 > 规则档来源：`auction-trial-premium-100d-evaluation-20261115.md` §2.1 公式 / §9 规则档
@@ -92,7 +98,10 @@ live 锚 = push ∪ jiuyan_dragon ∪ roster（by_code 去重，selectionSources
   ∪ **trial roster**（读口按需调同一 `trial_strength_roster` 实现，trial_rows 从
   `auction_trial_raw` 日档加载，禁第二套；软上限同 6）；`selectionSources`/`trialStrength`
   透传；双源缺档行合并披露（N3 同款）；计算失败 `nodeFilter.trialRosterError` 留痕不阻断。
-- relay rv-auction：行增「竞价强度」源徽章（title 披露 jj_ratio/板内排名，esc 注入）；
+- relay rv-auction：行增「竞价强度」源徽章（title 披露 jj_ratio/板内排名，esc 注入；
+  【已退役】jj_ratio/板内排名均过期：排序键与 rank 语义见
+  auction-criteria-comparison-preregistration-20261121（peakRatio 升序每板 top3 →
+  全局升序 rank），2026-11-28 徽章 title 改「全局强度升序第 N（每板前三入选）」）；
   第三源股推送缺席不告警（预期态，pushBad 仅推送源行）。
 - pilot eval：`evaluate` 增 `bySelectionSource`（互斥优先级同锚；第三源构成披露）。
 

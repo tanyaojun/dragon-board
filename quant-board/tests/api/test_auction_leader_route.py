@@ -126,8 +126,9 @@ def test_get_single_date_merges_sector_and_roster(client):
     assert rows["603135"]["choice"] == "mid_45_65"
     assert rows["603135"]["themeSpeculationDepth"] == "fermenting"
     assert rows["603135"]["labelMissing"] is False
-    assert rows["600327"]["labelMissing"] is True     # 推送 roster 缺档行披露
-    assert doc["nodeFilter"]["labelMissingRows"] == 1
+    # 推送源退出选股（2026-11-28 裁决）：仅推送在册的 600327 不再出行
+    assert "600327" not in rows
+    assert doc["nodeFilter"]["labelMissingRows"] == 0
     assert doc["sectorCount"] == 1
 
 
@@ -162,7 +163,7 @@ def test_get_range_and_no_data(client):
     c, db = client
     doc = c.get("/api/hotlist-jev/auction-leaders",
                 params={"start": "2026-11-01", "end": "2026-11-30"}).json()
-    assert doc["ok"] and len(doc["leaders"]) == 2
+    assert doc["ok"] and len(doc["leaders"]) == 1
     empty = c.get("/api/hotlist-jev/auction-leaders", params={"date": "2026-11-12"}).json()
     assert empty["no_data"] is True
 
@@ -174,8 +175,10 @@ def test_rerun_missing_token(client):
     assert r.json()["errorCode"] == "missing_token"
 
 
-def test_rerun_bad_payload(client):
+def test_rerun_bad_payload(client, monkeypatch):
     c, db = client
+    import backend.operations.auction_leader_label as AL
+    monkeypatch.setattr(AL, "_in_auction_window", lambda: True)
     import os
     os.environ["JEV_CF_TOKEN"] = "x"
     try:
@@ -184,9 +187,29 @@ def test_rerun_bad_payload(client):
     finally:
         del os.environ["JEV_CF_TOKEN"]
 
+
+def test_rerun_outside_auction_window_rejected(client, monkeypatch):
+    """竞价窗门（2026-11-28 裁决：盘后重跑拆除）：窗外结构化拒绝，run 零调用零 token。"""
+    c, db = client
+    import backend.operations.auction_leader_label as AL
+    monkeypatch.setenv("JEV_CF_TOKEN", "x")
+    monkeypatch.setattr(AL, "_in_auction_window", lambda: False)
+    called = []
+
+    def fake_run(date, **kw):
+        called.append(date)
+        return {"leaders": 1}
+
+    monkeypatch.setattr(AL, "run", fake_run)
+    r = c.post("/api/hotlist-jev/auction-leaders/rerun",
+               json={"date": DATE, "code": "603135"}).json()
+    assert r["errorCode"] == "outside_auction_window" and not called
+
+
 def test_rerun_success_summary_and_force(client, monkeypatch):
     c, db = client
     import backend.operations.auction_leader_label as AL
+    monkeypatch.setattr(AL, "_in_auction_window", lambda: True)
     monkeypatch.setenv("JEV_CF_TOKEN", "x")
     seen = {}
 
@@ -206,6 +229,7 @@ def test_rerun_success_summary_and_force(client, monkeypatch):
 def test_rerun_not_rerun_when_computedAt_stale(client, monkeypatch):
     c, db = client
     import backend.operations.auction_leader_label as AL
+    monkeypatch.setattr(AL, "_in_auction_window", lambda: True)
     monkeypatch.setenv("JEV_CF_TOKEN", "x")
     monkeypatch.setattr(AL, "run", lambda date, **kw: {"leaders": 0})
     r = c.post("/api/hotlist-jev/auction-leaders/rerun",
@@ -216,6 +240,7 @@ def test_rerun_not_rerun_when_computedAt_stale(client, monkeypatch):
 def test_rerun_not_written(client, monkeypatch):
     c, db = client
     import backend.operations.auction_leader_label as AL
+    monkeypatch.setattr(AL, "_in_auction_window", lambda: True)
     monkeypatch.setenv("JEV_CF_TOKEN", "x")
 
     def fake_run(date, **kw):
@@ -231,6 +256,7 @@ def test_rerun_not_written(client, monkeypatch):
 def test_rerun_backfill_origin_passthrough(client, monkeypatch):
     c, db = client
     import backend.operations.auction_leader_label as AL
+    monkeypatch.setattr(AL, "_in_auction_window", lambda: True)
     monkeypatch.setenv("JEV_CF_TOKEN", "x")
     db[AL.COLLECTION].docs[f"{DATE}:603135"]["sampleOrigin"] = "backfill"
     seen = {}
@@ -383,16 +409,6 @@ def test_pct_normalization_legacy_and_new(client):
     assert row["realtimePct"] is None
 
 
-def test_roster_row_contract_alignment(client):
-    """评审 M1：推送 roster 缺档行 auctionPct=None、realtimePct=推送 pct（合同统一）。"""
-    c, db = client
-    doc = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
-    row = next(x for x in doc["leaders"] if x["code"] == "600327")
-    assert row["labelMissing"] is True
-    assert row["auctionPct"] is None        # 不拿推送实时 pct 冒充竞价涨幅
-    assert row["realtimePct"] == -8.64
-
-
 # ── 第三源：竞价试盘强度 roster 行源（2026-11-15 预登记）──────────────────
 
 def _seed_trial_day(db, date=DATE):
@@ -425,8 +441,8 @@ def test_get_trial_roster_labelmissing(client):
         assert rows["600102"]["name"] == "丙"
         # 每板前三复活（2026-11-21 旧方案门链）：600103（65% 板内第 4）被 cap 挡
         assert "600103" not in rows
-        # 推送缺档 600327 + 3 trial = 4；已打标 603135 不重复
-        assert doc["nodeFilter"]["labelMissingRows"] == 4
+        # 3 trial（600327 推送缺档行已随推送源退役拆除）；已打标 603135 不重复
+        assert doc["nodeFilter"]["labelMissingRows"] == 3
         assert "trialRosterError" not in doc["nodeFilter"]
     finally:
         from backend.services.jev import jiuyan_board, jiuyan_industry_root
@@ -435,7 +451,7 @@ def test_get_trial_roster_labelmissing(client):
 
 
 def test_get_trial_roster_failure_fail_visible(client, monkeypatch):
-    """trial roster 计算失败 → trialRosterError 留痕，labels/推送 roster 不受阻。"""
+    """trial roster 计算失败 → trialRosterError 留痕，labels 清单不受阻。"""
     c, db = client
     from backend.analysis.hotlist import auction_strength as AS
     _seed_trial_day(db)
@@ -449,7 +465,7 @@ def test_get_trial_roster_failure_fail_visible(client, monkeypatch):
         assert "trial roster boom" in doc["nodeFilter"]["trialRosterError"]
         rows = {x["code"]: x for x in doc["leaders"]}
         assert rows["603135"]["labelMissing"] is False
-        assert rows["600327"]["labelMissing"] is True
+        assert "600327" not in rows
     finally:
         from backend.services.jev import jiuyan_board, jiuyan_industry_root
         jiuyan_board.reset_jiuyan_board_cache()
@@ -467,48 +483,6 @@ def test_trial_strength_passthrough_labeled_doc(client):
     row = next(x for x in doc["leaders"] if x["code"] == "603135")
     assert row["selectionSources"] == ["auction_push", "auction_trial_strength"]
     assert row["trialStrength"]["rank"] == 3
-
-
-def test_trial_merge_into_push_missing_row(client):
-    """推送缺档行同时是 trial 候选 → 合并源标签 + trialStrength（N3 同款）。"""
-    c, db = client
-    from backend.services.jev import jiuyan_board, jiuyan_industry_root
-    jiuyan_board.reset_jiuyan_board_cache()
-    jiuyan_industry_root.reset_jiuyan_industry_root_cache()
-    db["jiuyan_industry_stocks"].docs["node:大消费"] = {
-        "_id": "node:大消费", "name": "大消费", "stockN": 3, "batchDate": "2026-10-25",
-        "stocks": [{"code": c} for c in ("600327", "600400", "600401")]}
-    pcts = {"600327": 7.0, "600400": 8.0, "600401": 9.0}
-    amt = 8e7
-    frames = [("09:16:00", None, 1e7, amt * 0.1),
-              ("09:19:00", 10.01, 1.05e7, amt * 0.25),
-              ("09:22:00", 10.01, 2.4e6, amt * 0.42),
-              ("09:23:30", 9.5, 1.56e7, amt * 0.47),
-              ("09:25:00", None, 1.5e7, amt)]   # 末帧在池至撮合（§22）
-    ticks = []
-    for hm, pv, zb, av in frames:
-        ticks.append({"ts": _cst_ts(DATE, hm), "it": [
-            {"s": c, "bidding_pct": pv if pv is not None else jp, "pct": pv if pv is not None else jp,
-             "bidding_amount": av, "bidding_turnover": 1.0, "zt_buy_amount": zb}
-            for c, jp in pcts.items()]})
-    seed_series(_series_col(db), DATE, ticks,
-                updated_at=f"{DATE}T09:26:09+08:00")
-    # 单主链（2026-11-20 裁决）：终值种子=MBL 撮合终值档（TDX open_pct 退役）
-    db["kpl_auction_matched"].docs[DATE] = {
-        "_id": DATE, "state": "ok",
-        "rows": {c: {"pct": jp, "price": 10.0, "amount": 8e7, "turnover": 1.0}
-                 for c, jp in pcts.items()}}
-    try:
-        doc = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
-        rows_out = {x["code"]: x for x in doc["leaders"]}
-        r = rows_out["600327"]
-        assert r["labelMissing"] is True
-        assert r["selectionSources"] == ["auction_push", "auction_trial_strength"]
-        assert r["trialStrength"]["rank"] == 1   # peakRatio tie → code 序 600327 最前
-        assert doc["nodeFilter"]["labelMissingRows"] == 3   # 600327 合并 + 2 纯 trial（600400/600401）
-    finally:
-        jiuyan_board.reset_jiuyan_board_cache()
-        jiuyan_industry_root.reset_jiuyan_industry_root_cache()
 
 
 # ── 竞价试盘日档读口（§7.14 迁链；2026-11-18 §7.17 raw 整集合退役→单主链）──
@@ -847,6 +821,27 @@ def test_auction_leaders_open_check_read_error_trace(client, monkeypatch):
         assert doc["ok"] and doc["leaders"]
         assert "oc mongo down" in doc["nodeFilter"]["openCheckError"]
         assert all("openCheck" not in x for x in doc["leaders"])
+    finally:
+        from backend.services.jev import jiuyan_board, jiuyan_industry_root
+        jiuyan_board.reset_jiuyan_board_cache()
+        jiuyan_industry_root.reset_jiuyan_industry_root_cache()
+
+
+def test_auction_leaders_live_index_read_error_trace(client, monkeypatch):
+    """live 归档日期索引读失败 → nodeFilter.liveIndexError 留痕不阻断清单；
+    不得静默缩水 trial 补行日期集（推送源退役后索引是 live 日期唯一来源）。"""
+    c, db = client
+    _seed_trial_day(db)
+    col = db["kpl_live_daily"]
+
+    def boom(*a, **k):
+        raise RuntimeError("live mongo down")
+
+    monkeypatch.setattr(col, "find", boom)
+    try:
+        doc = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
+        assert doc["ok"] and doc["leaders"]
+        assert "live mongo down" in doc["nodeFilter"]["liveIndexError"]
     finally:
         from backend.services.jev import jiuyan_board, jiuyan_industry_root
         jiuyan_board.reset_jiuyan_board_cache()

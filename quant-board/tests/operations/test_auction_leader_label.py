@@ -19,6 +19,9 @@ from backend.operations import auction_leader_label as L
 from tests.series_fake import FakeSeriesCol, seed_series_legacy
 
 DATE = "2026-11-13"
+# env 级 mock 前捕获真实现（_trial_strength_setup 专项真链用例还原用）
+_REAL_RESOLVE = L.ABM.resolve_leader_board
+_REAL_ROSTER = L.trial_strength_roster
 
 
 def _seed_series(db, legacy_doc):
@@ -149,6 +152,29 @@ def env(monkeypatch):
 
     monkeypatch.setattr(L, "_dispatch_jev", fake_dispatch)
     monkeypatch.setattr(L, "parse_jev_response", fake_parse)
+
+    # 人群换轨（2026-11-28 裁决 trial 单源）：env 默认人群=603135 试盘出榜股
+    # （板 机器人 与推送种子一致，板籍断言不变）；资格链真链与 root 回退语义由
+    # _trial_strength_setup 专项用例覆盖（该夹具负责还原真实现）
+    def _fake_roster(db, date, trial_rows, **kw):
+        cal = kw.get("caliber") or "process"
+        return ([{"code": "603135", "name": "中重科技", "board": "机器人",
+                  "trialStrength": {"rank": 1, "boardTrialN": 1, "caliber": cal,
+                                    "peakRatio": 66.67, "boardAmt": 2e8,
+                                    "btier": "中热 1-5亿", "pct0925": 3.0,
+                                    "open0925Src": "mbl_terminal", "endTime": "09:25:05",
+                                    "boardOpenMean": 3.0, "lastAmount": 2.4e8}}],
+                {"state": "ok", "date": date, "mappedN": 1, "unmappedN": 0,
+                 "selectedN": 1, "caliber": cal})
+    monkeypatch.setattr(L, "trial_strength_roster", _fake_roster)
+    # ABM 解析默认命中 T−1 分组（t1_group → ABM 口径 → 板块 doc 照建）
+    monkeypatch.setattr(L.ABM, "resolve_leader_board",
+                        lambda ctx, code, push_board: {
+                            "board": push_board, "boardSource": "jiuyan_action_t1",
+                            "pickedBy": "t1_group", "pushBoard": push_board,
+                            "candidates": ([{"name": push_board, "n": 1}]
+                                           if push_board else []),
+                            "t1Final": True})
     return db, calls
 
 
@@ -167,12 +193,14 @@ def test_budget_guard_blocks_real_run(env):
     assert calls == []
 
 
-def test_push_missing_skips_zero_calls(env):
+def test_push_missing_still_labels_via_trial(env):
+    """推送源退出选股（2026-11-28 裁决）：推送缺席不阻断选股（trial 单源）。"""
     db, calls = env
     db["kpl_live_daily"].docs[DATE]["auctionPush"]["stocks"] = []
+    db["kpl_live_daily"].docs[DATE]["auctionPush"]["entries"] = []
     res = L.run(DATE, confirm_budget=True)
-    assert res["ok"] and res["skippedReason"] == "auction_push_missing"
-    assert calls == []
+    assert res["ok"] and "skippedReason" not in res
+    assert db[L.COLLECTION].docs[f"{DATE}:603135"]["status"] == "ok"
 
 
 def test_fire_writes_docs_and_idempotent(env):
@@ -253,10 +281,12 @@ def test_base_rate_anchor_lookahead_safe(env):
     col = db[L.COLLECTION]
     col.docs["2026-11-13:600001"] = {
         "_id": "2026-11-13:600001", "tradingDate": "2026-11-13", "docKind": "leader",
-        "status": "ok", "sampleOrigin": "live", "outcomeSealedToday": True}
+        "status": "ok", "sampleOrigin": "live", "outcomeSealedToday": True,
+        "selectionSources": ["auction_trial_strength"]}
     col.docs["2026-11-14:600002"] = {
         "_id": "2026-11-14:600002", "tradingDate": "2026-11-14", "docKind": "leader",
-        "status": "ok", "sampleOrigin": "live", "outcomeSealedToday": True}
+        "status": "ok", "sampleOrigin": "live", "outcomeSealedToday": True,
+        "selectionSources": ["auction_trial_strength"]}
     stats = L.auction_seal_base_rate(db, before="2026-11-14")
     assert stats["n"] == 1                        # 当日及以后结算不得入锚（防 look-ahead）
     res = L.run(DATE, dry_run=True)
@@ -286,18 +316,14 @@ def test_settle_writes_outcome_from_pool(monkeypatch):
     assert doc["outcomeSealedToday"] is True and doc["outcomeSource"] == "daban_pool"
     assert doc["outcomeCross"] is True
 
-def test_skip_fetch_failed_retries_vs_verified_missing(env, monkeypatch):
-    """review major-5：晨间取数失败 ok=False 交退避重试；验证后缺席 ok=True 零调用。"""
+def test_push_fetch_failure_does_not_block_trial_labeling(env, monkeypatch):
+    """推送源退出选股（2026-11-28 裁决）：取数失败仅降级叙事推送行，选股照常。"""
     db, calls = env
     monkeypatch.setattr(L, "roster_for", lambda db, date, fetch_missing=True: (
         None, {"pushState": "fetch_failed", "reason": "fetch_failed: boom"}))
     res = L.run(DATE, confirm_budget=True)
-    assert res["ok"] is False and res["errorCode"] == "auction_push_fetch_failed"
-    assert calls == []
-    monkeypatch.setattr(L, "roster_for", lambda db, date, fetch_missing=True: (
-        None, {"reason": "auction_push_missing_history"}))
-    res2 = L.run(DATE, confirm_budget=True)
-    assert res2["ok"] is True and res2["skippedReason"] == "auction_push_missing"
+    assert res["ok"] and "skippedReason" not in res
+    assert db[L.COLLECTION].docs[f"{DATE}:603135"]["status"] == "ok"
 
 
 def test_sealed_prev_caliber():
@@ -361,8 +387,10 @@ def test_codes_selfheal_degraded_sector(env):
 
 
 def test_board_mapping_jiuyan_override(env, monkeypatch):
-    """2026-11-13 用户裁决（二次修订）：板块归属取 T−1 涨停分组名；推送概念事实并列。"""
+    """2026-11-13 用户裁决（二次修订）：trial 行板块归属取 T−1 涨停分组名
+    （ABM 同口径）；多归属推桥优先于组大小。"""
     db, calls = env
+    monkeypatch.setattr(L.ABM, "resolve_leader_board", _REAL_RESOLVE)
     monkeypatch.setattr(L, "trading_dates_before", lambda *a, **k: ["2026-11-11", "2026-11-12"])
     db["jiuyan_action"].docs["2026-11-12:final"] = {
         "_id": "2026-11-12:final",
@@ -370,26 +398,28 @@ def test_board_mapping_jiuyan_override(env, monkeypatch):
                    {"name": "大消费", "stocks": [{"code": "603135"}]}]}
     L.run(DATE, confirm_budget=True)
     doc = db[L.COLLECTION].docs[f"{DATE}:603135"]
-    assert doc["board"] == "机器人" and doc["pushBoard"] == "机器人"
-    assert doc["boardSource"] == "jiuyan_action_t1"
+    assert doc["board"] == "机器人" and doc["pushBoard"] is None   # trial 行无推送概念
+    assert doc["boardSource"] == "jiuyan_root_trial"
     assert doc["boardMapping"]["pickedBy"] == "push_bridge"   # 推送桥优先于组大小
     assert doc["boardMapping"]["t1Date"] == "2026-11-12"
     assert "板块归属：机器人" in doc["narrative"]
     assert f"{DATE}:board:机器人" in db[L.COLLECTION].docs
     sec = db[L.COLLECTION].docs[f"{DATE}:board:机器人"]
-    assert sec["boardSources"] == ["jiuyan_action_t1"]
-    assert sec["segmentRows"][0]["pushBoard"] == "机器人"
+    assert sec["boardSources"] == ["jiuyan_root_trial"]
+    assert sec["segmentRows"][0]["code"] == "603135"
 
 
 def test_board_mapping_t1_missing_fallback(env, monkeypatch):
-    """T−1 final 缺席 → 回退推送概念 + pickedBy=t1_final_missing 留痕（不伪造）。"""
+    """T−1 final 缺席 → 回退 root 映射板 + pickedBy=t1_final_missing 留痕（不伪造）。"""
     db, calls = env
+    monkeypatch.setattr(L.ABM, "resolve_leader_board", _REAL_RESOLVE)
     monkeypatch.setattr(L, "trading_dates_before", lambda *a, **k: ["2026-11-11", "2026-11-12"])
     L.run(DATE, confirm_budget=True)
     doc = db[L.COLLECTION].docs[f"{DATE}:603135"]
-    assert doc["board"] == "机器人" and doc["boardSource"] == "push_concept"
+    assert doc["board"] == "机器人" and doc["boardSource"] == "jiuyan_root_trial"
     assert doc["boardMapping"]["pickedBy"] == "t1_final_missing"
     assert doc["boardMapping"]["t1Final"] is False
+    assert doc["sectorJudgmentState"] == "sector_missing"   # root 口径隔离无板块档
 
 
 def test_bid_six_fields_with_ratio(env, monkeypatch):
@@ -479,24 +509,23 @@ def test_auction_ladder_line_filters_uncomputable():
     assert "不可算" in board_ladder_line({"ladderShape": {"first": 1, "two": 0, "threePlus": 0, "unknown": 1},
                                           "streak": None})
 # ── vA4 选龙（2026-11-15 用户裁决：退役 jiuyan 龙序第二源，实测封板概率极低）───
-# 选龙 = 推送基源 ∪ 竞价强度第三源；jiuyan_dragon_roster/龙序叙事/韭研龙徽章已删。
-# 推送语义（缺席跳过/fetch_failed 退避/幂等/锚 look-ahead）由上方既有测试覆盖。
+# 选龙人群=竞价强度单源（2026-11-28 裁决：推送源退出选股，仅语料/披露）；
+# jiuyan_dragon_roster/龙序叙事/韭研龙徽章已删。
 
 
-def test_push_missing_third_source_not_alone(env, monkeypatch):
-    """vA4：推送缺席时第三源不单独触发（不兜底选龙）→ 零调用 skip。"""
+def test_trial_only_population_push_not_in_union(env, monkeypatch):
+    """推送源退役（2026-11-28 裁决）：人群=trial 出榜股，推送股不并入并集。"""
     db, calls = env
     rows = {"600100": _srow(), "600101": _srow(), "600102": _srow()}
-    boards = {"机器人": ["600100", "600101", "600102"]}
+    boards = {"机器人": ["600100", "600101", "600102", "603135"]}
     gen = _trial_strength_setup(monkeypatch, db, rows, boards)
     next(gen)
     try:
-        db["kpl_live_daily"].docs[DATE]["auctionPush"]["stocks"] = []
-        db["kpl_live_daily"].docs[DATE]["auctionPush"]["entries"] = []
         res = L.run(DATE, confirm_budget=True)
-        assert res["ok"] and res["skippedReason"] == "auction_push_missing"
-        assert calls == []
-        assert "jiuyanDragonState" not in res
+        assert res["ok"]
+        assert res["selection"]["trialN"] == 3
+        assert res["selection"]["unionN"] == 3   # 推送股 603135 不再并入
+        assert f"{DATE}:603135" not in db[L.COLLECTION].docs
     finally:
         try:
             next(gen)
@@ -522,9 +551,12 @@ def test_max_leaders_truncates_union(env, monkeypatch):
 
 
 def test_source_bucket_retires_jiuyan():
-    """vA4：source_bucket 推送>强度>退役jiuyan；重叠历史档归存活源。"""
-    assert L.source_bucket(["auction_push", "jiuyan_dragon_t1"]) == "auction_push"
+    """source_bucket（2026-11-28 裁决翻转）：trial 存活 > 推送（退役）> 退役 jiuyan；
+    含 trial 的重叠历史档归 trial 桶，推送/jiuyan 单源档归退役桶（锚不计入）。"""
+    assert L.source_bucket(["auction_trial_strength"]) == "auction_trial_strength"
+    assert L.source_bucket(["auction_push", "auction_trial_strength"]) == "auction_trial_strength"
     assert L.source_bucket(["jiuyan_dragon_t1", "auction_trial_strength"]) == "auction_trial_strength"
+    assert L.source_bucket(["auction_push", "jiuyan_dragon_t1"]) == "auction_push"
     assert L.source_bucket(["jiuyan_dragon_t1"]) == "jiuyan_dragon_t1"
     assert L.source_bucket(None) == "auction_push"
 
@@ -550,9 +582,10 @@ def test_evaluate_generation_breakdown():
 
 
 def test_auction_pct_from_bid_lane_not_push(env):
-    """2026-11-14 修复：auctionPct=bid 通道 bidding_pct（真竞价），realtimePct=推送 pct（实时）。"""
+    """2026-11-14 修复：auctionPct=bid 通道 bidding_pct（真竞价）；
+    trial 行无推送 pct → realtimePct=None（不冒充）。"""
     db, calls = env
-    # bid 通道日档：603135 竞价涨幅 5.5（≠推送实时 3.0）
+    # bid 通道日档：603135 竞价涨幅 5.5（≠trial 撮合终值 3.0）
     db["kpl_daban_pool"].docs[DATE] = {
         "_id": DATE, "bid_date": DATE,
         "bid_items": [{"stock_id": "603135", "name": "中重科技",
@@ -561,7 +594,7 @@ def test_auction_pct_from_bid_lane_not_push(env):
     assert res["ok"]
     d603 = db[L.COLLECTION].docs[f"{DATE}:603135"]
     assert d603["auctionPct"] == 5.5        # 真竞价值（bid 通道）
-    assert d603["realtimePct"] == 3.0       # 推送实时 pct
+    assert d603["realtimePct"] is None      # trial 行无推送实时 pct
     # 证据三徽章字段落库（复刻题材龙头事件列；env mock 证据块无 industry→None）
     assert "evidenceIndustry" in d603 and "evidenceBoardResolved" in d603
     assert "evidenceKwordTags" in d603
@@ -678,8 +711,7 @@ def test_trial_state_contract_pending_and_renderer_wiring(env, monkeypatch):
     assert doc["corpusState"]["trialState"] == {"state": "skipped_out_of_window"}
     assert "竞价试盘" not in doc["narrative"]
     # 第三源选龙账随档落库（fail-visible 持久化，2026-11-16 复盘代办⑤）
-    assert doc["corpusState"]["trialStrengthState"]["state"] == "absent"
-    assert doc["corpusState"]["trialStrengthState"]["reason"] == "no_trial_rows"
+    assert doc["corpusState"]["trialStrengthState"]["state"] == "ok"
 
     monkeypatch.setattr(L.digest, "build_theme_evidence_block",
                         lambda *a, **k: {"text": "题材证据块：测试", "state": {}})
@@ -796,7 +828,10 @@ def test_build_one_wires_regulatory_line():
 # ── 第三源：竞价试盘强度板块前三（2026-11-15 预登记，严格档并集补充）─────────
 
 def _trial_strength_setup(monkeypatch, db, rows, boards):
-    """第三源集成夹具：root 树 + 窗内 fetch mock + 缓存清理（前后）。"""
+    """第三源集成夹具：root 树 + 窗内 fetch mock + 缓存清理（前后）；
+    还原 env 级 roster/ABM mock 为真实现（本夹具专测真资格链）。"""
+    monkeypatch.setattr(L, "trial_strength_roster", _REAL_ROSTER)
+    monkeypatch.setattr(L.ABM, "resolve_leader_board", _REAL_RESOLVE)
     from backend.services.jev import jiuyan_board, jiuyan_industry_root
     jiuyan_board.reset_jiuyan_board_cache()
     jiuyan_industry_root.reset_jiuyan_industry_root_cache()
@@ -896,8 +931,8 @@ def _seed_matched(db, date, rows):
 
 
 def test_trial_strength_third_source_new_leader(env, monkeypatch):
-    """第三源入 live 锚：新股 selectionSources/boardSource/boardMapping/
-    trialStrength 载荷 + 强度入选叙事行 + sector_missing + sector doc 仅双源成员。"""
+    """第三源出榜股：selectionSources/boardSource/boardMapping/trialStrength
+    载荷 + 强度入选叙事行 + sector_missing（root 回退无板块档，trial 单源）。"""
     db, calls = env
     rows = {"600100": _srow(jj_percent=7.0), "600101": _srow(jj_percent=8.0),
             "600102": _srow(jj_percent=9.0), "600103": _srow(jj_percent=6.5)}
@@ -908,11 +943,10 @@ def test_trial_strength_third_source_new_leader(env, monkeypatch):
         res = L.run(DATE, confirm_budget=True)
         assert res["ok"]
         col = db[L.COLLECTION]
-        # 推送股 603135（push_concept 机器人）+ 3 trial 新股（每板前三：
-        # 600103 ratio 300 板内末位被 cap）
+        # 人群=trial 单源（2026-11-28 裁决）：3 trial 新股（每板前三：
+        # 600103 ratio 300 板内第 4）；推送股 603135 不再并入
         assert res["selection"]["trialN"] == 3
-        assert res["selection"]["overlapTrialN"] == 0
-        assert res["selection"]["unionN"] == 4
+        assert res["selection"]["unionN"] == 3
         ts_state = res["trialStrengthState"]
         assert ts_state["state"] == "ok" and ts_state["selectedN"] == 3
         assert ts_state["mappedN"] == 4 and ts_state["unmappedN"] == 0
@@ -930,14 +964,11 @@ def test_trial_strength_third_source_new_leader(env, monkeypatch):
         # 强度入选叙事行（纯数据事实）
         assert "板块竞价强度" not in d["narrative"]
         assert "竞价强度入选：撮合 +9%" in d["narrative"]
-        assert "板内排名 1" in d["narrative"]
-        # 双源股叙事不变（无新行）；sector doc 仅双源成员（trial 隔离）
-        d603 = col.docs[f"{DATE}:603135"]
-        assert "板块竞价强度" not in d603["narrative"]
-        assert "竞价强度入选" not in d603["narrative"]
-        sec = col.docs[f"{DATE}:board:机器人"]
-        assert [s["code"] for s in sec["segmentRows"]] == ["603135"]
-        assert len(calls) == 5                          # 1 板块 + 4 个股
+        assert "全局升序第 1" in d["narrative"]
+        # 推送股不在人群（无 doc）；root 回退 trial 不建板块档（口径隔离）
+        assert f"{DATE}:603135" not in col.docs
+        assert f"{DATE}:board:机器人" not in col.docs
+        assert len(calls) == 3                          # 3 个股，零板块档
     finally:
         try:
             next(gen)
@@ -979,8 +1010,8 @@ def test_trial_strength_board_t1_group_priority(env, monkeypatch):
             pass
 
 
-def test_trial_strength_overlap_keeps_dual_board(env, monkeypatch):
-    """重叠股追加源标签 + trialStrength，保留双源 board/龙序；双源叙事不出新行。"""
+def test_trial_source_doc_payload(env, monkeypatch):
+    """trial 出榜股 doc：单源标签 + trialStrength 载荷 + root 板籍；推送股不入人群。"""
     db, calls = env
     rows = {"603135": _srow(jj_percent=9.5), "600101": _srow(jj_percent=8.0),
             "600102": _srow(jj_percent=9.0), "600103": _srow(jj_percent=6.5)}
@@ -991,13 +1022,13 @@ def test_trial_strength_overlap_keeps_dual_board(env, monkeypatch):
         res = L.run(DATE, confirm_budget=True)
         col = db[L.COLLECTION]
         d603 = col.docs[f"{DATE}:603135"]
-        assert d603["selectionSources"] == ["auction_push", "auction_trial_strength"]
-        assert d603["boardSource"] == "push_concept"    # 保留双源板块口径
-        assert d603["realtimePct"] == 3.0
+        assert d603["selectionSources"] == ["auction_trial_strength"]
+        assert d603["boardSource"] == "jiuyan_root_trial"
+        assert d603["realtimePct"] is None
         assert d603["trialStrength"]["rank"] == 1   # peakRatio 升序最低（9.5 max 最大）
         assert "板块竞价强度" not in d603["narrative"]
-        assert res["selection"]["overlapTrialN"] == 1
-        assert res["selection"]["unionN"] == 3          # 603135(重叠)+600102+600101；600103 cap
+        assert res["selection"]["trialN"] == 3
+        assert res["selection"]["unionN"] == 3          # 603135+600102+600101；600103 板内第 4
         assert col.docs[f"{DATE}:600101"]["boardSource"] == "jiuyan_root_trial"
     finally:
         try:
@@ -1007,7 +1038,7 @@ def test_trial_strength_overlap_keeps_dual_board(env, monkeypatch):
 
 
 def test_trial_strength_peers_isolated_by_board_source(env, monkeypatch):
-    """同板竞价对比 peers 限同口径：root trial 股互为 peers，不与 ABM 双源股混比。"""
+    """同板竞价对比 peers 限同板：trial 股互为 peers（板内出榜股）。"""
     db, calls = env
     rows = {"600100": _srow(jj_percent=7.0), "600101": _srow(jj_percent=8.0),
             "600102": _srow(jj_percent=9.0), "600103": _srow(jj_percent=6.5)}
@@ -1016,23 +1047,20 @@ def test_trial_strength_peers_isolated_by_board_source(env, monkeypatch):
     next(gen)
     try:
         for c, n in (("600100", "甲"), ("600101", "乙"), ("600102", "丙"),
-                     ("600103", "丁"), ("603135", "中重科技")):
+                     ("600103", "丁")):
             db["stock_names"].docs[c] = {"code": c, "name": n}
         db["kpl_daban_pool"].docs[DATE] = {
             "_id": DATE, "bid_date": DATE,
             "bid_items": [{"stock_id": c, "name": n, "bidding_pct": jp,
                            "bidding_amount": 6e7}
                           for c, n, jp in (("600100", "甲", 7.0), ("600101", "乙", 8.0),
-                                           ("600102", "丙", 9.0), ("600103", "丁", 6.5),
-                                           ("603135", "中重科技", 7.0))]}
+                                           ("600102", "丙", 9.0), ("600103", "丁", 6.5))]}
         L.run(DATE, confirm_budget=True)
         col = db[L.COLLECTION]
         n_trial = col.docs[f"{DATE}:600100"]["narrative"]
         cmp_seg = next(ln for ln in n_trial.split("\n") if ln.startswith("竞价（09:25 匹配价）"))
         assert "乙" in cmp_seg and "丙" in cmp_seg
-        assert "中重科技" not in cmp_seg               # ABM 双源股不混入 trial peers
-        n_push = col.docs[f"{DATE}:603135"]["narrative"]
-        assert "甲" not in n_push and "乙" not in n_push and "丙" not in n_push
+        assert "丁" not in cmp_seg               # 600103 ratio 300 板内第 4 不出榜不入 peers
     finally:
         try:
             next(gen)
@@ -1044,6 +1072,7 @@ def test_trial_strength_dry_run_reads_series(env, monkeypatch):
     """历史日 dry-run：窗采集缺席 → 序列档派生（纯库读零外呼），
     第三源候选出现；零 jev 零写。"""
     db, calls = env
+    monkeypatch.setattr(L, "trial_strength_roster", _REAL_ROSTER)
     from backend.services.jev import jiuyan_board, jiuyan_industry_root
     jiuyan_board.reset_jiuyan_board_cache()
     jiuyan_industry_root.reset_jiuyan_industry_root_cache()
@@ -1058,29 +1087,31 @@ def test_trial_strength_dry_run_reads_series(env, monkeypatch):
     try:
         res = L.run(DATE, dry_run=True)
         assert res["ok"] and res["dryRun"]
-        assert calls == []                              # dry-run 零外呼零写 and db[L.COLLECTION].docs == {}
-        assert res["selection"]["trialN"] == 3          # 每板前三：600103 末位 cap
+        assert calls == []                              # dry-run 零外呼零写
+        assert res["selection"]["trialN"] == 3          # 每板前三：600103 板内第 4
         assert res["trialStrengthState"]["state"] == "ok"
-        assert res["leaders"] == 4                      # 1 推送 + 3 trial
+        assert res["leaders"] == 3                      # 人群=trial 单源
     finally:
         jiuyan_board.reset_jiuyan_board_cache()
         jiuyan_industry_root.reset_jiuyan_industry_root_cache()
 
 
-def test_trial_strength_absent_fail_visible(env):
-    """trial 缺（窗外+无日档）→ 第三源整源缺席 + reason；双源不受影响。"""
+def test_trial_strength_absent_fail_visible(env, monkeypatch):
+    """trial 缺（窗外+无日档）→ 第三源整源缺席 → 当日跳过（零调用零写）。"""
     db, calls = env
+    monkeypatch.setattr(L, "trial_strength_roster", _REAL_ROSTER)
     res = L.run(DATE, confirm_budget=True)
     assert res["ok"]
+    assert res["skippedReason"] == "auction_trial_absent"
     assert res["trialStrengthState"]["state"] == "absent"
     assert res["trialStrengthState"]["reason"] == "no_trial_rows"
     assert res["selection"]["trialN"] == 0
-    assert res["leaders"] == 1                          # 推送股照跑
-    assert f"{DATE}:603135" in db[L.COLLECTION].docs
+    assert calls == []
+    assert db[L.COLLECTION].docs == {}
 
 
-def test_trial_strength_soft_cap_six(env, monkeypatch):
-    """软上限 ≤6 只/日：9 候选截断 6，记账留痕（全局 peakRatio 升序保留）。"""
+def test_trial_strength_no_global_cap(env, monkeypatch):
+    """全局软上限已拆除（2026-11-28 裁决）：9 候选全出榜，无 cap/truncatedN 记账。"""
     db, calls = env
     rows, boards = {}, {}
     for bi, board in enumerate(["板A", "板B", "板C"]):
@@ -1093,10 +1124,10 @@ def test_trial_strength_soft_cap_six(env, monkeypatch):
     next(gen)
     try:
         res = L.run(DATE, confirm_budget=True)
-        assert res["selection"]["trialN"] == 6, f"ST={res.get('trialStrengthState')}"
+        assert res["selection"]["trialN"] == 9, f"ST={res.get('trialStrengthState')}"
         st = res["trialStrengthState"]
-        assert st["cap"] == 6 and st["truncatedN"] == 3 and st["selectedN"] == 6
-        assert res["leaders"] == 7                      # 1 推送 + 6 trial
+        assert st["selectedN"] == 9 and "cap" not in st and "truncatedN" not in st
+        assert res["leaders"] == 9                      # 人群=trial 单源
     finally:
         try:
             next(gen)
@@ -1105,7 +1136,7 @@ def test_trial_strength_soft_cap_six(env, monkeypatch):
 
 
 def test_trial_strength_non_theme_excluded(env, monkeypatch):
-    """非题材行政桶剔除对第三源同规（root 板「其他」）。"""
+    """非题材行政桶剔除对全人群适用（root 板「其他」）。"""
     db, calls = env
     rows = {"600100": _srow(jj_amount=1e8), "600101": _srow(jj_percent=8.0, jj_amount=1e8),
             "600102": _srow(jj_percent=9.0, jj_amount=1e8)}
@@ -1117,7 +1148,7 @@ def test_trial_strength_non_theme_excluded(env, monkeypatch):
         col = db[L.COLLECTION]
         assert f"{DATE}:600100" not in col.docs
         assert res["selection"]["trialN"] == 3          # roster 选中 3
-        assert res["selection"]["unionN"] == 1          # 行政桶剔除后仅推送股
+        assert res["selection"]["unionN"] == 0          # 行政桶剔除后零人群
     finally:
         try:
             next(gen)
@@ -1126,7 +1157,7 @@ def test_trial_strength_non_theme_excluded(env, monkeypatch):
 
 
 def test_base_rate_anchor_third_bucket_priority(env):
-    """vA4 锚人群桶：互斥优先级 auction_push > auction_trial_strength；退役 jiuyan 单源历史档不计入。"""
+    """锚人群桶（2026-11-28 裁决翻转）：trial 存活单桶；推送/jiuyan 单源历史档均不计入。"""
     db, calls = env
     col = db[L.COLLECTION]
     base = {"tradingDate": "2026-11-13", "docKind": "leader", "status": "ok",
@@ -1137,20 +1168,19 @@ def test_base_rate_anchor_third_bucket_priority(env):
                                      "selectionSources": ["jiuyan_dragon_t1", "auction_trial_strength"]}
     col.docs["2026-11-13:600003"] = {**base, "_id": "2026-11-13:600003",
                                      "selectionSources": ["auction_trial_strength"]}
-    col.docs["2026-11-13:600004"] = {**base, "_id": "2026-11-13:600004"}   # vA1 旧档按推送
+    col.docs["2026-11-13:600004"] = {**base, "_id": "2026-11-13:600004"}   # vA1 旧档按推送→退役
     col.docs["2026-11-13:600005"] = {**base, "_id": "2026-11-13:600005",
                                      "selectionSources": ["jiuyan_dragon_t1"]}   # 退役单源→不计入
     stats = L.auction_seal_base_rate(db, before="2026-11-14")
-    assert stats["n"] == 4
-    assert stats["nPush"] == 2 and stats["nTrial"] == 2
-    assert "nJiuyan" not in stats
+    assert stats["n"] == 3
+    assert "nPush" not in stats and "nJiuyan" not in stats
     from backend.analysis.hotlist import auction_leader_ammo as AL
     ln = AL.auction_base_rate_line(stats)
-    assert "推送 2/竞价强度 2" in ln and "韭研龙" not in ln
+    assert "推送" not in ln and "韭研龙" not in ln and "3 样本" in ln
 
 
 def test_evaluate_selection_source_breakdown():
-    """pilot eval 按 selectionSources 披露第三源构成（互斥优先级同锚）。"""
+    """pilot eval 按 selectionSources 披露构成（互斥优先级同锚，trial 存活单桶）。"""
     E = _load_eval_module()
     db = FakeDb()
     col = db[E.COLLECTION]
@@ -1162,12 +1192,15 @@ def test_evaluate_selection_source_breakdown():
     col.docs[f"{DATE}:600002"] = {**base, "_id": f"{DATE}:600002",
                                   "outcomeSealedToday": False,
                                   "selectionSources": ["auction_push", "auction_trial_strength"]}
+    col.docs[f"{DATE}:600003"] = {**base, "_id": f"{DATE}:600003",
+                                  "outcomeSealedToday": True,
+                                  "selectionSources": ["auction_push"]}
     res = E.evaluate(db, DATE)
     bs = res["bySelectionSource"]
-    assert bs["auction_trial_strength"]["settledDocs"] == 1
-    assert bs["auction_trial_strength"]["sealedRate"] == 100.0
+    assert bs["auction_trial_strength"]["settledDocs"] == 2
+    assert bs["auction_trial_strength"]["sealedRate"] == 50.0
     assert bs["auction_push"]["settledDocs"] == 1
-    assert bs["auction_push"]["sealedRate"] == 0.0
+    assert bs["auction_push"]["sealedRate"] == 100.0
 
 
 # ── 评审修复 2026-11-15（review-contract P1-2 / review-correctness P2-1/4 / tests-docs P2）──
@@ -1222,41 +1255,9 @@ def test_codes_rerun_no_match_still_skips(env, monkeypatch):
             pass
 
 
-def test_push_admin_bucket_retained(env, monkeypatch):
-    """2026-11-20 用户裁决：KPL 直播推送龙头不排除行政桶——推送股 board=其他
-    保留入标（板块 doc+龙头 doc 照常建，jev 照常判定）；同 code trial 候选
-    走 overlap 不重复入并集；第三源 trial 行政桶剔除语义不在本例范围。"""
-    db, calls = env
-    push = db["kpl_live_daily"].docs[DATE]["auctionPush"]
-    push["stocks"][0]["board"] = "其他"
-    push["stocks"][0]["boardRaw"] = "其他"
-    rows = {"603135": _srow(jj_percent=7.0, jj_amount=8e7),
-            "600100": _srow(jj_percent=8.0, jj_amount=8e7),
-            "600101": _srow(jj_percent=9.0, jj_amount=8e7)}
-    boards = {"机器人": ["603135", "600100", "600101"]}
-    gen = _trial_strength_setup(monkeypatch, db, rows, boards)
-    next(gen)
-    try:
-        res = L.run(DATE, confirm_budget=True)
-        col = db[L.COLLECTION]
-        assert res["selection"]["overlapTrialN"] == 1   # 603135 推送在场→overlap
-        assert res["selection"]["trialN"] == 3
-        assert res["selection"]["unionN"] == 3          # 推送 1（行政桶保留）+ trial_new 2
-        d = col.docs[f"{DATE}:603135"]
-        assert "auction_push" in d["selectionSources"]
-        assert d["board"] == "其他"                     # 行政桶 board 保留
-        sec = col.docs[f"{DATE}:board:其他"]
-        assert [s["code"] for s in sec["segmentRows"]] == ["603135"]
-    finally:
-        try:
-            next(gen)
-        except StopIteration:
-            pass
-
-
-def test_trial_strength_roster_failure_dual_continues(env, monkeypatch):
-    """P2-4：run() roster 异常 → absent/roster_failed 留痕，双源打标不阻断
-    （与读口 trialRosterError 对称）。"""
+def test_trial_strength_roster_failure_skips_day(env, monkeypatch):
+    """人群=trial 单源（2026-11-28 裁决）：roster 异常 → absent/roster_failed
+    留痕，当日无人群可标（零调用零写，fail-visible）。"""
     db, calls = env
 
     def boom(*a, **k):
@@ -1265,15 +1266,17 @@ def test_trial_strength_roster_failure_dual_continues(env, monkeypatch):
     monkeypatch.setattr(L, "trial_strength_roster", boom)
     res = L.run(DATE, confirm_budget=True)
     assert res["ok"]
+    assert res["skippedReason"] == "auction_trial_absent"
     assert res["trialStrengthState"]["state"] == "absent"
     assert "roster boom" in res["trialStrengthState"]["reason"]
-    assert f"{DATE}:603135" in db[L.COLLECTION].docs
-    assert len(calls) == 2                          # 双源照常：1 板块 + 1 个股
+    assert db[L.COLLECTION].docs == {}
+    assert calls == []
 
 
-def test_trial_strength_derive_error_fail_visible(env, monkeypatch):
-    """§7.17 无回退：派生异常 → trialState derive_failed 留痕，双源不阻断。"""
+def test_trial_strength_derive_error_skips_day(env, monkeypatch):
+    """§7.17 无回退：派生异常 → 派生失败留痕，当日无人群跳过（trial 单源）。"""
     db, calls = env
+    monkeypatch.setattr(L, "trial_strength_roster", _REAL_ROSTER)
 
     def boom(*a, **k):
         raise RuntimeError("derive boom")
@@ -1281,11 +1284,10 @@ def test_trial_strength_derive_error_fail_visible(env, monkeypatch):
     monkeypatch.setattr(L, "derive_trial_rows_from_series", boom)
     res = L.run(DATE, confirm_budget=True)
     assert res["ok"]
+    assert res["skippedReason"] == "auction_trial_absent"
     assert res["trialStrengthState"]["state"] == "absent"
-    doc = db[L.COLLECTION].docs[f"{DATE}:603135"]
-    ts = doc["corpusState"]["trialState"]
-    assert ts["state"] == "derive_failed:RuntimeError"
-    assert len(calls) == 2
+    assert db[L.COLLECTION].docs == {}
+    assert calls == []
 
 
 # ══════ 竞价三字段投影接线（2026-11-19 用户裁决彻底版）══════
@@ -1569,10 +1571,11 @@ def test_run_zero_ok_leaders_is_failure(env, monkeypatch):
 def test_run_partial_leader_degraded_stays_ok(env, monkeypatch):
     """部分个股降级仍 ok=True（既有语义不变，不触发全量重试）。"""
     db, calls = env
-    _push(db, stocks=[{"code": "603135", "name": "中重科技", "pct": 3.0,
-                       "board": "机器人", "boardRaw": "机器人"},
-                      {"code": "600100", "name": "测试股", "pct": 2.0,
-                       "board": "机器人", "boardRaw": "机器人"}])
+    rows = {"603135": _srow(jj_percent=7.0, jj_amount=8e7),
+            "600100": _srow(jj_percent=8.0, jj_amount=8e7)}
+    boards = {"机器人": ["603135", "600100"]}
+    gen = _trial_strength_setup(monkeypatch, db, rows, boards)
+    next(gen)
     seen = {"n": 0}
 
     def fake_label(db_, col_, date_, b, **kw):
@@ -1623,10 +1626,11 @@ def test_run_retry_only_refires_failed_docs(env, monkeypatch):
     """恢复流（review P2-3）：run1 个股一 ok 一 degraded → run2（非 force）幂等
     跳过 ok 档、只重烧 degraded 档 → ok=True。锁定 90s 快速重试「只补失败 doc」。"""
     db, calls = env
-    _push(db, stocks=[{"code": "603135", "name": "中重科技", "pct": 3.0,
-                       "board": "机器人", "boardRaw": "机器人"},
-                      {"code": "600100", "name": "测试股", "pct": 2.0,
-                       "board": "机器人", "boardRaw": "机器人"}])
+    rows = {"603135": _srow(jj_percent=7.0, jj_amount=8e7),
+            "600100": _srow(jj_percent=8.0, jj_amount=8e7)}
+    boards = {"机器人": ["603135", "600100"]}
+    gen = _trial_strength_setup(monkeypatch, db, rows, boards)
+    next(gen)
     col = db[L.COLLECTION]
     col.docs[f"{DATE}:603135"] = {"_id": f"{DATE}:603135", "tradingDate": DATE,
                                   "docKind": L.DOC_KIND_LEADER, "code": "603135",
@@ -1676,11 +1680,8 @@ def test_trial_abm_caliber_gets_sector_judgment(env, monkeypatch):
         d0 = col.docs[f"{DATE}:600100"]
         assert d0["boardMapping"]["pickedBy"] == "push_fallback"
         assert d0["sectorJudgmentState"] == "sector_missing"
-        # root trial 600100 虽与推送股 603135 同板（机器人板块档由推送源建），
-        # 仍不注入（口径隔离）；且不在该板块档成员里
-        sec_r = col.docs.get(f"{DATE}:board:机器人")
-        assert sec_r is not None
-        assert "600100" not in {m.get("code") for m in sec_r.get("segmentRows") or []}
+        # root 回退 trial 不建板块档（口径隔离）；推送源退出选股后无其他建档路径
+        assert col.docs.get(f"{DATE}:board:机器人") is None
     finally:
         try:
             next(gen)

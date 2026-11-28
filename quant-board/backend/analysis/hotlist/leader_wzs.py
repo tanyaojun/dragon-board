@@ -23,8 +23,10 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-# 断板日跌停阈值（沿用 v12「未跌停」条件，按轨）；除权哨兵见模块 docstring
-LIMIT_DOWN_THRESHOLD = {"main": -9.9, "growth": -19.9}
+from backend.core.limit_rules import is_limit_down_pct
+
+# 断板日跌停判定=core/limit_rules 单源（tolerance 0.1pp：-9.9/-19.9/-29.9）；
+# 除权哨兵按轨（非涨跌幅制度值，保留常量），见模块 docstring
 EX_RIGHTS_SENTINEL = {"main": -12.0, "growth": -25.0}
 
 
@@ -125,12 +127,12 @@ def build_leader_wzs(
                 # 未复权价除权哨兵（main<−12/growth<−25）：疑似除权失真不剔除，如实注记
                 d0 = _next_bar_day(bars, s) if bars else None
                 d0_pct = _pct_from_bars(bars, d0) if d0 else None
-                thr = LIMIT_DOWN_THRESHOLD.get(seg or "main", -9.9)
                 sent = EX_RIGHTS_SENTINEL.get(seg or "main", -12.0)
                 if isinstance(d0_pct, (int, float)) and d0_pct <= sent:
                     gaps.append(f"{code6} {name or ''}(D0 {d0_pct:+.1f}%): "
                                 "疑似除权/停牌复牌失真，跌停判定不可考，保留观察")
-                elif isinstance(d0_pct, (int, float)) and d0_pct <= thr:
+                elif isinstance(d0_pct, (int, float)) and is_limit_down_pct(
+                        d0_pct, code6, tolerance_pct=0.1):
                     limit_down.append(
                         f"{code6} {name or ''}(D0 {d0_pct:+.1f}%)")
                     continue
