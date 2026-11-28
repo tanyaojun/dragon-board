@@ -503,7 +503,7 @@
     <div class="card">
       <div class="flex" style="margin-bottom:10px">
         <span class="pill" id="kplRegPill"><span class="dot"></span>未加载</span>
-        <input type="date" id="kplRegDate" onchange="kplRegDateChange()" title="监管风险日期（默认最新）">
+        <input type="date" id="kplRegDate" onchange="kplRegDateChange()" title="监管风险日期">
         <button onclick="kplRegLoad(true)">刷新</button>
         <span class="kpl-sub" id="kplRegMeta"></span>
       </div>
@@ -521,14 +521,14 @@
   </section>
 </main>
 
-<div id="sbBar">
+<div id="sbBar" style="display: none;">
   <div id="sbBarRow" onclick="sbToggle()">
     <span id="sbCounts"></span>
     <span id="sbLast"></span>
     <span id="sbToggle">▲ 日志</span>
   </div>
   <div id="sbPanel">
-    <div class="sb-line" style="background:#f9fafb"><span id="sbPanelHead" style="color:#6b7280">系统日志（错误/警告自动捕获，最新在上）</span><span id="sbClear" onclick="event.stopPropagation();sbClear()">清空</span></div>
+    <div class="sb-line" style="background:#f9fafb"><span id="sbPanelHead" style="color:#6b7280">系统日志</span><span id="sbClear" onclick="event.stopPropagation();sbClear()">清空</span></div>
     <div id="sbList"></div>
   </div>
 </div>
