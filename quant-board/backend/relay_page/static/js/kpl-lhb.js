@@ -23,9 +23,9 @@ async function kplLhbFetchSnap(){
       if (r.ok){
         KPL.lhb[key] = r;
         if (key === 'fc' && !(r.items || []).length && (r.total || 0) === 0)
-          msgs.push('2112：服务器返回空预测列表（09:35 前属正常时段态，total=0 非降级）');
+          msgs.push('预测列表暂空（09:35 前属正常时段）');
       } else {
-        msgs.push((key === 'fc' ? '2112 预测' : '3004 实时') + '：' + (r.reason || '读取失败') + (r.note ? '（' + r.note + '）' : ''));
+        msgs.push((key === 'fc' ? '预测' : '实时') + '：' + (r.reason || '读取失败') + (r.note ? '（' + r.note + '）' : ''));
       }
     } catch (e){
       msgs.push((key === 'fc' ? '2112 预测' : '3004 实时') + '请求失败：' + (e.message || e));

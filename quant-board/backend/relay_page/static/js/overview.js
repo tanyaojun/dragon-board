@@ -101,7 +101,7 @@ function ovLbLegend(i){
   const d = OVLB.data;
   $('ovLbNote').textContent = d && d.tip ? '注: ' + d.tip : '';
   const lt = d && d.latest;
-  $('ovLbFoot').textContent = `最新 ${lt && lt.day || '--'} · 涨停 ${lt && lt.ztjs != null ? lt.ztjs : '--'} 家 · 连板高度 ${lt && lt.lbgd != null ? lt.lbgd : '--'} · 共 ${d && d.count || 0} 个交易日 · ChangeStatistics 上游快照`;
+  $('ovLbFoot').textContent = `最新 ${lt && lt.day || '--'} · 涨停 ${lt && lt.ztjs != null ? lt.ztjs : '--'} 家 · 连板高度 ${lt && lt.lbgd != null ? lt.lbgd : '--'} · 共 ${d && d.count || 0} 个交易日`;
 }
 
 function ovIndexLoad(){

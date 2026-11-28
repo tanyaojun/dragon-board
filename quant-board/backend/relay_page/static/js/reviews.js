@@ -319,7 +319,7 @@ function dbRenderKpi(D){
   const worst = neg.netOutflowWorst || null;
   $('diebanKpi').innerHTML =
     clickable(countTitle, fm.count != null ? fx(fm.count) : fx(p.dieban), countSub, 'die')
-    + clickable('连跌≥2 天', fx(p.streak2), `最长 ${fx(p.maxStreak)} 天${p.maxStreakName ? ' · ' + esc(p.maxStreakName) : ''}（回溯 ${((D.stats || {}).streakLookback ?? '--')} 日：逐股 ${((D.stats || {}).streakDays || {}).fullMarket ?? '--'} 日+采集池 ${((D.stats || {}).streakDays || {}).pool ?? '--'} 日，槽覆盖 ${((D.stats || {}).streakDays || {}).slotDays ?? '--'}/${((D.stats || {}).streakDays || {}).priorDays ?? '--'}）`, 'streak')
+    + clickable('连跌≥2 天', fx(p.streak2), `最长 ${fx(p.maxStreak)} 天${p.maxStreakName ? ' · ' + esc(p.maxStreakName) : ''}（回溯 ${((D.stats || {}).streakLookback ?? '--')} 日）`, 'streak')
     + clickable('一字跌停', fx(p.oneWord), '开盘即封 · 全天无逃逸（最高价=跌停价）', 'oneword')
     + clickable('大跌≤-7%', fx(p.deepDrop), `其中跌停 ${fx(p.dieban)} · 非跌停 ${fx(p.deepDropOnly)}`, 'big')
     + clickable('下跌家数', fx(p.down), `池内涨跌比 ${fx(p.ratio)}（涨 ${fx(p.up)} / 平 ${fx(p.flat)} / 池 ${fx(p.rows)} 只）`, 'down')
@@ -513,7 +513,7 @@ function dbDetailHtml(e){
     </div>
     <div class="lg-foot"><span><span class="k">跌停判定</span> <code>按交易所涨跌停价格规则</code></span>
       <span><span class="k">回撤</span> <code>最高价 → 最新价</code></span>
-      <span><span class="k">全市场逐股</span> <code>market_daily_limit_down_stocks（EM &gt; 快照 &gt; 本地日线，逐行标 source）</code></span></div>
+      <span><span class="k">全市场逐股</span> <code>东财行情优先，缺则按本地日线推算（逐行标注来源）</code></span></div>
   </div>`;
 }
 
@@ -571,7 +571,7 @@ function rsRenderBanner(D){
   }
   const msgs = [];
   const DEG_CN = { snapshot_frame: '当日无 half_hour 快照帧', snapshot_stock_rows: '该槽无采集池行',
-    full_market_rise: '全市场上涨逐股文档缺（未回填 / 当日未到 15:05 截点 / 日线覆盖不足；名单仅采集池口径）',
+    full_market_rise: '全市场上涨名单暂缺（当日 15:05 截点未到或数据未生成；名单范围为采集池）',
     streak_lookback: '连涨回溯窗内缺 15:00 采集池行 → 连涨天数可能被截断（缺几日已在 reason 标注）',
     rise_history: '上涨家数分位窗内缺逐日文档（缺几日已在 reason 标注）',
     ret3d: '历史不足，近3日涨幅不可算' };

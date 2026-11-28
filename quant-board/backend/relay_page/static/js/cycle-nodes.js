@@ -42,7 +42,7 @@ async function cycleFetch(date){
     if (seq !== _cycleSeq) return;
     const failed = !!(r && r.ok === false);
     STATE.cycleData = { loading: false,
-      error: failed ? (r.reason || '读库降级') : null,
+      error: failed ? (r.reason || '数据暂不可用') : null,
       api: failed ? (bg ? STATE.cycleData.api : null) : r };
   } catch (e) {
     if (seq !== _cycleSeq) return;
@@ -67,7 +67,7 @@ async function nodesFetch(date){
       + (date ? '&date=' + encodeURIComponent(date) : ''));
     if (seq !== _nodesSeq) return;
     STATE.nodesData = { loading: false,
-      error: (r && r.ok === false) ? (r.reason || '读库降级') : null, api: r, doc: (r && r.doc) || null };
+      error: (r && r.ok === false) ? (r.reason || '数据暂不可用') : null, api: r, doc: (r && r.doc) || null };
   } catch (e) {
     if (seq !== _nodesSeq) return;
     STATE.nodesData = { loading: false,
@@ -665,7 +665,7 @@ function tlDetailHtml(r){
   const overridden = r.modelChoice && r.modelChoice !== r.choice;
   const warn = overridden
     ? '<div class="prov" style="margin:10px 0 0;color:var(--amber)">证据门覆盖：模型原答 '
-      + esc(TL_CHOICE_CN[r.modelChoice] || r.modelChoice) + ' → 落库 '
+      + esc(TL_CHOICE_CN[r.modelChoice] || r.modelChoice) + ' → 采纳 '
       + esc(TL_CHOICE_CN[r.choice] || r.choice) + '（'
       + esc((r.gate || {}).label || TL_GATE_CN[(r.gate || {}).reason] || '证据缺失')
       + '）；原始答案已存档备查</div>' : '';

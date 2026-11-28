@@ -196,10 +196,12 @@ def test_bid_agg_coverage_tooltip(js: str):
 
 
 def test_bid_header_census(js: str):
-    """页头 census：撮合公布/虚拟/掉池前观测/净额缺位（trioCensus 消费）。"""
+    """census 覆盖计数（撮合公布/虚拟/掉池前观测/净额缺位）转 sbLog（不上屏，
+    状态栏最小化用户裁决），fail-visible 保留。"""
     body = _fn(js, "kplBidRender")
     assert "trioCensus" in body
     assert "撮合公布" in body and "净额缺位" in body and "掉池前观测" in body
+    assert "sbLog('warn'" in body, "census 走 sbLog 不上屏"
 
 
 def test_bid_ratio_missing_amount_guard(js: str):

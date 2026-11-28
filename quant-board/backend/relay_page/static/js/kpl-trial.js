@@ -82,7 +82,7 @@ function kplBidRender(){
       + `<td class="kpl-uni" title="竞价成交额合计：已公布 ${a.sumN.bidding_amount || 0}/${a.n} 只，其余不计入">${a.sumN.bidding_amount ? kfmtAmt(a.sums.bidding_amount) : '--'}</td></tr>`;
   }
   $(conf.p + 'PlateTable').innerHTML = (pn || (!q && allSum.n))
-    ? ph + '</tbody>' : '<tbody><tr><td class="empty">' + (q ? '无匹配板块（过滤词无命中）' : '暂无板块（等待 2103 推送）') + '</td></tr></tbody>';
+    ? ph + '</tbody>' : '<tbody><tr><td class="empty">' + (q ? '无匹配板块（过滤词无命中）' : '暂无板块（等待推送）') + '</td></tr></tbody>';
   $(conf.p + 'StockTitle').textContent = sel ? sel + ' · 竞价个股'
     : '全部 · 竞价个股（点左侧板块筛选）';
   const rows = kplDabanRows('kplbid');
@@ -116,20 +116,19 @@ function kplBidRender(){
       + (snap ? (snap.ok
             ? '该板块暂无成分（快照为空或已切换，稍后自动刷新）'
             : (snap.reason === 'no_archive' || snap.reason === 'no_archive_7d'
-                ? '该日无本地集合竞价存档（存档自 2026-11-08 起，需当日盘中运行 :8000+:8002 积累；已逐日回退仍无档）'
-                : '快照不可用：' + (snap.reason || '')))
-           : '等待 2103 快照到流（进入页签即拉取，每 4s 轮询兜底）') + '</td></tr></tbody>';
-  const maxN = snap && snap.max_size != null ? snap.max_size : '--';
+                ? '该日无本地集合竞价存档（存档自 2026-11-08 起积累；已逐日回退仍无档）'
+                : '数据暂不可用：' + (snap.reason || '')))
+           : '等待当日数据（打开页签自动加载）') + '</td></tr></tbody>';
   const ts = snap && snap.ts ? new Date(snap.ts * 1000).toLocaleTimeString('zh-CN', {hour12: false}) : '--';
-  const gap = (snap && snap.pages_missing && snap.pages_missing.length)
-    ? ` · 页缺口 ${snap.pages_missing.join(',')}` : '';
+  if (snap && snap.pages_missing && snap.pages_missing.length && window.sbLog)
+    sbLog('warn', `[${conf.title}] 页缺口 ${snap.pages_missing.join(',')}`);
   const mode = kplDabanModeLabel('kplbid');
   const tc = snap && snap.trioCensus;
-  const censusTxt = tc ? ` · 撮合公布 ${tc.matched_n}/虚拟 ${tc.virtual_n}/掉池前观测 ${tc.preexit_n}/净额缺位 ${tc.net_missing_n}` : '';
+  if (tc && window.sbLog)
+    sbLog('warn', `[集合竞价] 撮合公布 ${tc.matched_n}/虚拟 ${tc.virtual_n}/掉池前观测 ${tc.preexit_n}/净额缺位 ${tc.net_missing_n}`);
   $(conf.p + 'Stats').textContent =
-    `集合竞价（${mode}）· 快照 ${ts} · 分组 ${pn} · 共 ${rows.length} 只${kplDabanPoolNote('kplbid')} · 上游 maxSize ${maxN}`
-    + (snap && snap.pages ? ` · 已收 ${snap.pages}/${snap.pages_expected} 页` : '') + gap
-    + (snap && snap.date ? ` · ${snap.date}` : '') + censusTxt;
+    `集合竞价（${mode}）· 更新 ${ts} · 分组 ${pn} · 共 ${rows.length} 只${kplDabanPoolNote('kplbid')}`
+    + (snap && snap.date ? ` · ${snap.date}` : '');
 }
 
 // 数据源=market_overview/zd_stat socket 事件+/api/market/overview 指数
@@ -343,7 +342,7 @@ async function atLiveTick(){
   AT.live.fetching = false;
   if (seq !== AT.live.seq) return;
   AT.live.data = r;
-  AT.live.err = (r && (r.ok === false || r.degraded)) ? (r.reason || r.error || '读口降级') : null;
+  AT.live.err = (r && (r.ok === false || r.degraded)) ? (r.reason || r.error || '数据暂不可用') : null;
   atLiveRender();
 }
 function atSetView(v){
@@ -377,8 +376,8 @@ function atLiveRender(){
                    frozen: '已冻结（09:25）· 最终竞价态', ended: '已收场'}[phase] || '';
   $('atLivePhase').textContent = phaseCn;
   if (!r || r.ok === false || r.degraded){
-    $('atLiveMeta').textContent = '读口降级：' + (AT.live.err || '未知');
-    emptyRow('读口降级：' + (AT.live.err || '未知'));
+    $('atLiveMeta').textContent = '数据暂不可用：' + (AT.live.err || '未知');
+    emptyRow('数据暂不可用：' + (AT.live.err || '未知'));
     return;
   }
   const items = (r.items || []).slice();
@@ -427,7 +426,7 @@ function atLiveRender(){
   tbl.innerHTML = html;
   const now = new Date();
   const mm = String(now.getMinutes()).padStart(2, '0'), ss = String(now.getSeconds()).padStart(2, '0');
-  $('atLiveMeta').textContent = `${items.length} 只 · 本机快照 ${now.getHours()}:${mm}:${ss}`
+  $('atLiveMeta').textContent = `${items.length} 只 · 更新于 ${now.getHours()}:${mm}:${ss}`
     + (r.cached ? ' · 盘后缓存回放（collector 快照缺席）' : '')
     + (phase === 'live' ? ' · 距冻结 ' + Math.max(0, (9 * 60 + 25) - (now.getHours() * 60 + now.getMinutes())) + ' 分' : '');
 }
@@ -599,7 +598,7 @@ async function atLoad(){
     AT.auctionRows = {};
     for (const row of ((an.doc && an.doc.rows) || [])) AT.auctionRows[row.board] = row;
     AT.auctionState = an.state || null;
-    AT.auctionError = (an.ok === false || an.degraded) ? (an.reason || an.error || '读口降级') : null;
+    AT.auctionError = (an.ok === false || an.degraded) ? (an.reason || an.error || '数据暂不可用') : null;
     // 整档原料缺（快照缺/宇宙缺）→ 竞价口径当日不存在，整列回落 T-1 收盘定档；
     // 「不可判」仅限 ok 档内个别板块真不可判，两态不混用
     AT.auctionDegraded = (an.doc && an.doc.degraded)
@@ -624,10 +623,10 @@ async function atLoad(){
   AT.priceMiss = (r && r.priceMissCount) || 0;
   AT.fb = (r && r.dateFallback) || null;
   AT.trialState = (r && r.trialState) || null;
-  AT.error = (r && (r.ok === false || r.degraded)) ? (r.reason || r.error || '读口降级') : null;
+  AT.error = (r && (r.ok === false || r.degraded)) ? (r.reason || r.error || '数据暂不可用') : null;
   AT.jy.doc = (jy && jy.doc) || null;
   AT.jy.fb = (jy && jy.dateFallback) || null;
-  AT.jy.error = (jy && (jy.ok === false || jy.degraded)) ? (jy.reason || jy.error || '读口降级') : null;
+  AT.jy.error = (jy && (jy.ok === false || jy.degraded)) ? (jy.reason || jy.error || '数据暂不可用') : null;
   if (!date && AT.doc && AT.doc.tradingDate) $('atDate').value = AT.doc.tradingDate;
   if (AT.sel){
     const names = atBoardModel().boards.map(b => b.name);
@@ -811,11 +810,11 @@ function atRender(){
   $('atStockTable').innerHTML = decorated.length ? html + '</tbody>'
     : '<tbody><tr><td class="empty">' + (sq ? '无匹配个股（搜索词无命中）'
       : AT.doc ? ((sel && sel !== '__noboard__' && !rightRows.length) ? (AT.tabFilter.length ? '该板块今日无所选页签跟踪的个股（可取消勾选查看全部）' : '该板块今日无试盘个股（板块存在但成员未出涨停价试盘单）') : (AT.tabFilter.length ? '当日无所选页签跟踪的个股（可取消勾选查看全部）' : '试盘列表为空（当日全市场无试盘个股属合法事实）'))
-      : '等待试盘日档到流') + '</td></tr></tbody>';
+      : '等待当日试盘数据') + '</td></tr></tbody>';
   frzPin($('atStockTable'), [0, 1]);   // 冻结 代码+名称
   // 状态栏只保留页名（用户裁决：开发语义不上屏）；
   // 读口降级/覆盖缺口/档源回退等过程语义走 sbLog，不上屏
-  $('atStats').textContent = AT.error && !AT.doc ? '竞价试盘 · 读口降级' : '竞价试盘';
+  $('atStats').textContent = AT.error && !AT.doc ? '竞价试盘 · 数据暂不可用' : '竞价试盘';
   const cov = [];
   if (AT.prevPctMiss) cov.push(`昨涨幅缺 ${AT.prevPctMiss}`);
   if (AT.priceMiss) cov.push(`现价缺 ${AT.priceMiss}`);

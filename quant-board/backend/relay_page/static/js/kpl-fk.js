@@ -49,7 +49,7 @@ async function fkLoad(){
   if (seq !== FK.seq) return;
   FK.loading = false;
   FK.doc = r || null;
-  FK.error = (r && (r.ok === false || r.degraded)) ? (r.error || r.reason || '读口降级') : null;
+  FK.error = (r && (r.ok === false || r.degraded)) ? (r.error || r.reason || '数据暂不可用') : null;
   if (!date && r && r.ok && r.day) $('fkDate').value = r.day;
   if (FK.sel && !fkBoardModel().some(b => b.name === FK.sel)) FK.sel = '';
   fkRender();
@@ -166,15 +166,15 @@ function fkRender(){
   });
   $('fkStockTable').innerHTML = decorated.length ? html + '</tbody>'
     : '<tbody><tr><td class="empty">' + (sq ? '无匹配个股（搜索词无命中）'
-      : (FK.doc && FK.doc.ok) ? '当日全市场无上榜个股' : '等待读口返回') + '</td></tr></tbody>';
+      : (FK.doc && FK.doc.ok) ? '当日全市场无上榜个股' : '等待数据返回') + '</td></tr></tbody>';
   const d = FK.doc || {};
-  $('fkStats').textContent = FK.error && !d.ok ? '最强风口 · 读口降级'
+  $('fkStats').textContent = FK.error && !d.ok ? '最强风口 · 数据暂不可用'
     : `最强风口 · ${d.day || '--'} · ${d.n_rows != null ? d.n_rows : items.length} 只`
-      + (d.time_hhmm ? ' · 快照 ' + esc(String(d.time_hhmm)) : '');
+      + (d.time_hhmm ? ' · 更新 ' + esc(String(d.time_hhmm)) : '');
   if (FK.error && !d.ok){
     const tip = d.login_expired ? '登录态失效（errcode ' + String(d.reason) + '）：最强风口为登录态端点，共享凭据 Token 已被上游拒绝，请更新 quant-board/.env.local 的 QUANT_BOARD_KPL_APP_USERID/_DEVICEID/_TOKEN（提取路径见 mapping_refresh.py 注释）后重启后端刷新。'
       : d.reason === 'vip_locked' ? '上游付费墙（State=0「开通功能」）：当前凭据未获该功能授权，不伪装空榜。'
-      : '读口降级：' + FK.error;
+      : '数据暂不可用：' + FK.error;
     if (window.sbLog) sbLog('error', '[最强风口] ' + tip);
   } else if ((d.partial_n || 0) > 0 && window.sbLog){
     sbLog('warn', '[最强风口] ' + d.partial_n + ' 行字段缺位（partial，缺位不补 0）');

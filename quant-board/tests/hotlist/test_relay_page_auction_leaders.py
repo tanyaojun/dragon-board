@@ -216,7 +216,7 @@ def test_trial_state_coverage_in_stats(html):
     fail-visible 转入 sbLog warn（不上屏）。"""
     assert "AT.trialState = (r && r.trialState) || null;" in html
     fn = _fn(html, "atRender")
-    assert "'竞价试盘 · 读口降级' : '竞价试盘'" in fn, "状态栏只留页名（全降级时显读口降级）"
+    assert "'竞价试盘 · 数据暂不可用' : '竞价试盘'" in fn, "状态栏只留页名（全降级时显数据暂不可用）"
     # 开发语义不上屏：状态栏赋值只含页名/降级两分支
     stats_stmts = [ln for ln in fn.splitlines() if "atStats').textContent" in ln]
     assert len(stats_stmts) == 1 and "'竞价试盘'" in stats_stmts[0],         "状态栏单语句最小化，无拼接开发语义"

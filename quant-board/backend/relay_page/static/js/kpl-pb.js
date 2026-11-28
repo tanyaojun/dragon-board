@@ -75,7 +75,7 @@ async function pbLoad(force){
   PB.day = (r && r.day) || null;
   PB.state = (r && r.state) != null ? r.state : null;
   PB.mode = (r && r.mode) || (date ? 'history' : 'realtime');
-  PB.error = (r && (r.ok === false || r.degraded)) ? (r.reason || '读口降级') : null;
+  PB.error = (r && (r.ok === false || r.degraded)) ? (r.reason || '数据暂不可用') : null;
   PB.fetchedAt = Date.now();
   if (PB.sel && !pbFindPlate(PB.sel)){ PB.sel = ''; PB.selName = ''; PB.stocks = []; }
   pbRender();
@@ -151,7 +151,7 @@ function pbRender(){
   }
   $('pbPlateTable').innerHTML = PB.sections.length
     ? heads + '<tbody>' + html + '</tbody>'
-    : '<tbody>' + emptyRow(5, PB.error ? '读口降级：' + PB.error : '等待板块竞价数据到流') + '</tbody>';
+    : '<tbody>' + emptyRow(5, PB.error ? '数据暂不可用：' + PB.error : '等待板块竞价数据') + '</tbody>';
   if (PB.error && window.sbLog) sbLog('error', '[板块竞价] ' + PB.error);
   pbRenderStocks();   // 日期切换/降级后同步重渲染右表（防选中态残留旧个股）
   kplFitHeight('#tab-kplpb .kpl-layout');
@@ -189,7 +189,7 @@ async function pbLoadStocks(append, force){
   catch (e){ r = {ok: false, degraded: true, reason: '读口失败：' + (e && e.message ? e.message : e)}; }
   if (seq !== PB.stockSeq) return;
   PB.stockLoading = false;
-  PB.stockError = (r && (r.ok === false || r.degraded)) ? (r.reason || '读口降级') : null;
+  PB.stockError = (r && (r.ok === false || r.degraded)) ? (r.reason || '数据暂不可用') : null;
   PB.vipLocked = !!(r && r.vip_locked);
   PB.stockSource = (r && r.source) || '';
   PB.stockArchivedAt = (r && r.archived_at) || '';
@@ -257,10 +257,10 @@ function pbRenderStocks(){
   }
   const emptyMsg = !PB.sel ? '点左侧板块查看竞价个股'
     : PB.stockLoading && !rows.length ? '加载中…'
-    : PB.stockError ? '读口降级：' + PB.stockError
+    : PB.stockError ? '数据暂不可用：' + PB.stockError
     : lock ? 'VIP 锁（State=0，上游仅回模糊名单）'
     : (rows.length ? ''
-    : hist && PB.stockSource === 'upstream' ? '该日无自建归档（上游不提供历史个股，归档由盘中轮询累积）'
+    : hist && PB.stockSource === 'upstream' ? '该日无自建归档（上游不提供历史个股，归档由盘中累积）'
     : (sq ? '无匹配个股（搜索词无命中）' : '该板块暂无竞价个股（金额档过滤或竞价未开始）'));
   $('pbStockTable').innerHTML = rows.length ? html + '</tbody>'
     : `<tbody><tr><td class="empty">${esc(emptyMsg)}</td></tr></tbody>`;

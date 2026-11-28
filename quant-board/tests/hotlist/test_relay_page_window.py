@@ -832,10 +832,11 @@ def test_leaders_view_wired_as_own_subview(html: str, js: str):
 
 
 def test_leaders_single_source_and_old_gen_fail_visible(js: str):
-    """龙头/板块卡只读存档 relayStructure（与叙事同源）；旧代无字段必须显式可见。"""
+    """龙头/板块卡只读存档 relayStructure（与叙事同源）；旧代无字段必须显式可见
+    （展示文案业务化用户裁决：旧代/字段缺失开发语不上屏，改为「旧版/未采集」）。"""
     rl = _fn(js, "renderLeaders")
     assert "relayStructure" in rl, "必须读存档 relayStructure，禁止前端重算"
-    assert "旧代" in rl and "字段缺失" in rl, "旧代文档无 relayStructure 应显式标注"
+    assert "旧版" in rl, "旧代文档无 relayStructure 应显式标注（业务文案）"
     # 不得用 '-' / 空串佯装缺失（AGENTS §4.0）
     assert "未采集" in rl, "应写明未采集而非静默置空"
     assert "relayDocFetch" in rl, "选中行未预入缓存时应懒拉且可重试"

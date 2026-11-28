@@ -47,7 +47,7 @@ function renderLeaders(){
   const st = doc.relayStructure;
   if (!st){
     const ver = doc.questionSetVersion ? esc(doc.questionSetVersion) : '旧代';
-    hostS.innerHTML = `<div class="prov">该日档案为 ${ver}，未采集板块/龙头结构（relayStructure 字段缺失）。</div>`;
+    hostS.innerHTML = `<div class="prov">该日档案为旧版，板块/龙头结构未采集。</div>`;
     hostL.innerHTML = ''; hintS.textContent = ''; hintL.textContent = '旧代文档不回改，需重放该日';
     return;
   }
@@ -142,7 +142,7 @@ function renderLeaders(){
     + `<div style="grid-column:1/-1">${kv('更替', succTxt)}</div>`
     + '</div>'
     + ((st.degraded || []).length
-        ? `<div class="prov" style="margin-top:8px;color:#b45309">降级披露：${esc((st.degraded || []).join('；'))}</div>` : '');
+        ? `<div class="prov" style="margin-top:8px;color:#b45309">数据缺口：${esc((st.degraded || []).join('；'))}</div>` : '');
 }
 // 判定明细展开：按日懒拉完整存档（relayDocs 缓存）
 // relayDocs 三态：undefined=未拉；{__err:true}=失败可重试；对象/null=已拉（null=无档）
@@ -448,7 +448,7 @@ async function tlFetch(){
     const doc = await jget('/api/hotlist-jev/theme-leaders' + (qs.length ? '?' + qs.join('&') : ''));
     if (seq !== _tlSeq) return;
     STATE.tlData = { loading: false, rangeKey: key,
-                     error: (doc && doc.ok === false) ? (doc.reason || '读库降级') : null,
+                     error: (doc && doc.ok === false) ? (doc.reason || '数据暂不可用') : null,
                      doc: doc, rows: (doc && doc.leaders) || [] };
   } catch (e) {
     if (seq !== _tlSeq) return;

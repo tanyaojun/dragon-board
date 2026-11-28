@@ -40,8 +40,8 @@ async function kplRegLoad(force){
     KPLREG.data = r;
     if (r.ok && r.date && !date) $('kplRegDate').value = r.date;
     if (r.ok) KPLREG.byDate[r.date] = r.by_code || {};
-    if (pill) pill.innerHTML = r.ok ? '<span class="dot" style="background:#16a34a"></span>已加载' : '<span class="dot" style="background:#dc2626"></span>降级';
-    if (meta) meta.textContent = r.ok ? ('档日 ' + r.date + ' · 落库 ' + (r.archived_at || '--') + ' · 命中 ' + Object.keys(r.by_code || {}).length + ' 只') : (r.reason || 'no_archive');
+    if (pill) pill.innerHTML = r.ok ? '<span class="dot" style="background:#16a34a"></span>已加载' : '<span class="dot" style="background:#dc2626"></span>暂不可用';
+    if (meta) meta.textContent = r.ok ? ('档日 ' + r.date + ' · 更新 ' + (r.archived_at || '--') + ' · 命中 ' + Object.keys(r.by_code || {}).length + ' 只') : (r.reason || 'no_archive');
     const bad = Object.entries(r.states || {}).filter(([k, s]) => !s.ok);
     if (!r.ok){ if (window.sbLog) sbLog('error', '[监管风险] 监管风险档不可用：' + (r.reason || 'unknown') + '（不伪装空列表）'); }
     else if (bad.length){ if (window.sbLog) sbLog('warn', '[监管风险] 部分端点缺失：' + bad.map(([k, s]) => k + '(' + (s.reason || '') + ')').join('、') + '——缺失组按「未采集」展示'); }
@@ -58,7 +58,7 @@ function kplRegRender(){
   const monRow = m => `<tr><td class="kpl-uni">${esc(m.stock_id||'--')}</td><td>${esc(m.stock_name||'--')}</td><td class="kpl-uni">${esc(m.start_date||'--')}</td><td class="kpl-uni">${esc(m.end_date||'--')}</td></tr>`;
   const fill = (id, list, head, rowFn, emptyTxt) => {
     const el = $(id); if (!el) return;
-    if (list == null){ el.innerHTML = head + '<tr><td class="empty" colspan="8">未采集（端点缺失）</td></tr></tbody>'; return; }
+    if (list == null){ el.innerHTML = head + '<tr><td class="empty" colspan="8">该组未采集</td></tr></tbody>'; return; }
     el.innerHTML = list.length ? head + list.map(rowFn).join('') + '</tbody>' : head + `<tr><td class="empty" colspan="8">${emptyTxt}</td></tr></tbody>`;
   };
   fill('kplRegMonTable', g.monitor_current, monHead, monRow, '0 只监管期证券（真零）');
@@ -111,7 +111,7 @@ function kplDabanRender(view){
   }
   $(conf.p + 'PlateTable').innerHTML = (pn || (!q && all.n))
     ? ph + '</tbody>'
-    : '<tbody><tr><td class="empty">' + (q ? '无匹配' + esc(aggName) + '（过滤词无命中）' : '暂无' + esc(aggName) + '（等待 2103 推送）') + '</td></tr></tbody>';
+    : '<tbody><tr><td class="empty">' + (q ? '无匹配' + esc(aggName) + '（过滤词无命中）' : '暂无' + esc(aggName) + '（等待推送）') + '</td></tr></tbody>';
   $(conf.p + 'StockTitle').textContent = sel ? sel + ' · ' + conf.title + '个股'
     : '全部 · ' + conf.title + '个股（点左侧' + aggName + '筛选）';
   let html = '<thead><tr><th>代码</th><th>名称</th>'
@@ -133,16 +133,14 @@ function kplDabanRender(view){
   }
   $(conf.p + 'StockTable').innerHTML = rows.length ? html + '</tbody>'
     : '<tbody><tr><td class="empty">'
-      + (snap ? (snap.ok ? '列表为空（盘前/收盘态可能无数据，稍后自动刷新）' : '快照不可用（原因见底部状态栏）')
-             : '等待 2103 快照到流（进入页签即拉取，每 4s 轮询兜底）') + '</td></tr></tbody>';
-  const maxN = snap && snap.max_size != null ? snap.max_size : '--';
+      + (snap ? (snap.ok ? '列表为空（盘前/收盘态可能无数据，稍后自动刷新）' : '数据暂不可用（原因见底部状态栏）')
+             : '等待当日数据（打开页签自动加载）') + '</td></tr></tbody>';
   const ts = snap && snap.ts ? new Date(snap.ts * 1000).toLocaleTimeString('zh-CN', {hour12: false}) : '--';
-  const gap = (snap && snap.pages_missing && snap.pages_missing.length)
-    ? ` · 页缺口 ${snap.pages_missing.join(',')}` : '';
+  if (snap && snap.pages_missing && snap.pages_missing.length && window.sbLog)
+    sbLog('warn', `[${conf.title}] 页缺口 ${snap.pages_missing.join(',')}`);
   const mode = kplDabanModeLabel(view);
   $(conf.p + 'Stats').textContent =
-    `${conf.title}（${mode}）· 快照 ${ts} · 共 ${rows.length} 只${kplDabanPoolNote(view)} · 上游 maxSize ${maxN}`
-    + (snap && snap.pages ? ` · 已收 ${snap.pages}/${snap.pages_expected} 页` : '') + gap
+    `${conf.title}（${mode}）· 更新 ${ts} · 共 ${rows.length} 只${kplDabanPoolNote(view)}`
     + (snap && snap.date ? ` · ${snap.date}` : '');
 }
 

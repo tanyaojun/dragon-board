@@ -78,14 +78,14 @@ async function kplLivePoll(){
   kplLiveBanner('');
   if (!LIVE.voice.armed) LIVE.voice.armed = true;
   else if (LIVE.src === pollSrc) kplVoiceSpeakItems(freshItems);   // 语音端口开启=自动播报新消息（仅当前流）
-  $('kplLivePill').textContent = `${cfg.label} ${store.length} 条 · ${cfg.interval / 1000}s 轮询`
+  $('kplLivePill').textContent = `${cfg.label} ${store.length} 条 · 每 ${cfg.interval / 1000}s 更新`
     + (store.length ? ' · 最新 ' + store[0].time : (isZb && r.notice ? ' · ' + r.notice : ''));
   kplLiveRender();
 }
 function kplLiveUpdatePill(){
   const cfg = LIVE_SRCS[LIVE.src];
   const store = LIVE.src === 'zb' ? LIVE.zb : LIVE.radar;
-  $('kplLivePill').textContent = `${cfg.label} ${store.length} 条 · ${cfg.interval / 1000}s 轮询`;
+  $('kplLivePill').textContent = `${cfg.label} ${store.length} 条 · 每 ${cfg.interval / 1000}s 更新`;
 }
 function kplLiveColor(pct){
   return pct == null ? 'var(--muted)' : (pct > 0 ? '#d63301' : (pct < 0 ? '#0a8f3c' : 'var(--muted)'));
@@ -111,7 +111,7 @@ function kplLiveRender(){
         + (chips ? `<div class="lv-chips">${chips}</div>` : '') + `</div>`;
     }).join('')
       : '<div style="padding:14px" class="kpl-sub">' + (LIVE.zb.length ? '无匹配解说'
-        : '暂无直播解说 — 等待轮询到流（盘后/非交易时段上游可能无新增）') + '</div>';
+        : '暂无直播解说 — 等待新消息（盘后/非交易时段上游可能无新增）') + '</div>';
   } else {
     const hit = it => !q || kplStockHit(it.name, it.code, q)
       || (it.status || '').toLowerCase().includes(q) || (it.content || '').toLowerCase().includes(q);
@@ -127,7 +127,7 @@ function kplLiveRender(){
         + `<span class="lv-content">${esc(it.content || it.content2)}</span></div>`;
     }).join('')
       : '<div style="padding:14px" class="kpl-sub">' + (LIVE.radar.length ? '无匹配消息'
-        : '暂无雷达消息 — 等待轮询到流（盘后/非交易时段上游可能无新增）') + '</div>';
+        : '暂无雷达消息 — 等待新消息（盘后/非交易时段上游可能无新增）') + '</div>';
   }
   kplLiveRenderStocks();
 }
@@ -154,7 +154,7 @@ function kplLiveRenderStocks(){
   // 直播涉及个股并入 3006 订阅（行情 WS 覆盖）
   kplSyncStockSubscription(rows.map(r => r.code));
   if (!rows.length){
-    $('kplLiveStockTable').innerHTML = '<tbody><tr><td class="empty">暂无消息个股 — 左侧到流后自动填充</td></tr></tbody>';
+    $('kplLiveStockTable').innerHTML = '<tbody><tr><td class="empty">暂无消息个股 — 左侧消息到达后自动填充</td></tr></tbody>';
     return;
   }
   kplLiveFetchStockMeta(rows.map(r => r.code));
@@ -168,7 +168,7 @@ function kplLiveRenderStocks(){
     const q = it && it.quotas && it.quotas.length ? it.quotas : null;
     const gv = k => q ? kq({quotas: q}, k) : null;    // 解说模式未到流用消息内 pct 兜底，不猜数
     const pct = q ? kq({quotas: q}, KQ.PCT) : r.pct0;
-    const liveMark = q ? ' title="实时推送行情"' : (r.pct0 != null ? ' title="推送时点涨幅（快照）"' : ' title="等待实时行情"');
+    const liveMark = q ? ' title="实时推送行情"' : (r.pct0 != null ? ' title="推送时点涨幅"' : ' title="等待实时行情"');
     const dash = metaBuilding ? '…' : '--';
     const lb = r.lb || mv(r.code, 'board_status') || (metaBuilding ? '…' : '--');
     html += `<tr data-code="${r.code}"><td class="kpl-uni">${esc(r.code)}</td><td>${esc(r.name)}</td>`

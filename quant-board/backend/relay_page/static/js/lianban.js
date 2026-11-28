@@ -17,7 +17,7 @@ async function lbLoad(){
   try {
     const r = await jget('/api/hotlist-jev/jiuyan-action' + (date ? '?date=' + encodeURIComponent(date) : ''));
     LB.doc = r.doc || null; LB.dates = r.dates || [];
-    LB.error = (r.ok === false || r.degraded) ? (r.reason || r.error || '读口降级') : null;
+    LB.error = (r.ok === false || r.degraded) ? (r.reason || r.error || '数据暂不可用') : null;
     if (!LB.doc && !LB.error) LB.error = r.reason || '该日无韭研名单（未采集或非交易日）';
     lbPill(LB.error ? '降级' : '正常', LB.error ? 'bad' : 'ok');
     lbBanner(LB.error || '');

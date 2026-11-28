@@ -605,7 +605,7 @@ function kplRenderSectors(){
   if (!shown) $('kplSectorTable').innerHTML = '<tbody><tr><td class="empty">暂无板块数据 — '
     + (KPL.tab === 'hy'
         ? kplHyEmptyNote(kplHyState()) + ' <button style="margin-left:8px" onclick="kplHyRetry()">重新引导</button>'
-        : (hist ? '该日期 HTTP 无返回' : '等待 WS 推送（引导订阅失败会每 10s 自动重试，到流后自动填充）'))
+        : (hist ? '该日期无数据返回' : '等待实时推送（自动重试，数据到达后填充）'))
     + '</td></tr></tbody>';
   if (!KPL.selected && firstId && STATE.view === 'kpl'){
     KPL.selected = firstId;

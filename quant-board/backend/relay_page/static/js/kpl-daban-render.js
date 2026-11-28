@@ -152,8 +152,8 @@ async function kplDabanArchiveHistory(view, date0, opts){
       if (dabanOn(view)) kplDabanRender(view);
       if (fallback){
         kplDabanBanner(view, r.ok
-          ? '实时无 2103 快照（' + ((opts && opts.reason) || 'no_live_snapshot') + '）· 已回退最近存档 ' + (r.date || d)
-          : '实时无 2103 快照（' + ((opts && opts.reason) || 'no_live_snapshot') + '）· 本地存档读取失败：' + (r.reason || ''));
+          ? '实时数据未到 · 已回退最近存档 ' + (r.date || d)
+          : '实时数据未到 · 本地存档读取失败：' + (r.reason || ''));
       } else {
         kplDabanBanner(view, r.ok ? (back ? '选择日无存档，回退生效日 ' + d : '') : (r.reason || '读取失败'));
       }
@@ -164,7 +164,7 @@ async function kplDabanArchiveHistory(view, date0, opts){
   if (fallback) KPL.dabanFallback[view] = {date: '', at: Date.now(), reason: (opts && opts.reason) || '', miss: true};
   if (dabanOn(view)) kplDabanRender(view);
   const since = {kplzt: '2026-11-07', kplbid: '2026-11-08', kplzb: '2026-11-08', kpldt: '2026-11-08'}[view] || '2026-11-07';
-  kplDabanBanner(view, '近 7 天无' + conf.title + '存档（本地按日存档自 ' + since + ' 起，需当日盘中运行 :8000+:8002 积累）');
+  kplDabanBanner(view, '近 7 天无' + conf.title + '存档（本地按日存档自 ' + since + ' 起积累）');
 }
 function ztReasonFull(r){
   const reason = String(r.zt_reason || '').trim();
@@ -335,7 +335,7 @@ function kplZtRender(){
       + `<td class="kpl-uni" title="量比：板块排行比值${a.rankMiss ? '（当日排行缺该板块）' : ''}">${a.volume_ratio == null ? '--' : kfmtNum(a.volume_ratio)}</td></tr>`;
   }
   $(conf.p + 'PlateTable').innerHTML = (pn || (!q && all.length))
-    ? ph + '</tbody>' : '<tbody><tr><td class="empty">' + (q ? '无匹配原因（过滤词无命中，评审 P2-3）' : '暂无原因（等待 2103 推送）') + '</td></tr></tbody>';
+    ? ph + '</tbody>' : '<tbody><tr><td class="empty">' + (q ? '无匹配原因（过滤词无命中）' : '暂无原因（等待推送）') + '</td></tr></tbody>';
   $(conf.p + 'StockTitle').textContent = sel ? sel + ' · 涨停个股'
     : '全部 · 涨停个股（点左侧原因筛选）';
   const rows = kplDabanRows('kplzt');
@@ -374,23 +374,20 @@ function kplZtRender(){
       + (snap ? (snap.ok
             ? '该原因暂无成分（快照为空或已切换，稍后自动刷新）'
             : (snap.reason === 'no_archive' || snap.reason === 'no_archive_7d'
-                ? '该日无本地涨停池存档（存档自 2026-11-07 起，需当日盘中运行 :8000+:8002 积累；已逐日回退仍无档）'
-                : '快照不可用：' + (snap.reason || '')))
-           : '等待 2103 快照到流（进入页签即拉取，每 4s 轮询兑底）') + '</td></tr></tbody>';
+                ? '该日无本地涨停池存档（存档自 2026-11-07 起积累；已逐日回退仍无档）'
+                : '数据暂不可用：' + (snap.reason || '')))
+           : '等待当日数据（打开页签自动加载）') + '</td></tr></tbody>';
   const brokenN = rows.filter(r => r.pool_state === 'broken').length;
-  const maxN = snap && snap.max_size != null ? snap.max_size : '--';
   const ts = snap && snap.ts ? new Date(snap.ts * 1000).toLocaleTimeString('zh-CN', {hour12: false}) : '--';
-  const gap = (snap && snap.pages_missing && snap.pages_missing.length)
-    ? ` · 页缺口 ${snap.pages_missing.join(',')}` : '';
+  if (snap && snap.pages_missing && snap.pages_missing.length && window.sbLog)
+    sbLog('warn', `[${conf.title}] 页缺口 ${snap.pages_missing.join(',')}`);
   const mode = kplDabanModeLabel('kplzt');
   const rankAge = KPL.ztRank.byId
-    ? '板块排行快照（PlateID 匹配） ' + new Date(KPL.ztRank.at).toLocaleTimeString('zh-CN', {hour12: false})
-    : '板块排行快照未到（强度/量比暂 --）';
+    ? '板块排行更新于 ' + new Date(KPL.ztRank.at).toLocaleTimeString('zh-CN', {hour12: false})
+    : '板块排行未到（强度/量比暂 --）';
   $(conf.p + 'Stats').textContent =
-    `涨停行情（${mode}）· 快照 ${ts} · 分组 ${pn} · 共 ${rows.length} 只${kplDabanPoolNote('kplzt')}`
+    `涨停行情（${mode}）· 更新 ${ts} · 分组 ${pn} · 共 ${rows.length} 只${kplDabanPoolNote('kplzt')}`
     + (brokenN ? ` · 封住 ${rows.length - brokenN} · 炸板 ${brokenN}` : '')
-    + ` · ${maxN}`
-    + (snap && snap.pages ? ` · 已收 ${snap.pages}/${snap.pages_expected} 页` : '') + gap
     + (snap && snap.date ? ` · ${snap.date}` : '')
     + ` · 强度/量比来源：${rankAge}`
     + (KPL.ztRank.note ? ` · 排行读取失败：${KPL.ztRank.note}` : '');
@@ -526,7 +523,7 @@ function kplPoolRender(view){
         }).join('') + '</tr>';
   }
   $(conf.p + 'PlateTable').innerHTML = (pn || (!q && allAgg.n))
-    ? ph + '</tbody>' : '<tbody><tr><td class="empty">' + (q ? '无匹配板块（过滤词无命中）' : '暂无板块（等待 2103 推送）') + '</td></tr></tbody>';
+    ? ph + '</tbody>' : '<tbody><tr><td class="empty">' + (q ? '无匹配板块（过滤词无命中）' : '暂无板块（等待推送）') + '</td></tr></tbody>';
   $(conf.p + 'StockTitle').textContent = sel ? sel + ' · ' + pc.rightTitle
     : '全部 · ' + pc.rightTitle + '（点左侧板块筛选）';
   const rows = kplDabanRows(view);
@@ -542,25 +539,22 @@ function kplPoolRender(view){
     : '<tbody><tr><td class="empty">'
       + (snap ? (snap.ok
             ? (snap.empty
-                ? '该日' + conf.title + '采集成功且池为空（0 家；不属降级，已按存档日期展示）'
+                ? '当日无入池个股（0 家，按存档日期展示）'
                 : '该板块暂无成分（快照为空或已切换，稍后自动刷新）')
             : (snap.reason === 'no_archive' || snap.reason === 'no_archive_7d'
-                ? '该日无本地' + conf.title + '存档（存档自 2026-11-08 起，需当日盘中运行 :8000+:8002 积累；已逐日回退仍无档）'
-                : '快照不可用：' + (snap.reason || '')))
-           : '等待 2103 快照到流（进入页签即拉取，每 4s 轮询兑底）') + '</td></tr></tbody>';
+                ? '该日无本地' + conf.title + '存档（存档自 2026-11-08 起积累；已逐日回退仍无档）'
+                : '数据暂不可用：' + (snap.reason || '')))
+           : '等待当日数据（打开页签自动加载）') + '</td></tr></tbody>';
   const brokenN = cols.some(c => c.fmt === 'poolstate')
     ? rows.filter(r => r.pool_state === 'broken').length : 0;
-  const maxN = snap && snap.max_size != null ? snap.max_size : '--';
   const ts = snap && snap.ts ? new Date(snap.ts * 1000).toLocaleTimeString('zh-CN', {hour12: false}) : '--';
-  const gap = (snap && snap.pages_missing && snap.pages_missing.length)
-    ? ` · 页缺口 ${snap.pages_missing.join(',')}` : '';
+  if (snap && snap.pages_missing && snap.pages_missing.length && window.sbLog)
+    sbLog('warn', `[${conf.title}] 页缺口 ${snap.pages_missing.join(',')}`);
   const mode = kplDabanModeLabel(view);
   $(conf.p + 'Stats').textContent =
-    `${conf.title}（${mode}）· 快照 ${ts} · 分组 ${pn} · 共 ${rows.length} 只${kplDabanPoolNote(view)}`
+    `${conf.title}（${mode}）· 更新 ${ts} · 分组 ${pn} · 共 ${rows.length} 只${kplDabanPoolNote(view)}`
     + (snap && snap.empty ? ' · 当日池为空（0 家）' : '')
     + (brokenN ? ` · 封住 ${rows.length - brokenN} · 打开 ${brokenN}` : '')
-    + ` · 上游 maxSize ${maxN}`
-    + (snap && snap.pages ? ` · 已收 ${snap.pages}/${snap.pages_expected} 页` : '') + gap
     + (snap && snap.date ? ` · ${snap.date}` : '');
 }
 

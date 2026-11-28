@@ -219,7 +219,7 @@ async function alFetch() {
     STATE.alData = {
       loading: false,
       rangeKey: key,
-      error: doc && doc.ok === false ? doc.reason || '读库降级' : null,
+      error: doc && doc.ok === false ? doc.reason || '数据暂不可用' : null,
       doc: doc,
       rows: (doc && doc.leaders) || [],
     }
@@ -812,7 +812,7 @@ function alDetailHtml(r) {
   const warn = overridden
     ? '<div class="prov" style="margin:10px 0 0;color:var(--amber)">证据门覆盖：模型原答 ' +
       esc(AL_CHOICE_CN[r.modelChoice] || r.modelChoice) +
-      ' → 落库 ' +
+      ' → 采纳 ' +
       esc(AL_CHOICE_CN[r.choice] || r.choice) +
       '；原始答案已存档备查</div>'
     : ''

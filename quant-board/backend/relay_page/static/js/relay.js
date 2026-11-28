@@ -202,7 +202,7 @@ function bandRefresh(){
   // 先占位再弹确认，防并发 POST
   STATE.bandRefresh = { running: true, startedAt: null };
   renderBandRefreshWarn();
-  const ok = window.confirm('刷新离线分带表？\n\n全窗约 5–9 分钟。\n期间本页每 5 秒轮询，完成后自动刷新。');
+  const ok = window.confirm('刷新离线分带表？\n\n全窗约 5–9 分钟。\n期间本页每 5 秒自动查询进度，完成后自动刷新。');
   if (!ok){ STATE.bandRefresh = null; renderBandRefreshWarn(); return; }
   jpost('/api/hotlist-jev/relay-band/refresh', {})
     .then(r => {
@@ -368,13 +368,13 @@ async function loadAll(){
   // HTTP 200 + ok:false = 服务端读库失败，不得当作无数据
   if (series && series.ok === false) {
     $('srcPill').className = 'pill bad';
-    $('srcPill').innerHTML = '<span class="dot"></span>读库降级';
-    $('refreshAt').textContent = '降级 ' + new Date().toLocaleTimeString('zh-CN', {hour12:false})
+    $('srcPill').innerHTML = '<span class="dot"></span>数据暂不可用';
+    $('refreshAt').textContent = '数据暂不可用 ' + new Date().toLocaleTimeString('zh-CN', {hour12:false})
       + (series.reason ? '（' + series.reason + '）' : '');
   }
   $('srcPill').className = (series && series.ok === false) ? 'pill bad' : 'pill';
   $('srcPill').innerHTML = (series && series.ok === false)
-    ? '<span class="dot"></span>读库降级' : '<span class="dot"></span>数据源正常';
+    ? '<span class="dot"></span>数据暂不可用' : '<span class="dot"></span>数据源正常';
   STATE.series = series.series || [];
   STATE.day = series.day || null;
   STATE.wzsBaseline = series.wzsBaseline || null;
@@ -806,10 +806,10 @@ function renderRelayTab(){
   const ch = $('relayCycleHint');
   if (ch){
     const cd = STATE.cycleData;
-    if (cd && cd.error) ch.textContent = '周期五列读口降级：' + cd.error + '（其余列不受影响，顶栏刷新可重试）';
-    else if (cd && cd.api) ch.textContent = `周期五列源 market-cycle：覆盖 ${cyc.length} 交易日 · 降级 ${cd.api.degradedCount || 0} 日 · 未覆盖日显 —（状态机输入=事件流 E1–E4，零 token 确定性轨道）`;
-    else if (cd && cd.loading) ch.textContent = '周期五列（market-cycle）加载中…';
-    else ch.textContent = '周期五列待取数（market-cycle 读口未启动或无日级序列）';
+    if (cd && cd.error) ch.textContent = '周期五列数据暂缺：' + cd.error + '（其余列不受影响，顶栏刷新可重试）';
+    else if (cd && cd.api) ch.textContent = `周期五列：覆盖 ${cyc.length} 个交易日 · ${cd.api.degradedCount || 0} 日数据暂缺（缺日显 —）`;
+    else if (cd && cd.loading) ch.textContent = '周期五列加载中…';
+    else ch.textContent = '周期五列待取数';
   }
   renderRelayAnalysis();
 }
