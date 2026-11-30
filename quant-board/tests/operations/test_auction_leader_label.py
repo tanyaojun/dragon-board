@@ -428,7 +428,9 @@ def test_board_mapping_t1_missing_fallback(env, monkeypatch):
     assert doc["board"] == "机器人" and doc["boardSource"] == "jiuyan_root_trial"
     assert doc["boardMapping"]["pickedBy"] == "t1_final_missing"
     assert doc["boardMapping"]["t1Final"] is False
-    assert doc["sectorJudgmentState"] == "sector_missing"   # root 口径隔离无板块档
+    # 板块覆盖不分口径：root 板名同建板块档，判答注入
+    assert doc["sectorJudgmentState"] == "injected"
+    assert db[L.COLLECTION].docs[f"{DATE}:board:机器人"]["docKind"] == "sector"
 
 
 def test_bid_six_fields_with_ratio(env, monkeypatch):
@@ -992,7 +994,7 @@ def _seed_matched(db, date, rows):
 
 def test_trial_strength_third_source_new_leader(env, monkeypatch):
     """第三源出榜股：selectionSources/boardSource/boardMapping/trialStrength
-    载荷 + 强度入选叙事行 + sector_missing（root 回退无板块档，trial 单源）。"""
+    载荷 + 强度入选叙事行 + 板块档覆盖不分口径（root 板名同建板块档并注入）。"""
     db, calls = env
     rows = {"600100": _srow(jj_percent=7.0), "600101": _srow(jj_percent=8.0),
             "600102": _srow(jj_percent=9.0), "600103": _srow(jj_percent=6.5)}
@@ -1019,16 +1021,20 @@ def test_trial_strength_third_source_new_leader(env, monkeypatch):
         assert d["boardMapping"]["rootBoard"] == "机器人"
         assert d["trialStrength"]["rank"] == 1
         assert d["trialStrength"]["pct0925"] == 9.0
-        assert d["sectorJudgmentState"] == "sector_missing"
+        assert d["sectorJudgmentState"] == "injected"   # root 板名同建板块档
+        assert "板块判定：" in d["narrative"]
         # 旧板块强度叙事行退役（boardAmt/btier 仅 trialStrength 载荷字段保留）；
         # 强度入选叙事行（纯数据事实）
         assert "板块竞价强度" not in d["narrative"]
         assert "竞价强度入选：撮合 +9%" in d["narrative"]
         assert "全局升序第 1" in d["narrative"]
-        # 推送股不在人群（无 doc）；root 回退 trial 不建板块档（口径隔离）
+        # 推送股不在人群（无 doc）；root 板名板块档全成员建档（覆盖不分口径）
         assert f"{DATE}:603135" not in col.docs
-        assert f"{DATE}:board:机器人" not in col.docs
-        assert len(calls) == 3                          # 3 个股，零板块档
+        sec = col.docs[f"{DATE}:board:机器人"]
+        assert sec["docKind"] == L.DOC_KIND_SECTOR
+        assert sec["boardSources"] == ["jiuyan_root_trial"]
+        assert {r["code"] for r in sec["segmentRows"]} == {"600100", "600101", "600102"}
+        assert len(calls) == 4                          # 3 个股 + 1 板块档
     finally:
         try:
             next(gen)
@@ -1285,7 +1291,10 @@ def test_trial_strength_codes_rerun_trial_only(env, monkeypatch):
         assert d["selectionSources"] == ["auction_trial_strength"]
         assert d["boardSource"] == "jiuyan_root_trial"
         assert f"{DATE}:603135" not in col.docs     # codes 语义：双源股不重判
-        assert len(calls) == 1                      # 仅 1 个股（trial 无 sector doc）
+        # 缺档 root 板块档随跑重建（人群全成员，不随 codes 缩水）+ 1 个股
+        sec = col.docs[f"{DATE}:board:机器人"]
+        assert {r["code"] for r in sec["segmentRows"]} == {"600100", "600101", "600102"}
+        assert len(calls) == 2
     finally:
         try:
             next(gen)
@@ -1355,7 +1364,7 @@ def test_codes_rerun_in_window_outside_frozen_falls_back_recompute(env, monkeypa
 
 
 def test_codes_rerun_degraded_sector_rebuilt_full_membership(env, monkeypatch):
-    """降级板块档随单股重跑自愈：by_board=人群全成员，segmentRows 不缩水
+    """降级板块档随单股重跑自愈：by_board_all=人群全成员，segmentRows 不缩水
     （11-27 国产算力 segmentN=1 案守卫）。"""
     db, calls = env
 
@@ -1758,10 +1767,10 @@ def test_run_retry_only_refires_failed_docs(env, monkeypatch):
     assert res["ok"] is True and res["leaderOkCount"] == 1
 
 
-def test_trial_abm_caliber_gets_sector_judgment(env, monkeypatch):
-    """彻底修复（§3/§22 口径漂移）：ABM 口径 trial（t1_group）并入板块覆盖——
-    trial-only 板也建板块档，龙头 sectorJudgmentState=injected（题材深度/延续性
-    读口可 join）；root 回退 trial 仍 sector_missing（口径隔离）。"""
+def test_trial_all_calibers_get_sector_judgment(env, monkeypatch):
+    """板块覆盖不分口径（2026-11-30 用户裁决，§3/§23 root 隔离解除）：ABM 口径
+    （t1_group）与 root 回退（push_fallback）trial 板都建板块档，龙头
+    sectorJudgmentState=injected（题材深度/延续性读口可 join）。"""
     db, calls = env
     monkeypatch.setattr(L, "trading_dates_before",
                         lambda *a, **k: ["2026-11-11", "2026-11-12"])
@@ -1783,12 +1792,15 @@ def test_trial_abm_caliber_gets_sector_judgment(env, monkeypatch):
         assert d["boardMapping"]["pickedBy"] == "t1_group"
         assert d["sectorJudgmentState"] == "injected"     # 不再一刀切 sector_missing
         assert "板块判定：" in d["narrative"]
-        # root 回退 trial（600100→机器人 push_fallback）：仍隔离
+        # root 回退 trial（600100→机器人 push_fallback）：root 板名同建板块档
         d0 = col.docs[f"{DATE}:600100"]
         assert d0["boardMapping"]["pickedBy"] == "push_fallback"
-        assert d0["sectorJudgmentState"] == "sector_missing"
-        # root 回退 trial 不建板块档（口径隔离）；推送源退出选股后无其他建档路径
-        assert col.docs.get(f"{DATE}:board:机器人") is None
+        assert d0["sectorJudgmentState"] == "injected"
+        assert "板块判定：" in d0["narrative"]
+        assert d0["sectorJudgmentSnapshot"]["depth"] == "fermenting"
+        sec0 = col.docs[f"{DATE}:board:机器人"]
+        assert sec0["boardSources"] == ["jiuyan_root_trial"]
+        assert [r["code"] for r in sec0["segmentRows"]] == ["600100"]
     finally:
         try:
             next(gen)
@@ -1829,6 +1841,37 @@ def test_frozen_rerun_abm_trial_backfills_sector_judgment(env, monkeypatch):
         assert d2["corpusFrozen"] is True            # 冻结语料复用
         assert d2["sectorJudgmentState"] == "injected"  # 状态重判不再陈旧
         assert "板块判定：" in d2["narrative"]        # 幂等补入派生判答行
+    finally:
+        try:
+            next(gen)
+        except StopIteration:
+            pass
+
+
+def test_codes_rerun_selfheals_missing_root_sector_doc(env, monkeypatch):
+    """codes+force 重跑自愈：缺档 root 板块档以人群全成员重建（不随单股缩水），
+    龙头判答注入（与 ABM 板自愈语义一致）。"""
+    db, calls = env
+    rows = {"600100": _srow(jj_percent=7.0), "600101": _srow(jj_percent=8.0)}
+    boards = {"机器人": ["600100", "600101"]}
+    gen = _trial_strength_setup(monkeypatch, db, rows, boards)
+    next(gen)
+    try:
+        col = db[L.COLLECTION]
+        assert L.run(DATE, confirm_budget=True)["ok"]
+        assert col.docs[f"{DATE}:board:机器人"]["status"] == "ok"
+        n = len(calls)
+        del col.docs[f"{DATE}:board:机器人"]
+        res = L.run(DATE, confirm_budget=True, codes={"600100"}, force=True)
+        assert res["ok"]
+        sec = col.docs[f"{DATE}:board:机器人"]
+        assert sec["status"] == "ok"
+        # 板块档成员资格不随单股重跑缩水（人群全成员）
+        assert {r["code"] for r in sec["segmentRows"]} == {"600100", "600101"}
+        d = col.docs[f"{DATE}:600100"]
+        assert d["sectorJudgmentState"] == "injected"
+        assert "板块判定：" in d["narrative"]
+        assert len(calls) == n + 2          # 1 板块档 + 1 个股
     finally:
         try:
             next(gen)

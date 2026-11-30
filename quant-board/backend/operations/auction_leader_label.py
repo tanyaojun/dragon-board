@@ -145,13 +145,13 @@ SOURCE_JIUYAN_DRAGON = "jiuyan_dragon_t1"
 # 板块 T−1 涨停分组优先（ABM 同口径）
 SOURCE_TRIAL_STRENGTH = "auction_trial_strength"
 BOARD_SOURCE_TRIAL = "jiuyan_root_trial"
-# ABM 口径 trial：pickedBy 来自 T−1 涨停分组解析（与打标链同口径）→ 并入板块覆盖/
-# 判答注入；root 回退（t1_final_missing/push_fallback/trial_root_strength）仍 root 口径隔离。
+# ABM 口径 trial：pickedBy 来自 T−1 涨停分组解析（与打标链同口径）；仅用于 peers
+# 同口径分桶——板块覆盖/判答注入不分口径（root 回退同建板块档）。
 _ABM_CALIBER_PICKED_BY = frozenset({"t1_group", "push_bridge", "group_size"})
 
 
 def _is_abm_trial(r: dict) -> bool:
-    """trial 行是否 ABM 口径（T−1 涨停分组解析命中）——决定板块覆盖/注入资格。"""
+    """trial 行是否 ABM 口径（T−1 涨停分组解析命中）——决定 peers 同口径分桶。"""
     return (r.get("boardSource") == BOARD_SOURCE_TRIAL
             and (r.get("boardMapping") or {}).get("pickedBy") in _ABM_CALIBER_PICKED_BY)
 
@@ -1204,14 +1204,17 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     push_entries = (push or {}).get("entries") or []
     by_board: dict[str, list[dict]] = {}
     by_board_trial: dict[str, list[dict]] = {}
+    by_board_all: dict[str, list[dict]] = {}
     for r in population_rows:
-        # 第三源口径隔离：root 回退 trial 不进 ABM sector doc/peers；ABM 口径 trial
-        # （t1_group 等）并入 by_board 同口径覆盖。分组输入=人群全成员（codes 重跑
-        # 只过滤个股 todo；板块档成员资格不随单股重跑缩水——11-27 segmentN=1 案）。
+        # peers 同口径隔离：root 回退 trial 互为 peers（by_board_trial），ABM 口径
+        # （t1_group 等）与推送源互为 peers（by_board）；板块档覆盖不分口径，按
+        # 板名全成员建档（by_board_all）。分组输入=人群全成员（codes 重跑只过滤
+        # 个股 todo；板块档成员资格不随单股重跑缩水——11-27 segmentN=1 案）。
         if r.get("boardSource") == BOARD_SOURCE_TRIAL and not _is_abm_trial(r):
             by_board_trial.setdefault(str(r.get("board") or "未归属"), []).append(r)
         else:
             by_board.setdefault(str(r.get("board") or "未归属"), []).append(r)
+        by_board_all.setdefault(str(r.get("board") or "未归属"), []).append(r)
     col = db[COLLECTION]
     done = {str(d.get("code")) for d in col.find({"tradingDate": date, "status": "ok"})
             if d.get("code")}
@@ -1221,21 +1224,20 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     if max_leaders is not None and len(todo) > max_leaders:
         print(f"{date} {len(todo)} 只超上限 {max_leaders}，截断（其余记账，fail-visible）")
         todo = todo[:max_leaders]
-    # 板块覆盖：推送源 + ABM 口径 trial（同口径）；root 回退 trial 不建板块档。
+    # 板块覆盖：全口径按板名建档（root 板名判答同样落板块档；板名非 T−1 涨停分组
+    # 时板内解析层缺席，由题面三层证据门如实降置信/insufficient，不烘值）。
     # codes 重跑（2026-11-30 板块档保护）：ok 板块档不重建不覆写（板块判答注入
     # 读既有档，盘后重判会拿盘后 lanes 重建叙事=look-ahead 且单股重跑曾产出
     # 单成员板块档覆写——11-27 国产算力 segmentN=1 案）；仅缺档/降级板块以
-    # by_board 全成员重建一次（自愈语义同题材链 P2-4）。
+    # by_board_all 全成员重建一次（自愈语义同题材链 P2-4）。
     if codes:
-        _rerun_boards = {str(r.get("board") or "未归属") for r in rows
-                         if r.get("boardSource") != BOARD_SOURCE_TRIAL or _is_abm_trial(r)}
+        _rerun_boards = {str(r.get("board") or "未归属") for r in rows}
         todo_boards = (_rerun_boards - done_boards) | {
             str(d.get("board")) for d in col.find(
                 {"tradingDate": date, "docKind": DOC_KIND_SECTOR, "status": "degraded"})
             if d.get("board") and str(d.get("board")) in _rerun_boards}
     else:
-        todo_boards = ({str(r.get("board") or "未归属") for r in todo
-                        if r.get("boardSource") != BOARD_SOURCE_TRIAL or _is_abm_trial(r)}
+        todo_boards = ({str(r.get("board") or "未归属") for r in todo}
                        - done_boards)
     # v17 同款：板块判答预载（库读兜底；同轮新跑由标注循环先板块后个股注入）
     sector_answers: dict[str, dict] = {}
@@ -1243,7 +1245,7 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         if d.get("board"):
             sector_answers[str(d["board"])] = d.get("answers") or {}
     built_sectors: list[dict] = []
-    for board, brows in by_board.items():
+    for board, brows in by_board_all.items():
         if board in todo_boards and board != "未归属":
             built_sectors.append(build_sector_one(
                 db, date, prev_date, board, brows, t1_rows=t1_rows,
@@ -1276,7 +1278,7 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                           base_rate_stats=base_rate_stats,
                           basis_map=basis_map, basis_state=basis_state,
                           bid_supplement=bid_supplement,
-                          sector_judgment=None if (is_trial and not _is_abm_trial(r)) else sector_answers.get(board),
+                          sector_judgment=sector_answers.get(board),
                           board_codes=(by_board_trial if (is_trial and not _is_abm_trial(r)) else by_board).get(board, [r]),
                           prev_cross=prev_cross, streak_map=streak_map,
                           trial=trial, reg_corpus=reg_corpus,
@@ -1318,11 +1320,9 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                     _lines.insert(_i + 1, push_txt)
                     break
             built["narrative"] = "\n".join(_lines)
-        # trial 板块判定：root 回退 trial 无 ABM 板块档 → sector_missing；ABM 口径
-        # trial 与推送源同口径，有板块档即 injected。
+        # 板块判定态预置：随板块档在场与否；标注循环判答回填后由注入循环终判。
         built["sectorJudgmentState"] = (
-            "sector_missing" if (is_trial and not _is_abm_trial(r))
-            else ("injected" if sector_answers.get(board) else "sector_missing"))
+            "injected" if sector_answers.get(board) else "sector_missing")
         built_leaders.append(built)
     built_all = built_sectors + built_leaders
     est = sum(b["estimatedTokens"]["budgetGuard"] for b in built_all)
@@ -1355,15 +1355,9 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             sector_answers[str(b["board"])] = b.get("answers") or {}
     for b in built_leaders:
         board = str((b.get("row") or {}).get("board") or "未归属")
-        _brow = b.get("row") or {}
-        # root 回退 trial 不注入（root 口径无 ABM 判答）；ABM 口径 trial 同推送源注入
-        if (_brow.get("boardSource") == BOARD_SOURCE_TRIAL
-                and not _is_abm_trial(_brow)):
-            b["sectorJudgmentState"] = "sector_missing"
-            continue
         # 板块判定行注入幂等（先剔陈旧行），冻结档亦刷新：冻结保护的是原始语料行，
-        # 板块判定是派生判答行（T−1 题材结构，非未来信息）；trial-only ABM 板晨间无
-        # 板块档致冻结叙事缺该行，重跑补入；状态随当前板块档在场与否重判（与冻结无关）。
+        # 板块判定是派生判答行（T−1 题材结构，非未来信息）；晨间无板块档致冻结
+        # 叙事缺该行，重跑补入；状态随当前板块档在场与否重判（与冻结无关）。
         _sa = sector_answers.get(board) or {}
         _d = _sa.get("theme_speculation_depth") or {}
         _c = _sa.get("theme_continuation") or {}

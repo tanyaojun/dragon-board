@@ -884,3 +884,47 @@ tick 相位不利时第 3 槽 09:32:0x 才处理→out_of_window 漏观测（相
   [竞价形态][未打标] +9.98% -------- 待结算」——个股数据可见、判答缺席明示、pct 兜底生效。
 - relay 静态守卫 24 passed；node --check 语法 OK。截图留证。
 - 后端兜底合同既有测试锁定（读口 trial roster labelMissing 回退），本轮零后端改动。
+
+## 28. 板块覆盖解除 root 口径隔离：题材深度/延续性全页塌空修复（2026-11-30，用户裁决）
+
+### 28.1 病案
+
+11-30 竞价龙头表题材深度/延续性两列全空：001339 智微智能（物理AI）、300223 君正
+股份（3D打印）均 `sectorJudgmentState=sector_missing`，当日 0 板块档。
+
+### 28.2 根因（库证）
+
+- §3/§23 预登记 root 口径隔离：root 回退 trial（pickedBy=push_fallback/
+  t1_final_missing/旧 trial_root_strength）仅产 leader doc、不建板块档、不注入 →
+  两列恒「-」（预登记行为，非代码回归）。
+- 两股 11-27 均封板，但 11-27 韭研 final 分组（7 组 100 股）不含两股、亦无
+  「物理AI」「3D打印」组名 → ABM candidates 空 → push_fallback（t1Final=true 留痕）。
+- 2026-11-28 推送源退役出选股后龙头全为 trial 单源，root 回退占比成常态
+  （11-26:4 只、11-27:4 只、11-30:2/2）→ 隔离所依赖的推送源兜底覆盖消失，全页
+  两列实际失效。
+
+### 28.3 修复（解除隔离，覆盖不分口径）
+
+- 板块覆盖不分口径：`by_board_all` 按板名人群全成员建档，ABM 口径与 root 同板名
+  共享同一板块档；peers 同口径隔离保留（`by_board`/`by_board_trial` 不变，
+  root trial 互为 peers 不混比）。
+- 注入/状态统一：龙头 `sector_judgment`/`sectorJudgmentState`/`sectorJudgmentSnapshot`
+  不再按口径分流，随板块档在场与否重判（injected/sector_missing）；注入循环
+  一刀切跳过删除。
+- `todo_boards`/`_rerun_boards` 全口径：codes 重跑自愈语义一致（ok 档不重建不
+  覆写，缺档/降级以全成员重建，成员资格不随单股缩水）。
+- 证据层语义：root 板名非 T−1 涨停分组名时板块档「板内解析」层缺席（板内解析按
+  涨停分组名解析），产业树/题材事件·新闻层在场即按题设「部分缺位降置信」判档，
+  三层全缺才 insufficient（不烘值）。
+- 预算：+1 板块调用/root 板/日（同板名与 ABM 板重合零增量；11-30 案 +2）。
+
+### 28.4 验证
+
+- `test_trial_all_calibers_get_sector_judgment`（更名自
+  `test_trial_abm_caliber_gets_sector_judgment`）：ABM+root 双口径建档注入断言；
+  新增 `test_codes_rerun_selfheals_missing_root_sector_doc`；root 回退既有用例
+  （t1_final_missing/trial 单源首跑/codes 重跑）断言反转；行政桶剔除仍不建板块档
+  （既有用例覆盖）；未归属板仍由建档守卫排除（代码守卫，无专项用例）。
+- tests/operations/test_auction_leader_label.py 76 passed。
+- 11-30 生产回填（用户确认 4 次 jev 调用）：物理AI/3D打印板块档新建 + 两龙头
+  冻结语料重判注入，两列有值。
