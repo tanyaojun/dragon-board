@@ -765,24 +765,40 @@ def test_hygiene_regulatory_risk_line():
                    "regulatory_risk_line(None hit)")
 
 
-def test_hygiene_auction_trial_strength_lines():
-    """第三源入选行：纯数据事实过黑名单；缺数据整行缺席。"""
+def test_hygiene_auction_multi_source_lines():
+    """多源选股叙事行：入选来源/盘前机会行纯数据事实过黑名单；缺数据整行缺席。"""
     from backend.analysis.hotlist import auction_leader_ammo as AL
-    st = {"rank": 2, "pct0925": 2.5, "boardTrialN": 9}
-    ln2 = AL.auction_trial_selection_line(st)
-    _assert_clean(ln2, "auction_trial_selection_line")
-    assert "竞价强度入选" in ln2 and "撮合 +2.5%" in ln2 and "全局升序第 2" in ln2
-    # 缺数据整行缺席（不留占位）
-    _assert_absent(AL.auction_trial_selection_line(None), "trial_selection(无载荷)")
-    _assert_absent(AL.auction_trial_selection_line({**st, "pct0925": None}),
-                   "trial_selection(缺撮合涨幅)")
-    _assert_absent(AL.auction_trial_selection_line({**st, "rank": None}),
-                   "trial_selection(缺排名)")
-    # 锚行人群=竞价强度单源（2026-11-28 裁决：推送桶退役，构成段随双源撤除）
-    ln3 = AL.auction_base_rate_line({"n": 10, "rate": 40.0, "nPush": 5,
-                                     "nTrial": 2, "start": "2026-11-13", "end": "2026-11-14"})
+    from backend.operations.auction_selection_sources import selection_source_line
+    ln_src = selection_source_line(["manual_pick", "auction_push", "preopen_opportunity"])
+    _assert_clean(ln_src, "selection_source_line")
+    assert "入选来源：手动、直播、机会" == ln_src
+    # 空源 → 整行缺席（不留占位）
+    _assert_absent(selection_source_line(None), "source_line(无源)")
+    _assert_absent(selection_source_line([]), "source_line(空源)")
+    opp = AL.auction_opportunity_line(
+        {"title": "盘前催化", "ctimeHHMM": "08:31", "note": "测试说明"},
+        board_hint="算力")
+    _assert_clean(opp, "auction_opportunity_line")
+    assert "盘前机会早知道：《盘前催化》（08:31）【算力】" in opp
+    assert "说明：测试说明" in opp
+    # 分段缺席：无标题/时点 → 只出题材与说明段
+    ln_opp2 = AL.auction_opportunity_line({"title": None, "ctimeHHMM": "",
+                                           "note": "只有说明"}, board_hint=None)
+    _assert_clean(ln_opp2, "auction_opportunity_line(分段缺席)")
+    assert ln_opp2 == "说明：只有说明"   # 头部三段全缺 → 不出裸头
+    _assert_absent(AL.auction_opportunity_line(None), "opportunity(无载荷)")
+    _assert_absent(AL.auction_opportunity_line({"title": "", "ctimeHHMM": "",
+                                                "note": ""}), "opportunity(全缺)")
+    # 锚行：合并桶无构成段；分桶锚带来源徽章（人群构成数据事实）
+    ln3 = AL.auction_base_rate_line({"n": 10, "rate": 40.0,
+                                     "start": "2026-11-13", "end": "2026-11-14"})
     _assert_clean(ln3, "auction_base_rate_line")
-    assert "推送" not in ln3 and "韭研龙" not in ln3 and "10 样本" in ln3
+    assert "10 样本" in ln3
+    ln4 = AL.auction_base_rate_line({"n": 3, "rate": 33.3,
+                                     "start": "2026-11-13", "end": "2026-11-14"},
+                                    bucket_badge="手动")
+    _assert_clean(ln4, "auction_base_rate_line(分桶)")
+    assert "竞价封板基础率（手动入选）" in ln4 and "3 样本" in ln4
 
 
 def test_hygiene_auction_bidding_series_line():

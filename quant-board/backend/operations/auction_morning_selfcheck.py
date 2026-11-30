@@ -91,7 +91,7 @@ def _check_leader_selection(db: Any, date: str) -> dict:
     if not doc.get("frozenAt"):
         return {"state": "missing", "detail": "打标档缺/未冻结（查 label 重试 attemptHistory）"}
     sel = doc.get("selection") or {}
-    return {"state": "ok", "detail": f"slot={doc.get('slot')} frozenAt={doc.get('frozenAt')} pushN={sel.get('pushN')} unionN={sel.get('unionN')}"}
+    return {"state": "ok", "detail": f"slot={doc.get('slot')} frozenAt={doc.get('frozenAt')} sources={sel.get('sources')} unionN={sel.get('unionN')}"}
 
 
 def _check_open_check(db: Any, date: str) -> dict:

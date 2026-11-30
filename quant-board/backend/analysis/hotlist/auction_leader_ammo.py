@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """竞价龙头链 vA4 题集 + 叙事行（预登记 auction-leader-vA2-preregistration-20261114，
-基线 vA1）。选龙人群=竞价试盘强度单源板块前三（2026-11-28 用户裁决：KPL 推送源
-退出选股；2026-11-15 用户裁决移除韭研 T−1 龙序源）；身位题措辞
-「同板推送股」→「同板入选股」（B5 换代）。
+基线 vA1）。选龙人群=多源注册表并集（2026-11-30 用户裁决：手动/直播/机会三源
+共存、选股源注册表见 auction_selection_sources；硬编码资格门链退役——
+2026-11-15 试盘强度源、2026-11-28 推送源退出选股、韭研龙序源均转历史档）；
+身位题措辞「同板推送股」→「同板入选股」（B5 换代）。
 
 代际纪律：独立题集常量/独立 hash/独立 AMMO 戳（跨代不可比）；板块两题与催化硬度题
 **原文复用 v17**（import 不复制，单一事实源）；删除 leader_headroom /
@@ -28,7 +29,7 @@ from backend.analysis.hotlist.theme_leader_ammo import (
 )
 
 QUESTION_SET_VERSION_AUCTION_LEADER = "vA7"   # 2026-11-28 过程形态换代（预登记 auction-leader-vA7-process-shape-seat-retirement-20261128，用户裁决）：身位题退役（85 份已结算档 core/contested 差 4.6pp 且必引证据 0 在场）、trial_settlement_pattern 换 auction_process_shape（一字/非一字 72%/48% 主轴保留、时点轴退役）、封板题竞昨比改正+催化升档确证删除（soft_meme 73%>hard_fact 36% 反直觉）+偏离依据结构化小题 seal_deviation_basis。前版 vA6 = f945412269fd（跨代不可比）
-AMMO_VERSION_AUCTION_LEADER = "2026-11-30a"   # 盘前机会早知道栏目节接入（预登记 auction-article-column-preregistration-20261130，用户需求）：题材证据块增 include_article 可选节（KPL 文章栏目第 3 源，窗口/匹配口径同快讯，题面 hash 不动）。前版 2026-11-28b = B2 竞价事实行整理：试盘行只留委买额轨迹（成交/换手归竞价行单一事实源）+过程事实行按维度分组并给首帧→撮合差读数+板块归属行口径桥（推送概念/试盘板块/产业树各轨异名才出）。再前 2026-11-28a = vA7 同批：同板试盘对比行（roster 板内排位单源）+当日涨跌幅限制行+试盘行「撮合涨幅」正名（值自 2026-11-18c 起源=MBL 撮合冻结）+竞价链金额刻度统一（≥1亿 亿/否则 万，消 652万→0.07亿 误导）。更前 2026-11-19a = 竞价三字段单一投影层
+AMMO_VERSION_AUCTION_LEADER = "2026-11-30b"   # 多源选股换代（预登记 auction-leader-multi-source-selection-preregistration-20261130，用户裁决）：入选来源行（主来源徽章）+盘前机会早知道行（文章标题/时点/题材锚/个股说明）+基础率锚按主来源分桶（行带来源徽章）+口径桥增机会概念；「竞价强度入选」行随资格门链退役删除。前版 2026-11-30a = 盘前机会早知道栏目节接入（题材证据块 include_article 可选节，窗口/匹配口径同快讯，题面 hash 不动）。再前 2026-11-28b = B2 竞价事实行整理：试盘行只留委买额轨迹（成交/换手归竞价行单一事实源）+过程事实行按维度分组并给首帧→撮合差读数+板块归属行口径桥（推送概念/试盘板块/产业树各轨异名才出）。更前 2026-11-28a = vA7 同批：同板试盘对比行（板内排位单源）+当日涨跌幅限制行+试盘行「撮合涨幅」正名（值自 2026-11-18c 起源=MBL 撮合冻结）+竞价链金额刻度统一（≥1亿 亿/否则 万，消 652万→0.07亿 误导）。最早 2026-11-19a = 竞价三字段单一投影层
 
 # 板块级子集（原文复用 v17，一字不改）
 AUCTION_SECTOR_QUESTIONS = ("theme_speculation_depth", "theme_continuation")
@@ -188,7 +189,7 @@ def _auction_amount(v: Any) -> str | None:
 
 def price_limit_pct(code: Any) -> int | None:
     """当日涨跌幅限制（%）：688/30 开头（科创板/创业板）20、4/8 开头（北交所）30、
-    其余主板 10。ST 5% 不由代码段承载（选股资格链已剔 ST）。"""
+    其余主板 10。ST 证券 5% 档不由代码段承载（代码段判不出 ST 身份）。"""
     c = str(code or "").strip()[-6:]
     if not (len(c) == 6 and c.isdigit()):
         return None
@@ -208,8 +209,8 @@ def auction_limit_line(code: Any) -> str | None:
 def auction_trial_peer_line(strength: dict | None) -> str | None:
     """同板试盘对比行（试盘板块 root 口径）：板内撮合涨幅/成交额排位 + 板均值。
 
-    排位原料单一事实源 = trial_strength_roster（trialStrength 载荷
-    pctRank/pctBoardN/amtRank/amtBoardN/board/boardOpenMean/jjAmount）；
+    排位载荷单一事实源 = auction_leader_label._trial_peer_payloads（trialStrength
+    载荷 pctRank/pctBoardN/amtRank/amtBoardN/board/boardOpenMean/jjAmount）；
     旧冻结档无新字段 → None 整行缺席（fail-visible）。"""
     if not isinstance(strength, dict):
         return None
@@ -455,20 +456,28 @@ def auction_trial_line(trial: dict | None) -> str | None:
     return head + "：" + body
 
 
-def auction_trial_selection_line(strength: dict | None) -> str | None:
-    """竞价强度入选行（第三源 trial 龙头专属；纯数据事实，无判据指引）。
+def auction_opportunity_line(payload: dict | None,
+                             board_hint: str | None = None) -> str | None:
+    """盘前机会早知道行（机会源入选股专属；纯数据事实）。
 
-    strength = trialStrength 载荷（rank/pct0925）；任一缺 → None（整行缺席）。
-    rank = 当日入选名单内 peakRatio 全局升序序位（低 ratio=大单挂板型优先）。"""
-    if not isinstance(strength, dict):
+    payload = {title, ctimeHHMM, note}（机会源 sourcePayload 载荷；msgId 审计走
+    落库字段不进叙事）；board_hint = 正文题材锚名。分段缺席规则：标题/时点/题材
+    /说明各自缺位不出现（无占位符）；payload 缺或四段全缺 → None（整行缺席）。
+    """
+    if not isinstance(payload, dict):
         return None
-    rank = strength.get("rank")
-    if not isinstance(rank, int):
-        return None
-    pct = strength.get("pct0925")
-    if not isinstance(pct, (int, float)) or isinstance(pct, bool):
-        return None
-    return f"竞价强度入选：撮合 {pct:+g}%，全局升序第 {rank}"
+    title = str(payload.get("title") or "").strip()
+    hm = str(payload.get("ctimeHHMM") or "").strip()
+    note = str(payload.get("note") or "").strip()
+    concept = str(board_hint or "").strip()
+    head = "盘前机会早知道："
+    head += f"《{title}》" if title else ""
+    head += f"（{hm}）" if hm else ""
+    head += f"【{concept}】" if concept else ""
+    segs = [head] if (title or hm or concept) else []
+    if note:
+        segs.append(f"说明：{note}")
+    return "；".join(segs) if segs else None
 
 
 def auction_structure_line(facts: dict | None, *, prev_date: str) -> str | None:
@@ -521,11 +530,11 @@ def auction_board_structure_line(members: list[dict] | None, *,
     return seg
 
 
-def auction_base_rate_line(stats: dict | None) -> str | None:
+def auction_base_rate_line(stats: dict | None, bucket_badge: str | None = None) -> str | None:
     """竞价封板基础率锚行（程序直算滚动；无已结算样本 → None 整行缺席）。
 
-    锚人群=竞价强度单源（2026-11-28 裁决：推送源退出选股随队退役，历史推送
-    单源档与已退役韭研龙序档同不计入），人群构成段随双源退役一并撤除。
+    bucket_badge = 锚人群主来源徽章（手动/直播/机会/试盘强度）——按主来源分别
+    锚（多源选股预登记：个股档锚=同主来源已结算档）；None=合并全人群锚（板块档）。
     """
     if not isinstance(stats, dict):
         return None
@@ -533,7 +542,8 @@ def auction_base_rate_line(stats: dict | None) -> str | None:
     rate = stats.get("rate")
     if not isinstance(n, int) or n <= 0 or not isinstance(rate, (int, float)):
         return None
-    return (f"竞价封板基础率：历史竞价龙头当日封板率 {rate:.1f}%（{n} 样本，"
+    head = "竞价封板基础率" + (f"（{bucket_badge}入选）" if bucket_badge else "")
+    return (f"{head}：历史竞价龙头当日封板率 {rate:.1f}%（{n} 样本，"
             f"窗 {stats.get('start') or '?'}~{stats.get('end') or '?'}）")
 
 
@@ -541,9 +551,10 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
                                    leader_name: str, leader_code: str, board: str | None,
                                    push_line: str | None, bid_line: str | None,
                                    structure: str | None,
+                                   source_line: str | None = None,
+                                   opportunity_line: str | None = None,
                                    trial_line: str | None = None,
                                    bidding_series_line: str | None = None,
-                                   trial_selection: str | None = None,
                                    peer_line: str | None = None,
                                    limit_line: str | None = None,
                                    ladder_line: str | None = None,
@@ -558,18 +569,17 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
                                    lhb_facts_line: str | None = None,
                                    push_board: str | None = None,
                                    trial_board: str | None = None,
+                                   opportunity_board: str | None = None,
                                    industry_name: str | None = None,
                                    evidence_block: str) -> str:
     """个股级晨间叙事（顺序固定，便于逐字复现与回归比对）。
 
     板块归属行口径桥：归属板名外的同股异名各轨并列——push_board（KPL 推送的
     题材炒作概念，2026-11-13 裁决：板块归属取韭研板块名，推送概念作事实并列
-    披露）、trial_board（试盘板块 root 名，与 ABM 归属分轨）、industry_name
-    （产业树节点名）；各轨仅在与归属板名异名时出现（产业树名另与试盘板块名
-    去重），同名不占位。
-    2026-11-18a（用户裁决，广百案例审计 B 类）：`market_line` 参数删除——昨日盘面
-    事实行四题零消费且封板题①明令「不得凭整体行情乐观或悲观移动档位」（题材链
-    2026-11-17a 同款判例）；板块级叙事 build_auction_sector_narrative 不受影响。
+    披露）、trial_board（试盘板块 root 名，与 ABM 归属分轨）、opportunity_board
+    （盘前机会早知道正文题材锚名）、industry_name（产业树节点名）；各轨仅在
+    与归属板名异名时出现（产业树名另与试盘板块名去重），同名不占位。
+    source_line = 入选来源行（多源选股：主来源徽章在首，人群构成数据事实）。
     `popularity_rank_line` 接线（身位题证据清单/Top3 例外此前悬空）：与涨停原因行
     同源 reason_corpus，零新采集；None 不出行。
     """
@@ -582,14 +592,16 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
             bridges.append(f"竞价推送概念：{push_board}")
         if trial_board and trial_board != board:
             bridges.append(f"试盘板块：{trial_board}")
+        if opportunity_board and opportunity_board != board:
+            bridges.append(f"机会概念：{opportunity_board}")
         if industry_name and industry_name != board and industry_name != trial_board:
             bridges.append(f"产业树：{industry_name}")
         if bridges:
             belong += f"（{'；'.join(bridges)}）"
         lines.append(belong)
-    for ln in (push_line, limit_line, trial_line, bidding_series_line, trial_selection,
-               peer_line, bid_line, structure, ladder_line, base_rate,
-               sector_judgment, theme_heat_line, gene_line, reason_line,
+    for ln in (source_line, push_line, opportunity_line, limit_line, trial_line,
+               bidding_series_line, peer_line, bid_line, structure, ladder_line,
+               base_rate, sector_judgment, theme_heat_line, gene_line, reason_line,
                popularity_rank_line, notice_count_line, regulatory_line, lhb_facts_line):
         if ln:
             lines.append(ln)

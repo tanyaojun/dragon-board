@@ -333,6 +333,16 @@ MongoDB 正式字段使用 camelCase，保持 Dragon Board 和 QuantBoard API �
 
 - `{ backtestRunId: 1 }`
 
+`hotlist_jev_auction_leader_picks`（2026-11-30 多源选股）
+
+- unique `{ _id: 1 }`（_id=交易日 YYYY-MM-DD）
+- `{ updatedAt: -1 }`
+
+竞价龙头手动选股名单日档（`picks=[{code, name, pickedAt}]`）。单写者=pick/unpick 路由
+（`backend/api/hotlist_jev_auction_routes.py`）；label run 只读（注册表 manual provider
+消费 picks×试盘行）。选股源注册表与三源合同见
+`docs/hotlist-jev/auction-leader-multi-source-selection-preregistration-20261130.md`。
+
 `hotlist_sentiment`
 
 - unique `{ datasetId: 1, snapshotType: 1, tradingDate: 1 }`

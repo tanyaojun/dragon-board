@@ -25,8 +25,7 @@
 - start/end_time    = 观测首帧 ts / 竞价结束（2026-11-20 裁决：末帧≥09:25=撮合
   时刻 09:25:00，末帧<09:25=掉池时刻披露，_capped_end）
 - pctGap/pctLastTick = 掉池股末帧参考价与撮合终值落差量化（末帧撑价假象披露，
-  与 end_time 掉池披露互补）；peakFrame = 峰值额过程特征族（帧指纹硬剔层
-  判据原料，§18-§19）
+  与 end_time 掉池披露互补）
 - price/percent     = 末帧 price/pct（竞价观测值）
 - amt0920          = 09:20 撤单截止后首个观测帧的委买额（观测值；09:20 前无帧→
   None，不补 0；实时过程表「20分后委买额」列原料，2026-11-23 用户需求）
@@ -41,7 +40,7 @@
   （2026-11-20 单主链裁决：旧链 MBL冻结→bid冻结→序列末帧观测兜底
   legacy_fallback 双轨删除，红线 1）
 - universe = 序列内 zt_buy_amount>0 的股（委买额可见 ⊇ 试盘页宇宙，语义偏移
-  记录于 docs §7.9；roster 资格链见 auction_strength 头注）
+  记录于 docs §7.9）
 - bk_name = 同日 kpl_morning_bidding_raw col11 板块 join（2026-11-19 裁决 1+2 增
   纯库读回退链：同日 raw → 最近前日 raw 档 → 同日 pid8 bid lane plate；逐股源
   bkNameSrc 披露；板块归属主链靠 bk_name
@@ -62,7 +61,7 @@ COLLECTION_MBL_RAW = "kpl_morning_bidding_raw"
 
 
 def _f(v: Any) -> float | None:
-    """数值消毒（与 auction_strength.fnum 同口径：NaN/Inf → None，不伪装 0）。"""
+    """数值消毒（NaN/Inf → None，不伪装 0）。"""
     try:
         x = float(v)
     except (TypeError, ValueError):
@@ -151,44 +150,11 @@ def _amt0920(zl_seq: dict) -> float | None:
     return None
 
 
-def _peak_frame_features(zb_seq: list, amt_seq: dict) -> dict:
-    """峰值额过程特征族（2026-11-21 用户裁决：真旗/骗炮必须从竞价试盘
-    过程分开，§18 帧形态对照镇定）。全部 fail-visible None，本层只出原料，
-    门/排序/阈值待 20 日样本分组回测后裁决。
-
-    输入：zb_seq=帧级委买序列（hist，含 None 帧，与首末帧同源）；
-    amt_seq={hm: bidding_amount} 时间序（累计成交额）。
-    f1 首帧委买占比（后建板检测：002420-11-19 骗炮首帧仅峰 1%）
-    f2 单帧最大撤幅（瞬撤检测：002420-11-20 单帧 -95.6% vs 002771 平滑撤）
-    f3 尾段成交增量占比（末段抢筹；末两不同时刻帧；<2 帧 None）
-    f4 末委/成交比（挂吃平衡：1.0=挂多少吃多少承接虚 vs 高=封死/积压）
-    f5 撤后回升幅度（低点→末帧回升）"""
-    zb = [v for v in zb_seq if v is not None]
-    out = {"f1": None, "f2": None, "f3": None, "f4": None, "f5": None}
-    if not zb:
-        return out
-    peak = max(zb)
-    if peak > 0:
-        out["f1"] = zb[0] / peak * 100
-        out["f5"] = (zb[-1] - min(zb)) / min(zb) * 100 if min(zb) > 0 else None
-    drops = [(zb[i - 1] - zb[i]) / zb[i - 1] * 100 for i in range(1, len(zb))
-             if zb[i - 1] is not None and zb[i - 1] > 1e6 and zb[i] is not None]
-    if drops:
-        out["f2"] = max(drops)
-    # 显式时序排序（防重构引入乱序）
-    vals = sorted((hm, v) for hm, v in amt_seq.items() if v is not None)
-    if len(vals) >= 2 and vals[-1][1] > 0:
-        out["f3"] = (vals[-1][1] - vals[-2][1]) / vals[-1][1] * 100
-    if zb_seq and zb_seq[-1] is not None and vals and vals[-1][1] > 0:
-        out["f4"] = zb_seq[-1] / vals[-1][1]
-    return out
-
-
 def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], dict]:
     """序列档 → 试盘语义行（纯库读零外呼零写）。
 
     返回 (rows, state)：rows = dict[code→字段]（与历史试盘行同形，可直接
-    进 trial_strength_roster）；state 结构化透出缺席/降级原因（§4.0）。
+    进手动源人群宇宙与同板对比载荷）；state 结构化透出缺席/降级原因（§4.0）。
     """
     state: dict[str, Any] = {"state": "absent", "source": "kpl_bidding_series_derived"}
     try:
@@ -225,10 +191,9 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
     # 逐股有序委买额历史（first_add=首正增量；缺值帧不配对，不猜）
     hist: dict[str, list] = {}
     last_it: dict[str, dict] = {}   # 末帧原始行（real_float 不在 facts 白名单，直读）
-    # 过程观测时间线：pct/pctGap/pctLastTick、amt→peakFrame、zl→amt0920。
+    # 过程观测时间线：pct/pctGap/pctLastTick、zl→amt0920。
     # 同帧多页拼合同股重复条目后写覆盖（较新页快照）；hmss 字典序=时序。
     pct_tl: dict[str, dict] = {}
-    amt_tl: dict[str, dict] = {}
     zl_tl: dict[str, dict] = {}
     for t in ticks:
         _ts = t.get("ts")
@@ -245,9 +210,6 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
                     _pv = _f(it.get("bidding_pct"))
                     if _pv is not None:
                         pct_tl.setdefault(sid, {})[_hm] = _pv
-                    _av = _f(it.get("bidding_amount"))
-                    if _av is not None:
-                        amt_tl.setdefault(sid, {})[_hm] = _av
                     _zv = _f(it.get("zt_buy_amount"))
                     if _zv is not None:
                         zl_tl.setdefault(sid, {})[_hm] = _zv
@@ -379,7 +341,6 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
                           if a is not None and b is not None and b > a), None)
         if first_add is not None:
             first_add_n += 1
-        _zl_seq = zl_tl.get(code) or {}
         _pct_seq = pct_tl.get(code) or {}
         # 末帧 tick pct（pctGap 披露原料）：掉池股末帧参考价与撮合终值落差=
         # 「末帧撑价假象」量化，与 end_time 掉池披露互补；在池股（末帧≥09:25）
@@ -509,8 +470,6 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
             "last_amount": last_amount,
             "amt0920": _amt0920(zl_tl.get(code) or {}),
             "pctLastTick": pct_last,
-            # 峰值额过程特征族（帧指纹硬剔层判据原料，§18-§19）
-            "peakFrame": _peak_frame_features(h, amt_tl.get(code) or {}),
             "start_time": _hmss((first or {}).get("ts")),
             # 竞价结束（2026-11-20 用户裁决）：撮合在 09:25:00 结构性结束——末帧
             # 晚于撮合时刻=在池被观测至采集窗尾（[09:15,09:27) 3s 重请求，窗尾

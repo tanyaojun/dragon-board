@@ -1,14 +1,11 @@
 # -*- coding: utf-8 -*-
 """竞价龙头晨间投喂 runner（vA2，预登记 auction-leader-vA2-preregistration-20261114）。
 
-定位：每条投喂 = 当日竞价试盘强度板块前三出榜股（peakRatio 升序每板 top3，
-资格链见 auction_strength 头注；预登记 auction-leader-trial-strength-source-
-preregistration-20261115）。KPL 推送源已退出选股（2026-11-28 用户裁决：推送为
-KPL 编辑口径事实、非本链判据——仅存叙事推送行/直播归档/auctionPushState 披露），
-jiuyan T−1 涨停分组龙序源已退役（2026-11-15 用户裁决），两者仅历史档
-selectionSources/锚桶读取用；
-板块级 doc 判深度/延续（v12 A2 拆题同款）。09:26 挂链（9:25 竞价冻结 + archiver
-≤60s 轮询 lag），失败限次退避（scheduler 侧）。
+定位：每条投喂 = 当日选股源注册表并集人群（2026-11-30 用户裁决：手动/直播/机会
+三源共存、注册表见 auction_selection_sources，硬编码资格门链退役；历史档
+selectionSources——试盘强度/推送/韭研龙序——仅锚桶与徽章读取用）。板块级 doc
+判深度/延续（v12 A2 拆题同款）。09:26 挂链（9:25 竞价冻结 + archiver ≤60s
+轮询 lag），失败限次退避（scheduler 侧）。
 
 与题材龙头链关系：独立集合 `hotlist_jev_auction_leader_labels`、独立题集 vA2；
 复刻骨架（dry-run/estimate/confirm-budget/幂等/单只重跑/stdout 标记行）与语料读口
@@ -16,6 +13,7 @@ selectionSources/锚桶读取用；
 
 花 token 的口子只有一个：`_label_one` 里的 `_dispatch_jev`；`--dry-run`/`--estimate`
 全程零调用。真实开火必须 `--confirm-budget`（AGENTS §1.2-7）。
+跨进程互斥：Redis 实例锁 `auction-leader-label`（抢不到 → run_busy 结构化返回）。
 
 用法：
   ./.venv/Scripts/python.exe -m backend.operations.auction_leader_label --date 2026-11-13 --dry-run
@@ -50,16 +48,15 @@ from backend.analysis.hotlist.auction_leader_ammo import (
     auction_base_rate_line,
     auction_bid_line,
     auction_board_structure_line,
+    auction_opportunity_line,
     auction_push_line,
     auction_limit_line,
     auction_structure_line,
     auction_trial_line,
     auction_trial_peer_line,
-    auction_trial_selection_line,
     build_auction_leader_narrative,
     build_auction_sector_narrative,
 )
-from backend.analysis.hotlist.auction_strength import trial_strength_roster
 from backend.analysis.hotlist.jev_driver_ammo import DEFAULT_DATASET_ID
 from backend.services.kpl_ranking_service import (
     derive_bid_ratio_prev_vol,
@@ -85,6 +82,19 @@ from backend.operations.auction_bidding_facts import (
     _bid_line_state as _trio_line_state,
     apply_trio,
     resolve_bidding_trio)
+from backend.operations.auction_selection_sources import (
+    PICKS_COLLECTION,
+    SOURCE_JIUYAN_DRAGON,
+    SOURCE_MANUAL,
+    SOURCE_OPPORTUNITY,
+    SOURCE_PUSH,
+    SOURCE_TRIAL_STRENGTH,
+    badge_map,
+    collect_population,
+    load_picks,
+    primary_source,
+    selection_source_line,
+)
 from backend.operations.auction_trial_derive import derive_trial_rows_from_series
 from backend.operations.theme_leader_baseline import (day_leader_rows, sealed_and_info,
                                                       trading_dates)
@@ -118,10 +128,11 @@ logger = logging.getLogger(__name__)
 
 COLLECTION = "hotlist_jev_auction_leader_labels"
 # 当日人群冻结档（C，2026-11-19 裁决 D3）：晨间首跑成功执行后冻结 selection rows，
-# 当日重试直接以冻结 rows 为人群（板籍/来源/trialStrength 快照原样，不重算 union/排名，
-# 防数据修正致 per-board top1 漂移→加法漂移落新 doc）；派生字段（jj_percent/basis/
+# 当日重试直接以冻结 rows 为人群（板籍/来源/对比载荷快照原样，不重算并集，
+# 防数据修正致人群漂移→加法漂移落新 doc）；派生字段（jj_percent/basis/
 # ammo 等）重试照常取最新库值——人群冻结、数据新鲜。单写者=label run（§1.2-1）；
-# dry_run 不读不写；force 绕过（单股重跑可跑任意 code，披露 forcedOutsideSelection）。
+# dry_run 不读不写；force 绕过（单股重跑可跑任意 code，披露 forcedOutsideSelection）；
+# 冻结档只含 auto 源人群（manual 源单写者=pick/unpick 路由，不进冻结）。
 SELECTION_FREEZE_COLLECTION = "hotlist_jev_auction_leader_selections"
 # 重跑覆盖归档（2026-11-21 修复：11-20 晨间原版被 14:26/17:36 重跑覆盖不可审计）：
 # _label_one 全量覆写前旧档追加落 data/backups JSONL（每日一份，红线 4 对照数据
@@ -135,18 +146,9 @@ SAMPLE_ORIGIN_LIVE = "live"
 SAMPLE_ORIGIN_BACKFILL = "backfill"
 # 基础率锚窗起点（投产日；防 look-ahead 右边界=before 当日排除）
 BASE_RATE_START = "2026-11-13"
-SOURCE_PUSH = "auction_push"
-# 推送源已退役出选股（2026-11-28 用户裁决：KPL 编辑口径事实、非本链判据）；
-# 仅历史档 selectionSources/锚桶读取用
-SOURCE_JIUYAN_DRAGON = "jiuyan_dragon_t1"
-# 第三源=当前唯一选股源（2026-11-15 预登记 auction-leader-trial-strength-source；
-# 2026-11-28 裁决推送源退出选股后升为单源）：门链终态 §22（ST→MBL在池+
-# end_time≥09:25→板块均值→中热额档→jj地板→帧指纹四条→peakRatio 升序每板前三）；
-# 板块 T−1 涨停分组优先（ABM 同口径）
-SOURCE_TRIAL_STRENGTH = "auction_trial_strength"
 BOARD_SOURCE_TRIAL = "jiuyan_root_trial"
 # ABM 口径 trial：pickedBy 来自 T−1 涨停分组解析（与打标链同口径）；仅用于 peers
-# 同口径分桶——板块覆盖/判答注入不分口径（root 回退同建板块档）。
+# 同口径分桶（历史冻结档）——板块覆盖/判答注入不分口径（root 回退同建板块档）。
 _ABM_CALIBER_PICKED_BY = frozenset({"t1_group", "push_bridge", "group_size"})
 
 
@@ -156,19 +158,69 @@ def _is_abm_trial(r: dict) -> bool:
             and (r.get("boardMapping") or {}).get("pickedBy") in _ABM_CALIBER_PICKED_BY)
 
 
-def source_bucket(selection_sources: list | None) -> str:
-    """锚人群构成桶（互斥优先级）：auction_trial_strength（存活）>
-    auction_push（2026-11-28 裁决退役）> 退役 jiuyan。
+def _fnum(x: Any) -> float | None:
+    """数值消毒（NaN/Inf → None，不伪装 0；与 auction_trial_derive._f 同口径）。"""
+    import math
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
 
-    trial 桶 = 含竞价强度源的行（含历史双源重叠档）；推送单源/vA1 旧档无
-    selectionSources 均返回推送退役桶（锚不计入，vA4 jiuyan 同款）；
-    锚计算与 pilot eval 构成披露共用。"""
-    srcs = selection_sources or [SOURCE_PUSH]
-    if SOURCE_TRIAL_STRENGTH in srcs:
-        return SOURCE_TRIAL_STRENGTH
-    if SOURCE_PUSH in srcs:
-        return SOURCE_PUSH
-    return SOURCE_JIUYAN_DRAGON
+
+def _trial_peer_payloads(db: Any, date: str, trial_rows: dict, rows: list[dict],
+                         prev_date: str | None) -> dict[str, dict]:
+    """同板试盘对比行载荷（板内排位单源；无资格门——多源选股后选股与强度解耦，
+    本载荷只供叙事对比行与盘初确认观测面 lastAmount）。
+
+    板归属 = board_attribution 多归属（韭研粗桶单源）；排位池 = 当日全试盘行
+    （撮合涨幅 pct0925 / 竞价成交额 jj_amount 各自独立降序序位，并列取最小）；
+    缺值行不计入池（缺位披露，不烘 0）。rows 中无试盘行的 code 不产载荷。"""
+    from backend.services.jev.jiuyan_board import board_attribution, membership_boards
+    if not trial_rows or not rows:
+        return {}
+    attr = board_attribution(db, dict(trial_rows), date=prev_date or date)
+    pct_pool: dict[str, list[float]] = {}
+    amt_pool: dict[str, list[float]] = {}
+    member_n: dict[str, int] = {}
+    for c, raw in trial_rows.items():
+        c6 = str(c)[-6:]
+        p = _fnum((raw or {}).get("pct0925"))
+        ja = _fnum((raw or {}).get("jj_amount"))
+        boards = membership_boards(attr.get(c6, {}))
+        for b in boards:
+            member_n[b] = member_n.get(b, 0) + 1
+            if p is not None:
+                pct_pool.setdefault(b, []).append(p)
+            if ja is not None:
+                amt_pool.setdefault(b, []).append(ja)
+    pct_sorted = {b: sorted(v, reverse=True) for b, v in pct_pool.items()}
+    amt_sorted = {b: sorted(v, reverse=True) for b, v in amt_pool.items()}
+    out: dict[str, dict] = {}
+    for r in rows:
+        c6 = str(r.get("code") or "")[-6:]
+        raw = trial_rows.get(c6)
+        if raw is None:
+            continue
+        boards = membership_boards(attr.get(c6, {}))
+        board = boards[0] if boards else None
+        p = _fnum(raw.get("pct0925"))
+        ja = _fnum(raw.get("jj_amount"))
+        pp = pct_sorted.get(board) or []
+        aa = amt_sorted.get(board) or []
+        _mean = (sum(pct_pool[board]) / len(pct_pool[board])
+                 if board and pct_pool.get(board) else None)
+        out[c6] = {"board": board,
+                   "boardTrialN": member_n.get(board, 0),
+                   "pct0925": p,
+                   "pctRank": (pp.index(p) + 1) if p is not None and p in pp else None,
+                   "pctBoardN": len(pp),
+                   "jjAmount": ja,
+                   "amtRank": (aa.index(ja) + 1) if ja is not None and ja in aa else None,
+                   "amtBoardN": len(aa),
+                   "boardOpenMean": round(_mean, 4) if _mean is not None else None,
+                   "lastAmount": _fnum(raw.get("last_amount"))}
+    return out
 
 
 def _db():
@@ -206,13 +258,14 @@ def save_frozen_selection(db: Any, date: str, rows: list, selection: dict) -> di
         return {"state": f"save_failed:{type(exc).__name__}"}
 
 
-def auction_seal_base_rate(db: Any, before: str) -> dict | None:
+def auction_seal_base_rate(db: Any, before: str,
+                           bucket: str | None = None) -> dict | None:
     """竞价封板基础率锚（滚动直算，零 jev 零写入）：已结算竞价龙头当日封板率。
 
     人群：docKind=leader、status=ok、sampleOrigin=live、outcomeSealedToday 非空、
-    tradingDate ∈ [BASE_RATE_START, before)——排除当日及以后（防 look-ahead）；
-    锚人群=竞价强度单源（2026-11-28 裁决：推送源退出选股随队退役，推送单源
-    历史档与已退役 jiuyan 档同不计入）。
+    tradingDate ∈ [BASE_RATE_START, before)——排除当日及以后（防 look-ahead）。
+    bucket 给出时只计主来源=该源的档（多源选股预登记：按主来源分别锚，手动与
+    机会源积累后自动出现）；None = 合并全人群锚（板块档用）。
     无已结算行 → None（锚行整行缺席，封板题 confidence ≤0.6 规则承接）。
     """
     n = ok = 0
@@ -230,8 +283,8 @@ def auction_seal_base_rate(db: Any, before: str) -> dict | None:
         outcome = d.get("outcomeSealedToday")
         if outcome is None:
             continue
-        if source_bucket(d.get("selectionSources")) != SOURCE_TRIAL_STRENGTH:
-            continue   # 推送/jiuyan 退役桶历史档不计入锚（vA4 + 2026-11-28 裁决）
+        if bucket is not None and primary_source(d.get("selectionSources")) != bucket:
+            continue
         n += 1
         ok += 1 if outcome else 0
         dates.append(date)
@@ -239,6 +292,70 @@ def auction_seal_base_rate(db: Any, before: str) -> dict | None:
         return None
     return {"n": n, "rate": ok * 100.0 / n,
             "start": min(dates), "end": max(dates)}
+
+
+def _resolve_population_rows(db: Any, raw_rows: list[dict], bctx: dict,
+                             prev_date: str | None) -> list[dict]:
+    """注册表并集行 → 打标人群行（板籍解析 ABM 单源；名称补齐韭研股名字典）。
+
+    板籍 = 主来源线索走 ABM.resolve_leader_board（T−1 涨停分组优先，miss 回退
+    线索概念本身，boardSource 结构化留痕）；逐源线索分键保留（叙事口径桥：
+    pushBoard=推送概念 / opportunityBoard=文章题材锚）；对比载荷 last_amount 透传。
+    """
+    names: dict = {}
+    try:
+        from backend.services.jev.jiuyan_board import _bridge_maps
+        names = _bridge_maps(db).get("names") or {}
+    except Exception:  # noqa: BLE001 — 名称字典读失败不阻断（name 缺席披露）
+        names = {}
+    out: list[dict] = []
+    for r in raw_rows:
+        code = str(r.get("code") or "")[-6:]
+        if not code:
+            continue
+        srcs = [str(s) for s in (r.get("selectionSources") or []) if s]
+        prim = primary_source(srcs)
+        hints = r.get("hints") or {}
+        hint = hints.get(prim)
+        res = ABM.resolve_leader_board(bctx, code, hint)
+        push_payload = (r.get("sources") or {}).get(SOURCE_PUSH) or {}
+        out.append({"code": code,
+                    "name": r.get("name") or names.get(code),
+                    "board": res["board"],
+                    "pct": push_payload.get("pct"),
+                    "selectionSources": srcs,
+                    "primarySource": prim,
+                    "boardSource": res["boardSource"],
+                    "boardMapping": {"pickedBy": res["pickedBy"],
+                                     "candidates": res["candidates"],
+                                     "t1Final": res["t1Final"],
+                                     "t1Date": prev_date,
+                                     "sourceHint": hint,
+                                     "hintSource": prim if hint else None},
+                    "pushBoard": hints.get(SOURCE_PUSH),
+                    "opportunityBoard": hints.get(SOURCE_OPPORTUNITY),
+                    "sourcePayload": r.get("sources") or {},
+                    "last_amount": r.get("last_amount")})
+    return out
+
+
+# 跨进程互斥锁（晨跑 / pick 即时打标 / rerun 共用一把；TTL 覆盖 900s 子进程超时
+# + 余量）。Redis 不可用 fail-open（RedisInstanceLock 同语义）。
+_RUN_LOCK_NAME = "auction-leader-label"
+_RUN_LOCK_TTL_S = 960
+
+
+def _acquire_run_lock() -> Any | None:
+    """抢跨进程运行锁；抢不到返回 None（调用方 run_busy 结构化返回）。"""
+    try:
+        from backend.market_proxy.redis_client import get_hotlist_redis_client
+        from backend.snapshot_collector.instance_lock import RedisInstanceLock
+        lock = RedisInstanceLock(get_hotlist_redis_client(), _RUN_LOCK_NAME,
+                                 ttl_seconds=_RUN_LOCK_TTL_S)
+        return lock if lock.acquire() else None
+    except Exception:  # noqa: BLE001 — Redis 不可用 fail-open（不阻断晨跑）
+        logger.exception("auction leader run lock acquire failed（fail-open）")
+        return object()   # 占位锁对象：本地互斥语义由调度防重入承担
 
 
 def roster_for(db: Any, date: str, *, fetch_missing: bool = True) -> tuple[dict | None, dict]:
@@ -461,6 +578,11 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
         l2_fallback_date=prev_date, leader_expound_chars=1200, include_morning=True,
         include_flash=True, include_article=True)
     series_state: dict = {}
+    # 多源叙事行：入选来源（主来源徽章在首）+ 机会文章行（机会源载荷）；
+    # 锚按主来源分桶（无同源已结算样本 → None 整行缺席，置信度≤0.6 承接）
+    _prim = row.get("primarySource") or primary_source(row.get("selectionSources"))
+    _bucket_badge = badge_map().get(_prim)
+    opportunity_payload = (row.get("sourcePayload") or {}).get(SOURCE_OPPORTUNITY)
     # 2026-11-18a：涨停原因/热度排名共用条目（同源 reason_corpus，零新采集）
     reason_entries = reason_entries_for_leaders(rows, reason_corpus)
     narrative = build_auction_leader_narrative(
@@ -468,18 +590,21 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
         leader_name=str(row.get("name") or ""), leader_code=code, board=board,
         push_board=row.get("pushBoard"),
         trial_board=(trial_strength or {}).get("board"),
+        opportunity_board=row.get("opportunityBoard"),
         industry_name=(block.get("industry") or {}).get("name"),
+        source_line=selection_source_line(row.get("selectionSources")),
+        opportunity_line=auction_opportunity_line(opportunity_payload,
+                                                  board_hint=row.get("opportunityBoard")),
         push_line=None,   # 推送行由 run() 注入（全日共用 entries，个股级只列自身）
         bid_line=bid_line_txt,
         trial_line=auction_trial_line((trial or {}).get("row")),
         bidding_series_line=_bidding_series_line_for(db, date, code, series_state,
                                                      matched_pct=matched_pct),
-        trial_selection=auction_trial_selection_line(trial_strength),
         peer_line=auction_trial_peer_line(trial_strength),
         limit_line=auction_limit_line(code),
         structure=auction_structure_line(facts, prev_date=prev_date),
         ladder_line=_auction_ladder_line(t1_row, prev_date),
-        base_rate=auction_base_rate_line(base_rate_stats),
+        base_rate=auction_base_rate_line(base_rate_stats, bucket_badge=_bucket_badge),
         sector_judgment=sector_judgment_line(sector_judgment),
         theme_heat_line=theme_heat_line(theme_heat_entries_for_leaders(rows, heat_corpus)),
         gene_line=zt_gene_line(gene_entries_for_leaders(rows, gene_corpus)),
@@ -684,10 +809,15 @@ def _label_one(db, col, date: str, built: dict, *,
                "docKind": DOC_KIND_LEADER, "code": row["code"],
                "name": row.get("name"), "board": row.get("board"),
                "pushBoard": row.get("pushBoard"),
+               "opportunityBoard": row.get("opportunityBoard"),
                "boardSource": row.get("boardSource"),
                "boardMapping": row.get("boardMapping"),
                "selectionSources": row.get("selectionSources") or [SOURCE_PUSH],
-               # 第三源强度载荷（仅 trial 源股；读口/relay 徽章透传，旧档缺→None）
+               "primarySource": row.get("primarySource")
+               or primary_source(row.get("selectionSources")),
+               # 逐源载荷（机会文章 title/note 等；旧档缺 → {}）
+               "sourcePayload": row.get("sourcePayload") or {},
+               # 试盘对比载荷（板内排位；读口/relay 徽章透传，旧档缺→None）
                "trialStrength": row.get("trialStrength"),
                # 竞价涨幅=bid 通道真竞价值（bidding_pct）；实时涨幅=推送芯片 pct。
                # 2026-11-14 修复：旧版把推送实时 pct 误存为 auctionPct（读口对历史档 join 兜底）
@@ -772,29 +902,6 @@ def _label_one(db, col, date: str, built: dict, *,
 # （scheduler 日志前 200 字符可见）。
 _RUN_BUDGET_S = 40.0
 _MBL_FROZEN_FLOOR_HM = "09:26:00"
-# 09:25:40 硬闸门（2026-11-20 用户裁决任务 C）：终值到→终值口径出龙头；
-# 未到→过程口径榜（试盘强度）+显式「终值未到，X 只缺席」，不回退任何替代源。
-# 硬约束：竞价龙头 09:26 前选出 → 选择段不得晚于闸门；MBL 审计 join 预算受
-# 闸门时刻钳制（审计线程独立完成归档，parallel_pending 披露语义不变）。
-_TERMINAL_GATE_HM = "09:25:40"
-
-
-def _gate_deadline() -> Any:
-    from datetime import datetime as _dt, timedelta, timezone
-    now = _dt.now(timezone(timedelta(hours=8)))
-    h, m, s = (int(x) for x in _TERMINAL_GATE_HM.split(":"))
-    return now.replace(hour=h, minute=m, second=s, microsecond=0)
-
-
-def _seconds_until_terminal_gate() -> float:
-    from datetime import datetime as _dt, timedelta, timezone
-    now = _dt.now(timezone(timedelta(hours=8)))
-    return max(0.0, (_gate_deadline() - now).total_seconds())
-
-
-def _sleep_until_terminal_gate() -> None:
-    """睡到 09:25:40 硬闸门（CST）；已过则零睡。独立函数供测试 monkeypatch。"""
-    time.sleep(_seconds_until_terminal_gate())
 
 
 def _sleep_until_mbl_floor() -> None:
@@ -932,6 +1039,41 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         max_leaders: int | None = None, force: bool = False,
         codes: set[str] | None = None, dataset_id: str = DEFAULT_DATASET_ID,
         sample_origin: str | None = None) -> dict:
+    """当日晨间投喂主流程入口（跨进程互斥锁包装）。
+
+    真实开火路径（confirm_budget）与非 dry 写路径先抢 Redis 实例锁
+    `auction-leader-label`（晨跑 / pick 即时打标 / rerun 共用一把，防并发双写
+    冻结档与覆盖归档）；抢不到 → {ok: False, busy: True, skippedReason:
+    "run_busy"} 结构化返回，调用方（pick 路由/调度重试）择机重入。
+    dry_run 零副作用不进锁。锁 TTL 960s 覆盖子进程 900s 超时 + 余量；
+    Redis 不可用 fail-open（不阻断晨跑，本地互斥由调度防重入承担）。
+    """
+    if dry_run:
+        return _run_impl(date, dry_run=True, confirm_budget=confirm_budget,
+                         max_leaders=max_leaders, force=force, codes=codes,
+                         dataset_id=dataset_id, sample_origin=sample_origin)
+    lock: Any | None = None
+    try:
+        lock = _acquire_run_lock()
+        if lock is None:
+            return {"ok": False, "date": date, "busy": True,
+                    "skippedReason": "run_busy", "leaders": 0,
+                    "questionSetVersion": QUESTION_SET_VERSION_AUCTION_LEADER}
+        return _run_impl(date, dry_run=False, confirm_budget=confirm_budget,
+                         max_leaders=max_leaders, force=force, codes=codes,
+                         dataset_id=dataset_id, sample_origin=sample_origin)
+    finally:
+        if lock is not None:
+            try:
+                lock.release()
+            except Exception:  # noqa: BLE001 — 释放失败留痕（TTL 兜底过期）
+                logger.exception("auction leader run lock release failed")
+
+
+def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
+              max_leaders: int | None = None, force: bool = False,
+              codes: set[str] | None = None, dataset_id: str = DEFAULT_DATASET_ID,
+              sample_origin: str | None = None) -> dict:
     """当日晨间投喂主流程。dry_run 全程零 jev 调用零写入（含不补拉直播/不写归档）。
 
     sample_origin 缺省自动裁决：当日=live、历史日=backfill（防事后补跑混入 live 锚人群）；
@@ -959,56 +1101,30 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                                   daemon=True)
     ctx_thread.start()
     _ts = time.monotonic()
-    # 推送源已退出选股（2026-11-28 裁决）：仅语料推送行/直播归档/auctionPushState
-    # 披露；缺席不阻断选股（trial 单源），只降级叙事推送行
+    # 直播源投影（晨间补归档单点，1 次 HTTP/日预算）：人群并集（直播 provider 纯读）
+    # 与语料推送行共用一份投影；缺席不阻断选股（其余源照跑），只降级叙事推送行
     push, push_meta = roster_for(db, date, fetch_missing=not dry_run)
     timings["roster_s"] = round(time.monotonic() - _ts, 2)
     if push is None and not dry_run:
-        print(f"{date} 推送源缺席（{(push_meta or {}).get('reason') or 'unknown'}）"
-              "——推送行缺席披露，选股走竞价强度单源")
-    # C 冻结人群（2026-11-19 裁决 D3）：选择段前先读冻结档；有 → 直接以冻结 rows
-    # 为人群（板籍/来源/trialStrength 快照原样，不重算排名），推送缺席不再
-    # redefine 人群（只影响叙事注入，auctionPushState 披露）。
-    # 单股重跑（codes+force，2026-11-30 用户裁决恢复盘后重跑）同样以冻结人群为
-    # 人群源：盘后重算出榜会拿终值数据重排人群——000158 11-27 16:20 重跑长出
-    # trial 标签案；全日 force（无 codes）仍绕过（有意重建）；dry_run 不读不写。
-    frozen_doc: dict | None = None
-    freeze_state: dict = {"state": "skipped_dry_run" if dry_run else "absent"}
-    if not dry_run and (not force or codes):
-        frozen_doc, freeze_state = load_frozen_selection(db, date)
-    selection: dict = {}
-    population_rows: list[dict] = []
-    if frozen_doc is not None:
-        rows = [dict(r) for r in (frozen_doc.get("rows") or [])]
-        selection = {**(frozen_doc.get("selection") or {}),
-                     "selectionFrozen": True, "frozenAt": frozen_doc.get("frozenAt")}
-        population_rows = list(rows)
-        if codes:
-            rows = [r for r in rows if r["code"] in codes]
-    # 试盘源（2026-11-17 正名，用户裁决）：**主链 = KPL socket 官方推送序列**
-    # （pid=8 竞价池实时页，下方 trial_rows_from_series 即官方序列的试盘行加工层，
-    # 主链一环）。WzsLinker（第三方非官方代理，11-16 实证故障）**已退役出链**：
-    # 判据链零依赖；auction_trial_raw 已于 2026-11-18 整集合退役（§7.17，归档 backups）。
-    # 竞价列表真源头直采（2026-11-16 MITM 定案合同：kaipanla.com MorningBiddingList
-    # Type=4 PidType=0；与试盘 fetch 同窗一次，冻结态全量快照落 kpl_morning_bidding_raw）
-    trial_state: dict = {"state": "skipped_dry_run" if dry_run else "skipped_out_of_window"}
-    trial_rows: dict = {}
-    # 第三源自建派生（2026-11-16 item11：官方 socket 序列派生试盘字段，WzsLinker
-    # 退役第一步）：序列档有委买额数据即用，零 WzsLinker 外呼（红线 9 预算）；
-    # 纯库读，dry-run 亦可用（与 archive 回读同语义）
+        print(f"{date} 直播源缺席（{(push_meta or {}).get('reason') or 'unknown'}）"
+              "——推送行缺席披露，直播源人群缺席")
+    # 试盘行（2026-11-17 正名，用户裁决）：**主链 = KPL socket 官方推送序列**
+    # （pid=8 竞价池实时页，trial_rows_from_series 即官方序列的试盘行加工层）。
+    # 多源后试盘行不再是选股源：手动源人群宇宙（picks×试盘行）与同板试盘对比
+    # 载荷共用一份派生行；纯库读，dry-run 亦可用。
     _ts = time.monotonic()
     try:
         derived_rows, derived_state = derive_trial_rows_from_series(db, date)
     except Exception as exc:  # noqa: BLE001 派生失败不阻断（fail-visible 留痕）
         derived_rows, derived_state = {}, {"state": f"derive_failed:{type(exc).__name__}"}
     timings["derive_s"] = round(time.monotonic() - _ts, 2)
+    trial_state: dict = {"state": "skipped_dry_run" if dry_run else "skipped_out_of_window"}
+    trial_rows: dict = {}
     if derived_rows:
         trial_rows = derived_rows
         trial_state = derived_state
     elif str(derived_state.get("state") or "").startswith("derive_failed"):
         trial_state = derived_state   # 派生异常留痕不丢（无回退后唯一审计面）
-    # 2026-11-18 raw 退役（§7.17）：无历史档回退；序列缺席 → 选股人群整源缺席
-    # （fail-visible，不兜底选龙）
     # 2026-11-13 用户裁决（二次修订）：板块归属取 jiuyan 打标链 **T−1 涨停分组**
     # 板块名（产业树成分反查映射不上，作废）；无命中回退推送概念 + boardSource 留痕
     _ts = time.monotonic()
@@ -1024,97 +1140,112 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     streak_map = ctx_holder["streak_map"]
     lanes = ctx_holder["lanes"]
     forced_outside: list[str] | None = None
-    trows: list[dict] = []
-    # 窗内人群外补标回退当日重算（09:25-09:30 数据仍处竞价冻结态，无终值泄漏）；
-    # 窗外人群外 code 不回退（rows 过滤后空 → no_leaders skip + 披露，路由层已先行拒绝）。
-    # 回退时 selection 一并复位（上段冻结分支已注入 selectionFrozen/frozenAt 键，
-    # 不复位则重算结果误标冻结）
-    if frozen_doc is not None and codes and _in_auction_window():
-        _have = {str(r.get("code")) for r in (frozen_doc.get("rows") or [])}
-        if set(codes) - _have:
-            frozen_doc = None
-            selection = {}
-    if frozen_doc is None:
-        # 选龙人群=竞价强度单源（2026-11-28 裁决）。09:25:40 硬闸门（2026-11-20
-        # 任务 C）：窗内首跑睡到闸门再判口径；终值到（derive open0925TerminalN>0
-        # =matched 终值链覆盖在场；实时/过程口径源 tencent_live/series_last 不计）
-        # →终值口径榜；未到→过程口径榜（试盘强度，pid8 过程量）+显式缺席披露，
-        # 不回退替代源。dry_run/历史重跑不睡（纯库读 matched 判口径，确定性）。
-        if not dry_run and _in_auction_window():
-            _sleep_until_terminal_gate()
-        _covered = int(trial_state.get("open0925TerminalN") or 0)
-        caliber = "terminal" if _covered > 0 else "process"
-        if _covered > 0:
-            gate_state = {"state": "terminal_arrived", "coveredN": _covered,
-                          "absentN": max(0, len(trial_rows) - _covered)}
+    # ── 人群相（多源注册表，2026-11-30 用户裁决）：手动/直播/机会并集 ──
+    # C 冻结人群（2026-11-19 裁决 D3）：冻结命中 → 冻结 rows 为人群（板籍/来源/
+    # 对比载荷快照原样，不重算并集）；codes 请求含冻结外 code → 注册表按 codes
+    # 现算补入（不写冻结档，selection.extendedCodes 披露）。全日 force（无 codes）
+    # 绕过冻结有意重建；dry_run 不读不写。
+    frozen_doc: dict | None = None
+    freeze_state: dict = {"state": "skipped_dry_run" if dry_run else "absent"}
+    if not dry_run and (not force or codes):
+        frozen_doc, freeze_state = load_frozen_selection(db, date)
+    selection: dict = {}
+    population_rows: list[dict] = []
+    rows: list[dict] = []
+    source_states: dict = {}
+    reg_ctx = {"trial_rows": trial_rows, "dry_run": dry_run}
+    if frozen_doc is not None:
+        frozen_rows = [dict(r) for r in (frozen_doc.get("rows") or [])]
+        selection = {**(frozen_doc.get("selection") or {}),
+                     "selectionFrozen": True, "frozenAt": frozen_doc.get("frozenAt")}
+        source_states = dict((frozen_doc.get("selection") or {}).get("sourceStates") or {})
+        population_rows = list(frozen_rows)
+        if codes:
+            rows = [r for r in frozen_rows if r["code"] in codes]
+            outside = sorted(set(codes) - {r["code"] for r in rows})
+            if outside:
+                extra_raw, extra_states = collect_population(
+                    db, date, ctx=reg_ctx, codes=set(outside))
+                extra_rows = _resolve_population_rows(db, extra_raw, bctx, prev_date)
+                population_rows = population_rows + extra_rows
+                rows = rows + extra_rows
+                selection["extendedCodes"] = outside
+                selection["extendedStates"] = extra_states
+                # 扩展行落档 corpusState.sourceStates 取当场逐源态（旧冻结态仅
+                # 覆盖冻结人群；合并以当场为准，缺源如实披露）
+                source_states = {**source_states, **extra_states}
         else:
-            gate_state = {"state": "terminal_absent", "coveredN": 0,
-                          "absentN": len(trial_rows),
-                          "note": f"终值未到，{len(trial_rows)} 只缺席"
-                                  "（过程口径出榜，不回退替代源）"}
-        if dry_run:
-            gate_state["state"] = "dry_run_" + gate_state["state"]
-        selection["caliber"] = caliber
-        selection["terminalGate"] = gate_state
-        # 第三源选龙（与读口共用 trial_strength_roster 单一实现；资格链见
-        # auction_strength 头注；全局软上限已拆除 2026-11-28，出榜=每板前三之和）
-        try:
-            trows, tstate = trial_strength_roster(db, date, trial_rows, caliber=caliber)
-        except Exception as exc:  # noqa: BLE001 — roster 失败不静默（当日无选股人群）
-            print(f"{date} 第三源 roster 计算失败：{exc}——当日无选股人群（fail-visible）")
-            trows, tstate = [], {"state": "absent",
-                                 "reason": f"roster_failed:{type(exc).__name__}: {exc}"}
-        selection["trialN"] = len(trows)
-        if not trows:
-            # 第三源整源缺席/零合格（fail-visible；缺席不冻结——瞬态缺档重试自愈）
-            timings["total_s"] = round(time.monotonic() - _t0, 2)   # 早退也报全程耗时（review nit）
+            rows = list(frozen_rows)
+            # 冻结命中全日跑收尾补投（与 fresh 分支同语义）：picks − 冻结人群
+            # → codes 限定收集即时入列（不写冻结档；pick 路由 pending 的
+            # 「交晨跑/重试自愈」承诺由本分支承接，防补投缺口）
+            pick_codes_f = sorted({str(p.get("code") or "")[-6:]
+                                   for p in load_picks(db, date)}
+                                  - {r["code"] for r in rows})
+            if pick_codes_f:
+                mraw_f, mstates_f = collect_population(db, date, ctx=reg_ctx,
+                                                       codes=set(pick_codes_f))
+                manual_rows_f = _resolve_population_rows(db, mraw_f, bctx, prev_date)
+                population_rows = population_rows + manual_rows_f
+                rows = rows + manual_rows_f
+                selection["manualPicks"] = pick_codes_f
+                selection["manualStates"] = mstates_f
+                source_states = {**source_states, **mstates_f}
+    else:
+        raw_rows, source_states = collect_population(db, date, ctx=reg_ctx)
+        auto_rows: list[dict] = []
+        if raw_rows:
+            auto_rows = _resolve_population_rows(db, raw_rows, bctx, prev_date)
+        # 手动补投（全量跑收尾语义）：picks − auto 人群 → codes 限定收集即时入列
+        # （manual 源 kind=manual 仅 codes 给出时参与；不进冻结档，单写者=pick 路由；
+        # auto 源全缺席日 picks 仍独立成人群——三源之一，不因其余源缺席被吞）
+        pick_codes = sorted({str(p.get("code") or "")[-6:]
+                             for p in (load_picks(db, date) if not dry_run else [])}
+                            - {r["code"] for r in auto_rows})
+        manual_rows: list[dict] = []
+        if pick_codes:
+            mraw, mstates = collect_population(db, date, ctx=reg_ctx,
+                                               codes=set(pick_codes))
+            manual_rows = _resolve_population_rows(db, mraw, bctx, prev_date)
+            selection["manualPicks"] = pick_codes
+            selection["manualStates"] = mstates
+        if not raw_rows and not manual_rows:
+            # 三注册源整缺席且 picks 无可入列（fail-visible；缺席不冻结——瞬态缺档重试自愈）
+            timings["total_s"] = round(time.monotonic() - _t0, 2)
             return {"ok": True, "date": date, "timings": timings, "leaders": 0,
-                    "skippedReason": "auction_trial_absent", "selection": selection,
-                    "trialStrengthState": tstate,
+                    "skippedReason": "selection_absent",
+                    "selection": {"sourceStates": source_states},
+                    "sourceStates": source_states,
                     "selectionFrozen": False, "freezeState": freeze_state,
                     **({"dryRun": True} if dry_run else {})}
-        # 2026-11-24 用户裁决（§22）：第三源板块与打标链同口径——T−1 涨停分组优先
-        # （ABM 单源，2026-11-13 裁决涨停分组名=证据层单一口径）；miss 回退 root
-        # 映射板并留痕。001266 11-24 root 桥 AI应用→AI影视 误挂、T−1 分组物理AI 反例裁决。
-        rows = []
-        for tr in trows:
-            _bres = ABM.resolve_leader_board(bctx, tr["code"], tr["board"])
-            rows.append({"code": tr["code"], "name": tr.get("name"),
-                         "board": _bres["board"], "pct": None, "pushBoard": None,
-                         "selectionSources": [SOURCE_TRIAL_STRENGTH],
-                         "boardSource": BOARD_SOURCE_TRIAL,
-                         "boardMapping": {"pickedBy": _bres["pickedBy"],
-                                          "candidates": _bres["candidates"],
-                                          "t1Final": _bres["t1Final"],
-                                          "t1Date": prev_date,
-                                          "rootBoard": tr["board"],
-                                          "rootCandidates": [
-                                              {"name": tr["board"],
-                                               "n": tr["trialStrength"]["boardTrialN"]}]},
-                         "trialStrength": tr["trialStrength"]})
-        # 非题材行政桶剔除（人群已无推送源股，全人群适用；行政桶不入选股人群）
-        excluded = [r for r in rows if r["board"] and digest.is_not_a_theme(r["board"])]
-        if excluded:
-            print(f"{date} 排除非题材行政桶 {len(excluded)} 只（{'、'.join(sorted({r['board'] for r in excluded}))}）——仅日志留痕")
-            rows = [r for r in rows if not (r.get("boardSource") == BOARD_SOURCE_TRIAL
-                                            and r["board"]
-                                            and digest.is_not_a_theme(r["board"]))]
-        population_rows = list(rows)
+        population_rows = auto_rows + manual_rows
+        rows = list(population_rows)
         if codes:
             rows = [r for r in rows if r["code"] in codes]
-        rows.sort(key=lambda r: (str(r.get("board") or ""), -(r.get("pct") or 0)))
-        selection["unionN"] = len(rows)
-        if codes is None and not dry_run:
-            # C 冻结快照（首跑即冻结；codes 单股重跑不写冻结档）：
-            # 选择后立即冻结（先于 jev 叙事标注）——硬约束龙头 09:26 前选出；
-            # force/load_failed 不覆写（单写者语义与原晚冻结一致）。
-            # 零龙头日也冻结（评审 2026-11-21 P2-3）：空 rows 零入选是合法计算
-            # 结果应落库（§3.1），读口 selection_out 空行也透传。
-            if not force and freeze_state.get("state") == "absent":
-                freeze_state = save_frozen_selection(
-                    db, date, [dict(r) for r in rows], dict(selection))
-    else:
-        trows, tstate = [], {"state": "selection_frozen"}
+        # 人群构成披露 + C 冻结快照（首跑即冻结，先于 jev 叙事标注；只含 auto
+        # 人群；force/load_failed/codes 不覆写，单写者=label run 全日跑）。
+        # 零 auto 人群日不冻结（picks 补投名单独立单写者，重试自愈 auto 源）。
+        selection["sources"] = {}
+        for r in auto_rows:
+            for s in r.get("selectionSources") or []:
+                selection["sources"][s] = selection["sources"].get(s, 0) + 1
+        selection["unionN"] = len(auto_rows)
+        selection["sourceStates"] = source_states
+        if codes is None and not dry_run and not force and auto_rows \
+                and freeze_state.get("state") == "absent":
+            freeze_state = save_frozen_selection(
+                db, date, [dict(r) for r in auto_rows], dict(selection))
+    # 同板试盘对比载荷（板内排位单源，无资格门）：新式行（无 trialStrength）
+    # 补载荷；历史冻结档 trialStrength 快照原样（不重算）；冻结时缺席的载荷
+    # 重试按当时库值自愈补齐
+    need_peer = [r for r in population_rows
+                 if r.get("trialStrength") is None
+                 and str(r.get("code")) in trial_rows]
+    peer_map = _trial_peer_payloads(db, date, trial_rows, need_peer, prev_date)
+    for r in population_rows:
+        if r.get("trialStrength") is None and peer_map.get(str(r.get("code"))):
+            r["trialStrength"] = peer_map[str(r.get("code"))]
+    rows.sort(key=lambda r: (str(r.get("board") or ""), str(r.get("code"))))
     if force and codes:
         # C：force 不受冻结限制；未命中人群的 code 如实披露
         have = {r["code"] for r in rows}
@@ -1122,7 +1253,7 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     if not rows:
         return {"ok": True, "date": date, "timings": timings, "leaders": 0,
                 "skippedReason": "no_leaders", "selection": selection,
-                "trialStrengthState": tstate,
+                "sourceStates": source_states,
                 "selectionFrozen": frozen_doc is not None,
                 "freezeState": freeze_state, "forcedOutsideSelection": forced_outside}
     # 竞昨比原料（腾讯日K，按日 12h 缓存与页面共享；≤入选股数/日、
@@ -1200,7 +1331,18 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     reg_corpus = (fetch_regulatory_corpus(db, prev_date) if prev_date
                   else {"byCode": {}, "laneOk": False, "reason": "no_prev_date", "states": {}})
     lhb_facts = ctx_holder.get("lhb_facts")   # bundle 线程并行取回；失败已结构化降级
+    # 基础率锚（多源分桶，2026-11-30 预登记）：板块档=合并全人群锚；个股档=按
+    # 主来源分别锚（distinct bucket 一次直算缓存）。手动/机会源起步无同源已结算
+    # 样本 → 锚缺席（封板题 confidence ≤0.6 规则承接），积累后自动出现。
     base_rate_stats = auction_seal_base_rate(db, before=date)
+    anchor_cache: dict[str, dict | None] = {}
+
+    def _anchor_for(row: dict) -> dict | None:
+        b = row.get("primarySource") or primary_source(row.get("selectionSources"))
+        if b not in anchor_cache:
+            anchor_cache[b] = auction_seal_base_rate(db, before=date, bucket=b)
+        return anchor_cache[b]
+
     push_entries = (push or {}).get("entries") or []
     by_board: dict[str, list[dict]] = {}
     by_board_trial: dict[str, list[dict]] = {}
@@ -1275,7 +1417,7 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                           lanes=lanes, gene_corpus=gene_corpus,
                           notice_corpus=notice_corpus, heat_corpus=heat_corpus,
                           reason_corpus=reason_corpus, lhb_facts=lhb_facts,
-                          base_rate_stats=base_rate_stats,
+                          base_rate_stats=_anchor_for(r),
                           basis_map=basis_map, basis_state=basis_state,
                           bid_supplement=bid_supplement,
                           sector_judgment=sector_answers.get(board),
@@ -1283,7 +1425,7 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                           prev_cross=prev_cross, streak_map=streak_map,
                           trial=trial, reg_corpus=reg_corpus,
                           mbl_state=mbl_state,
-                          trial_strength=r.get("trialStrength") if is_trial else None)
+                          trial_strength=r.get("trialStrength"))
         if (rerun_doc and rerun_doc.get("narrative")
                 and is_morning_original(rerun_doc, date)):
             built["narrative"] = rerun_doc["narrative"]
@@ -1304,9 +1446,9 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                 built["corpusState"]["trialState"] = (
                     {**trial_state, "state": "no_row"}
                     if trial_state.get("state") == "ok" else trial_state)
-            # 第三源选龙账（mapped/unmapped/selected/frameGateHits）随档落库：
-            # 原仅随 run() 返回值透传、历史不可追溯（2026-11-16 复盘代办⑤）
-            built["corpusState"]["trialStrengthState"] = tstate
+            # 选股源注册表逐源状态（缺席/降级原因）随档落库：原仅随 run() 返回值
+            # 透传、历史不可追溯（2026-11-16 复盘代办⑤同款纪律）
+            built["corpusState"]["sourceStates"] = source_states
         built["auctionPushState"] = {"source": push_meta.get("source"),
                                      "entryN": len(push_entries),
                                      "reason": push_meta.get("reason")}
@@ -1333,7 +1475,7 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             print(b["narrative"])
         return {"ok": True, "date": date, "timings": timings, "dryRun": True,
                 "leaders": len(todo), "docs": len(built_all), "estimatedTokens": est,
-                "selection": selection, "trialStrengthState": tstate,
+                "selection": selection, "sourceStates": source_states,
                 "selectionFrozen": frozen_doc is not None,
                 "freezeState": freeze_state, "forcedOutsideSelection": forced_outside}
     if not confirm_budget:
@@ -1403,7 +1545,7 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
               "leaderDispatched": leader_dispatched_n, "degraded": degraded_n,
               "tokensUsed": tokens,
               "estimatedTokensBudgetGuard": est,
-              "selection": selection, "trialStrengthState": tstate,
+              "selection": selection, "sourceStates": source_states,
               "questionSetVersion": QUESTION_SET_VERSION_AUCTION_LEADER,
               "selectionFrozen": selection_frozen, "freezeState": freeze_state,
               "forcedOutsideSelection": forced_outside,

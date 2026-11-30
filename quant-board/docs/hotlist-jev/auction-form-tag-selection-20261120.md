@@ -1,6 +1,7 @@
 > **【已作废 2026-11-26】** 本方案（form_tag 三分类选股判据）经用户裁决整体退役
 > （判据机、形态披露字段、甜区门、温度计残留一并退役，含 2026-11-21 曾回退的
-> 旧门链口径）。现行选龙合同见 `backend/analysis/hotlist/auction_strength.py` 头注。
+> 旧门链口径）。资格门链亦已整体退役（多源选股 2026-11-30 用户裁决，现行合同见
+> `auction-leader-multi-source-selection-preregistration-20261130.md`）。
 > 本文保留为历史档案，不再更新。
 
 # 竞价龙头判据重写：form_tag 形态三分类（2026-11-20 晚用户裁决）

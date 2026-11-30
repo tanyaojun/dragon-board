@@ -88,13 +88,15 @@ def _tencent_snapshot(codes: list[str]) -> dict[str, Any]:
 
 
 def _candidates(db: Any, date: str) -> tuple[list[dict], str]:
-    """候选=当日 roster 出榜股（≤MAX_CANDIDATES）。
+    """候选=当日多源选股人群（≤MAX_CANDIDATES）。
 
-    主源=冻结 selection 档（label run 单写者，人群已冻结）；缺档回退=roster
-    纯库读重算（load_trial_rows + trial_strength_roster 同读口单实现，零外呼）。
-    观测面=全部出榜行（2026-11-21 起不按形态筛）。
+    主源=冻结 selection 档（label run 单写者，auto 人群已冻结）∪ picks 日档
+    （手动源不进冻结档，须并入才入盘初观测面）；冻结缺档回退=当日龙头档
+    （labels ok）∪ picks，纯库读零外呼。
+    观测面=全部人群行（2026-11-21 起不按形态筛）。
     返回 ([{code, last_amount}], source)；无候选 → ([], reason)。
     """
+    from backend.operations.auction_leader_label import COLLECTION as LBL_COL
     from backend.operations.auction_leader_label import load_frozen_selection
     rows: list[dict] = []
     src = "frozen_selection"
@@ -102,19 +104,23 @@ def _candidates(db: Any, date: str) -> tuple[list[dict], str]:
     if fz:
         rows = fz.get("rows") or []
     else:
-        src = "roster_recompute"
-        from backend.analysis.hotlist.auction_strength import trial_strength_roster
-        from backend.operations.auction_trial_derive import load_trial_rows
-        trial_rows, tstate = load_trial_rows(db, date)
-        if not trial_rows:
-            return [], "no_trial_rows"
-        cal = ("terminal" if int(tstate.get("open0925TerminalN") or 0) > 0
-               else "process")
-        rows, _rs = trial_strength_roster(db, date, trial_rows, caliber=cal)
+        src = "labels_and_picks"
+        rows = [d for d in db[LBL_COL].find(
+            {"tradingDate": date, "docKind": "leader", "status": "ok"}) if d.get("code")]
+    # picks 并入两分支共用（手动股无试盘对比载荷 → last_amount 缺席如实观测）
+    try:
+        from backend.operations.auction_selection_sources import load_picks
+        have = {str(r.get("code")) for r in rows}
+        rows = rows + [{"code": str(p.get("code") or "")[-6:], "name": p.get("name"),
+                        "trialStrength": None, "last_amount": None}
+                       for p in load_picks(db, date)
+                       if str(p.get("code") or "")[-6:] not in have]
+    except Exception:  # noqa: BLE001 — picks 读失败不阻断候选（已有冻结/labels 行）
+        pass
     out: list[dict] = []
     for r in rows:
         ts = r.get("trialStrength") or {}
-        # 观测面=全部出榜行，不按形态筛
+        # 观测面=全部人群行，不按形态筛
         c6 = str(r.get("code") or "")[-6:]
         if not c6:
             continue

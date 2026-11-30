@@ -237,12 +237,9 @@ def test_matched_morning_slot_constants_contract():
 
 
 def test_matched_gate_slot_constants_contract():
-    """2026-11-20 任务 A/C：09:25:35 闸门槽先于 09:25:40 硬闸门供给终值；
-    闸门时刻常量与 label 层一致（龙头 09:26 前选出硬约束）。"""
+    """09:25:35 闸门槽先于 09:26 晨盘槽供给终值（撮合终值档先于试盘读窗冻结）。"""
     assert S._AUCTION_MATCHED_GATE_AT == datetime.time(9, 25, 35)
     assert S._AUCTION_MATCHED_GATE_AT < S._AUCTION_MATCHED_MORNING_AT
-    from backend.operations import auction_leader_label as L
-    assert L._TERMINAL_GATE_HM == "09:25:40"
 
 
 def test_mbl_frozen_floor_contract():
@@ -272,7 +269,7 @@ def test_c_first_run_writes_freeze_doc(env):
     doc = db[FREEZE_COL].docs[DATE]
     assert doc["slot"] == "s0925" and doc["frozenAt"] and doc["unionN"] >= 1
     assert [r["code"] for r in doc["rows"]] == ["603135"]
-    assert doc["rows"][0]["selectionSources"] == ["auction_trial_strength"]
+    assert doc["rows"][0]["selectionSources"] == ["auction_push"]
 
 
 def test_c_frozen_rows_survive_underlying_drift(env):

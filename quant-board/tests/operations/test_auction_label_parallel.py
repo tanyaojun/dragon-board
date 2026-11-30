@@ -33,7 +33,6 @@ def env(monkeypatch):
     # 并行相专项：窗内 + MBL/腾讯假件（防墙钟真连上游）
     monkeypatch.setattr(L, "_in_auction_window", lambda: True)
     monkeypatch.setattr(L, "_sleep_until_mbl_floor", lambda: None)
-    monkeypatch.setattr(L, "_sleep_until_terminal_gate", lambda: None)  # 墙钟护栏
     monkeypatch.setattr(L, "collect_auction_bidding_direct",
                         lambda db, date: {"state": "ok", "n_rows": 1})
     monkeypatch.setattr(L, "get_auction_snapshot_tencent",
@@ -160,12 +159,13 @@ def test_mbl_join_budget_parallel_pending(env, monkeypatch):
                for d in db[L.COLLECTION].docs.values())
 
 
-def test_trial_absent_early_return_has_total_s(env, monkeypatch):
-    """trial 整源缺席早退（人群=trial 单源，2026-11-28 裁决）也报全程耗时（review nit）。"""
+def test_selection_absent_early_return_has_total_s(env, monkeypatch):
+    """注册源整缺席早退（多源选股，2026-11-30 裁决）也报全程耗时（review nit）。"""
     db, calls = env
-    monkeypatch.setattr(L, "trial_strength_roster", _T._REAL_ROSTER)
+    db["kpl_live_daily"].docs[DATE]["auctionPush"]["stocks"] = []
+    db["kpl_live_daily"].docs[DATE]["auctionPush"]["entries"] = []
     res = L.run(DATE, confirm_budget=True)
-    assert res["ok"] and res["skippedReason"] == "auction_trial_absent"
+    assert res["ok"] and res["skippedReason"] == "selection_absent"
     assert res["timings"]["total_s"] >= 0, "早退路径也报全程耗时（review nit）"
 
 

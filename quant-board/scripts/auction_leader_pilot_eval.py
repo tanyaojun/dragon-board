@@ -22,7 +22,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.operations.auction_leader_label import (  # noqa: E402
-    COLLECTION, auction_seal_base_rate, source_bucket)
+    COLLECTION, auction_seal_base_rate)
+from backend.operations.auction_selection_sources import (  # noqa: E402
+    badge_map, primary_source)
 from backend.operations.auction_leader_settle import write_outcome  # noqa: E402
 
 MIDPOINTS = {"high_ge65": 0.75, "mid_45_65": 0.55, "low_25_45": 0.35, "verylow_lt25": 0.125}
@@ -69,22 +71,24 @@ def evaluate(db, date: str) -> dict:
     gens: dict[str, list] = {}
     for d in docs:
         gens.setdefault(str(d.get("questionSetVersion") or "unknown"), []).append(d)
-    # 选龙源构成披露（2026-11-15 第三源预登记；vA4 退役 jiuyan）：互斥优先级同锚
-    # （auction_push > auction_trial_strength > 退役 jiuyan；trial 桶=仅强度源股；
-    #  jiuyan 桶仅历史代际档，vA4 起不再产生）
+    # 选龙源构成披露（多源选股 2026-11-30：主来源互斥优先级=注册表登记序＞历史档）
     src_groups: dict[str, list] = {}
     for d in docs:
-        src_groups.setdefault(source_bucket(d.get("selectionSources")), []).append(d)
-    base = auction_seal_base_rate(db, before=date)
+        src_groups.setdefault(primary_source(d.get("selectionSources")), []).append(d)
+    # 锚按主来源分桶披露（个股档锚=同主来源已结算档；手动/机会起步缺席→None）
+    anchors: dict[str, dict | None] = {}
+    for s in sorted(src_groups):
+        anchors[s] = auction_seal_base_rate(db, before=date, bucket=s)
     return {"date": date, **_metrics(docs), "degradedDocs": degraded_n,
             "topLevelCaliber": "all_generations_mixed_observe_only",
             "byQuestionSetVersion": {g: _metrics(ds) for g, ds in sorted(gens.items())},
             "bySelectionSource": {
-                s: {"settledDocs": len(ds),
+                s: {"badge": badge_map().get(s, s),
+                    "settledDocs": len(ds),
                     "sealedRate": round(sum(1 for d in ds if d.get("outcomeSealedToday"))
                                         * 100.0 / len(ds), 1)}
                 for s, ds in sorted(src_groups.items())},
-            "baseRateAnchor": base,
+            "baseRateAnchors": anchors,
             "acceptanceMinTradingDays": ACCEPTANCE_MIN_TRADING_DAYS,
             "acceptanceGapPp": ACCEPTANCE_GAP_PP}
 

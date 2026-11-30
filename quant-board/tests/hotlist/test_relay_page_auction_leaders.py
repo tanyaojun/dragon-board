@@ -136,13 +136,49 @@ def test_dragon_source_removed_vA4(html):
 
 
 def test_auction_column_count_vA4(html):
-    """vA4 删领涨列 + vA7 删身位列 + 2026-11-30 增连板列后竞价表 14 列：
-    colspan 同步 14（防列数漂移）。"""
+    """vA4 删领涨列 + vA7 删身位列 + 2026-11-30 增连板/来源两列后竞价表 15 列：
+    colspan 同步 15（防列数漂移）。"""
     head = _fn(html, "alRenderRows")
     assert "th('领涨'" not in head
-    assert 'colspan="14"' in head and 'colspan="13"' not in head
+    assert 'colspan="15"' in head and 'colspan="14"' not in head
     row = _fn(html, "alRowHtml")
-    assert 'colspan="14"' in row and 'colspan="13"' not in row
+    assert 'colspan="15"' in row and 'colspan="14"' not in row
+
+
+def test_source_column_and_filter_multisource(html):
+    """多源选股（2026-11-30 用户裁决）：「来源」列=selectionSources 徽章
+    （首位=主来源）；「来源」筛选；手动名单待打标行（status=pending）入表并显
+    待打标徽章；AL_SOURCE_CN 与读口注册表徽章同文案。"""
+    head = _fn(html, "alRenderRows")
+    assert "<th>来源</th>" in head
+    bar = _fn(html, "alRenderBar")
+    assert "alSel('来源', 'source'" in bar
+    row = _fn(html, "alRowHtml")
+    assert "alSourceBadges" in row and "待打标" in row
+    assert "manual_pick: '手动'" in html and "auction_push: '直播'" in html
+    assert "preopen_opportunity: '机会'" in html
+    assert "auction_trial_strength: '试盘强度'" in html
+    assert "f.source" in _fn(html, "alMatches")
+    assert "source: ''" in _fn(html, "alClear")
+    rows_fn = _fn(html, "alRows")
+    assert "r.status === 'pending'" in rows_fn, "手动待打标行必须入表"
+    # 初始态与视图切换守卫（core.js alUi / atSetView 冻结列与提交条显隐）
+    assert "hard: '', source: ''" in html, "alUi 初始结构含 source 键"
+    assert "frzPin($('atStockTable'), [0, 1, 2])" in _fn(html, "atSetView")
+    assert "atPickBar" in _fn(html, "atSetView"), "切实时视图须隐藏提交条"
+    assert "auction-leaders/picks" in _fn(html, "atLoad"), "勾选态回读名单读口"
+
+
+def test_trial_pick_column_and_submit(html):
+    """试盘个股表手动选股（多源选股第 1 源）：行首勾选列 + 「已选 N 只 · 加入
+    竞价龙头打标链」按钮 + 来源芯片列；冻结列 0-2（选/代码/名称）。"""
+    fn = _fn(html, "atRender")
+    assert "atTogglePick" in fn and "atPicksSubmit" in fn
+    assert "加入竞价龙头打标链" in fn
+    assert "(AT.sourceChips || {})[r.code6]" in fn, "来源芯片列（直播/手动/机会）"
+    assert "frzPin($('atStockTable'), [0, 1, 2])" in fn, "冻结列=选+代码+名称"
+    assert "auction-leaders/pick" in _fn(html, "atPicksSubmit")
+    assert "auction-leaders/unpick" in _fn(html, "atPicksSubmit"), "取消勾选须走 unpick 差集"
 
 
 def test_lb_open_pct_columns_aligned_20261130(html):

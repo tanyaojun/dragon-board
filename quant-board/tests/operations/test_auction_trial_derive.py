@@ -188,7 +188,7 @@ def test_derive_absent_states():
 
 
 def test_derive_nan_not_zero():
-    """NaN/Inf 消毒 → None（不伪装 0，与 auction_strength.fnum 同口径）。"""
+    """NaN/Inf 消毒 → None（不伪装 0）。"""
     doc = _doc()
     doc["ticks"][0]["it"][0]["bidding_pct"] = float("nan")
     rows, _ = M.derive_trial_rows_from_series(FakeSeriesDb(doc), "2026-11-17")
@@ -669,30 +669,15 @@ def test_pct_gap_fields():
     assert rows2["605997"]["pctLastTick"] == 10.0
 
 
-def test_peak_frame_features_20261121():
-    """§18 峰值额过程特征族（真旗/骗炮区分原料，fail-visible None）。"""
-    from backend.operations.auction_trial_derive import _peak_frame_features
-    # 平滑撤+回升型（002771 缩微）：委买 5.81→4.67→3.12→1.85→0.37→0.70 亿
-    zb = [5.81e8, 4.67e8, 3.12e8, 1.85e8, 0.37e8, 0.70e8]
-    amt = {"09:15": 0.11e8, "09:20": 0.30e8, "09:25": 1.14e8}
-    pf = _peak_frame_features(zb, amt)
-    assert pf["f1"] == 100.0                      # 开场即满额挂单
-    assert pf["f2"] == pytest.approx((1.85e8 - 0.37e8) / 1.85e8 * 100)
-    assert pf["f3"] == pytest.approx((1.14e8 - 0.30e8) / 1.14e8 * 100)
-    assert pf["f4"] == pytest.approx(0.70e8 / 1.14e8)
-    assert pf["f5"] == pytest.approx((0.70e8 - 0.37e8) / 0.37e8 * 100)
-    # 后建板型（002420-11-19 缩微）：首帧 0.02 亿 → 冲 1.86 亿
-    pf2 = _peak_frame_features([0.02e8, 1.86e8, 1.60e8, 1.62e8], {"09:15": 0.01e8, "09:26": 0.11e8})
-    assert pf2["f1"] == pytest.approx(0.02e8 / 1.86e8 * 100)   # ≈1% 后建板指纹
-    # 帧缺 → 全 None 不伪装
-    assert all(v is None for v in _peak_frame_features([], {}).values())
-    # 行注入：派生行含 peakFrame 字段（f1 首帧占比可算：_doc() 首帧委买 7e6/峰 9e6）
+def test_peak_frame_features_retired():
+    """帧指纹特征族随资格门链退役（多源选股 2026-11-30 裁决）：派生行不再出
+    peakFrame 字段（原始 tick/首末帧观测不动）。"""
     rows, state = M.derive_trial_rows_from_series(
         FakeSeriesDb(_doc(), _mbl_rows()), "2026-11-17")
     assert state["state"] == "ok"
     r = rows["605255"]
-    assert set(r["peakFrame"]) == {"f1", "f2", "f3", "f4", "f5"}
-    assert r["peakFrame"]["f1"] == pytest.approx(7.0e6 / 9.0e6 * 100)
+    assert "peakFrame" not in r
+    assert r["first_amount"] is not None and r["last_amount"] is not None
 
 
 # ── 日终冻结派生档读穿缓存（2026-11-23 用户裁决：9:25 后刷新读冻结档，

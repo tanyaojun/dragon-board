@@ -730,6 +730,23 @@ error, days, logPath, artifactPath, logTail}`。产物先写临时文件、成�
 单日读口：`?dataset_id=&date=YYYY-MM-DD`（缺省取库内最新交易日）→
 `{ok, date, slots: [槽位文档升序], eod, degradedCount}`；无文档时返回空集不报错（v1 无缓存）。
 
+### 竞价龙头手动选股 API（2026-11-30 多源选股）
+
+选股源注册表（手动/直播/机会三源共存；新增源=登记一个 provider）见
+`docs/hotlist-jev/auction-leader-multi-source-selection-preregistration-20261130.md`。
+
+- `POST /api/hotlist-jev/auction-leaders/pick` `{date, codes[]}`：手动选股入打标链。
+  code 须在当日试盘列表（否则 `rejected` 零 token）；已有 ok 档跳过（`already_labeled`）；
+  当日 09:25:40 前 / token 缺失 / 晨跑忙（`run_busy`）→ 只写名单返回 `pending`
+  （晨跑自动带上）；09:25:40 后锁空闲 → confirm_budget 即时打标（预算随响应披露）。
+- `POST /api/hotlist-jev/auction-leaders/unpick` `{date, codes[]}`：剔除名单
+  （已落 label 档不删——审计独立，`labeledKept` 披露）。
+- `GET /api/hotlist-jev/auction-leaders/picks?date=YYYY-MM-DD`（必填，缺档 →
+  空名单）：`{ok, date, picks, sourceChips}`——名单 + 来源芯片（手动/直播/机会
+  并集徽章，登记序）；试盘读失败 → `trialReadError` 留痕。
+- `GET /api/hotlist-jev/auction-leaders`：行源 = labels ∪ 冻结人群档（缺档行
+  `labelMissing`）∪ picks（`status=pending`）；顶层 `sourceMeta`=注册表徽章/排序。
+
 ### `GET /api/hotlist-jev/dieban-review`
 
 **跌停复盘**读口（2026-10-20，JEV 叙事工作台【跌停复盘】页）：`?date=YYYY-MM-DD` →

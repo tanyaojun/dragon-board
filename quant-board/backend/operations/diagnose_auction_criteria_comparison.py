@@ -63,9 +63,10 @@ def _fnum(v) -> float | None:
 
 
 def in_pool(row: dict) -> bool:
-    """在池资格单源=auction_strength.mbl_in_pool（§22 生产/回测同口径）。"""
-    from backend.analysis.hotlist.auction_strength import mbl_in_pool
-    return mbl_in_pool(row)
+    """在池谓词（§22 口径，回测对照脚本本地实现）：end_time≥09:25:00 补零规范串
+    =在池观测至撮合；掉池早退/缺位=挡外；非规范串视为在池不可证挡外。"""
+    t = str(row.get("end_time") or "")
+    return bool(re.fullmatch(r"\d{2}:\d{2}:\d{2}", t)) and t >= "09:25:00"
 
 
 def _norm_board(bk: str | None) -> str:

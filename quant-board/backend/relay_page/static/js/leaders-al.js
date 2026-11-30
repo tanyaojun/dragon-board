@@ -50,11 +50,49 @@ const AL_CONT_BADGE = {
   insufficient: 'b-gray',
 }
 const AL_MIDPOINTS = { high_ge65: 0.75, mid_45_65: 0.55, low_25_45: 0.35, verylow_lt25: 0.125 }
+// 选股源徽章（多源选股：selectionSources 首位=主来源；历史档源殿后）
+const AL_SOURCE_CN = {
+  manual_pick: '手动',
+  auction_push: '直播',
+  preopen_opportunity: '机会',
+  auction_trial_strength: '试盘强度',
+  jiuyan_dragon_t1: '龙序',
+}
+const AL_SOURCE_BADGE = {
+  manual_pick: 'b-purple',
+  auction_push: 'b-blue',
+  preopen_opportunity: 'b-amber',
+  auction_trial_strength: 'b-gray',
+  jiuyan_dragon_t1: 'b-gray',
+}
+function alSourceKey(row) {
+  const s = row.selectionSources || []
+  return s[0] || ''
+}
+function alSourceBadges(row) {
+  const s = row.selectionSources || []
+  if (!s.length) return ''
+  return s
+    .map(
+      (id) =>
+        '<span class="badge ' +
+        (AL_SOURCE_BADGE[id] || 'b-gray') +
+        '" title="选股源' +
+        (id === (s[0] || '') ? '（主来源）' : '') +
+        '">' +
+        esc(AL_SOURCE_CN[id] || id) +
+        '</span>',
+    )
+    .join(' ')
+}
 function alRows() {
   const all = (STATE.alData && STATE.alData.rows) || []
-  // 兜底：jev 不可用/网络故障未打标的试盘选股行（labelMissing 但带 trialStrength）
-  // 仍入表，仅显示选股与竞价数据；推送源缺档行（无 trialStrength，非试盘选股）不进表
-  return all.filter((r) => !r.labelMissing || r.trialStrength)
+  // 兜底：jev 不可用/网络故障未打标的选股行仍入表——冻结人群缺档行
+  // （labelMissing，含试盘对比载荷）与手动名单待打标行（status=pending）；
+  // 二者皆显示选股与竞价数据；无载荷缺档行（无 trialStrength 且非 pending）不进表
+  return all.filter(
+    (r) => !r.labelMissing || r.trialStrength || r.status === 'pending',
+  )
 }
 function alKey(r) {
   return (r.tradingDate || '') + ':' + (r.code || '')
@@ -93,6 +131,7 @@ function alMatches(row, f) {
   if (f.choice && (row.choice || '') !== f.choice) return false
   if (f.hard && (row.leaderCatalystHardness || '') !== f.hard) return false
   if (f.outcome && alOutcomeKey(row) !== f.outcome) return false
+  if (f.source && !(row.selectionSources || []).includes(f.source)) return false
   if (f.q) {
     const q = f.q.toLowerCase()
     const hay = String(row.code || '') + String(row.name || '') + String(row.board || '')
@@ -162,6 +201,7 @@ function alClear() {
     choice: '',
     outcome: '',
     hard: '',
+    source: '',
     openKey: null,
     page: 1,
     mode: STATE.alUi.mode,
@@ -314,11 +354,17 @@ function alRenderBar() {
   const boards = Array.from(new Set(rows.map((r) => r.board || '未归属')))
     .sort((a, b) => a.localeCompare(b))
     .map((v) => [v, v])
+  const sources = Array.from(
+    new Set(
+      rows.flatMap((r) => r.selectionSources || []).filter(Boolean),
+    ),
+  ).sort()
   bar.innerHTML =
     '<input class="lf-q" placeholder="搜代码 / 名称 / 板块…" value="' +
     esc(STATE.alUi.q) +
     '" oninput="alQ(this.value)">' +
     alSel('板块', 'board', boards) +
+    alSel('来源', 'source', sources.map((v) => [v, AL_SOURCE_CN[v] || v])) +
     alSel('档位', 'choice', Object.entries(AL_CHOICE_CN)) +
     alSel('催化', 'hard', Object.entries(AL_HARD_CN)) +
     alSel('结局', 'outcome', [
@@ -379,11 +425,11 @@ function alRenderRows() {
     th('竞价涨幅', 'pct') +
     th('开盘涨幅', 'open') +
     th('封板概率', 'prob') +
-    '<th>档位</th><th>催化</th>' +
+    '<th>来源</th><th>档位</th><th>催化</th>' +
     '<th>题材深度</th><th>延续性</th><th title="事件/新闻/题材证据与监管风险徽章（昨收盘数据；悬停看明细）">事件</th><th>结局</th></tr>' +
     (pg.rows.length
       ? pg.rows.map((r) => alRowHtml(r, f)).join('')
-      : '<tr><td class="empty" colspan="14">无匹配竞价龙头（调整区间或筛选条件）</td></tr>')
+      : '<tr><td class="empty" colspan="15">无匹配竞价龙头（调整区间或筛选条件）</td></tr>')
   const ph = $('alPagerHost')
   if (ph) ph.innerHTML = alPager(pg.page, pg.total)
   regEnsureDates(
@@ -484,6 +530,9 @@ function alRowHtml(r, f) {
   const lbTxt = r.lbState || '-'
   const evid = evidenceCellHtml(r, (r.corpusState || {}).prevDate) // 监管徽章=T−1 收盘档
   const dkey = js(r.tradingDate || '')
+  const sourceCell = r.status === 'pending'
+    ? badge('待打标', 'b-amber', '手动选股已入名单，待晨跑/即时打标')
+    : alSourceBadges(r) || '-'
   return (
     '<tr class="lg-row' +
     (open ? ' open' : '') +
@@ -521,6 +570,8 @@ function alRowHtml(r, f) {
     p.text +
     '</b></td>' +
     '<td>' +
+    sourceCell +
+    '</td><td>' +
     choice +
     '</td><td>' +
     hardCell +
@@ -534,7 +585,7 @@ function alRowHtml(r, f) {
     '</td><td>' +
     outcome +
     '</td></tr>' +
-    (open ? '<tr class="lg-detail"><td colspan="14">' + alDetailHtml(r) + '</td></tr>' : '')
+    (open ? '<tr class="lg-detail"><td colspan="15">' + alDetailHtml(r) + '</td></tr>' : '')
   )
 }
 function alOpenRow() {
@@ -621,7 +672,8 @@ function alDetailHtml(r) {
   const mode = ui.mode || 'detail'
   const loading = alNarrOf(alKey(r)) === null
   const st = r.status || '-'
-  const stColor = st === 'ok' ? '#16a34a' : st === 'degraded' ? '#a16207' : '#dc2626'
+  const stColor = st === 'ok' ? '#16a34a'
+    : st === 'degraded' || st === 'pending' ? '#a16207' : '#dc2626'
   const u = r.usage || {}
   const outKey = alOutcomeKey(r)
   const outTxt = outKey === 'pending' ? '待结算' : outKey === 'sealed' ? '当日封板' : '未封'

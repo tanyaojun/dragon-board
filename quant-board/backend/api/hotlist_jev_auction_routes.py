@@ -1,16 +1,23 @@
 # -*- coding: utf-8 -*-
-"""竞价龙头投喂读口 + 单只重跑（vA2，预登记 auction-leader-vA2-preregistration-20261114）。
+"""竞价龙头投喂读口 + 手动选股 + 单只重跑（vA2 多源选股，预登记
+auction-leader-multi-source-selection-preregistration-20261130）。
 
 合同镜像 /theme-leaders（date | start/end | with_narrative；500 档上限+truncated；
-sector doc 合入个股行；缺档行 labelMissing 披露——行源 = labels ∪ 竞价强度 trial
-roster（同一 trial_strength_roster 实现，禁第二套；vA4 已退役 jiuyan 龙序源；
-2026-11-28 裁决推送源退出选股，auctionPush 归档仅作日期索引），打标停跑不阻断
-清单，fail-visible）。
+sector doc 合入个股行；缺档行 labelMissing 披露——行源 = labels（多源已打标）
+∪ 冻结人群档 ∪ picks（手动源待打标 status=pending），打标停跑不阻断清单，
+fail-visible）。sourceMeta = 选股源注册表徽章/排序（前端「来源」列与筛选）。
+
+POST /auction-leaders/pick {date, codes[]}：手动选股入链——code 须在当日试盘
+列表（rejected 拒绝零 token）；已有 ok 档跳过（already_labeled）；当日 09:25:40
+前 pending（晨跑自动带上）；晨跑忙（run_busy）同样 pending 由重试自愈；
+09:25:40 后带预算确认即时打标（1 调用/股 + 缺档板块档全成员重建，预算随响应
+披露）。POST /auction-leaders/unpick：剔除名单（已落 label 档不删——审计独立）。
 """
 from __future__ import annotations
 
 import math
 import os
+import time
 from typing import Any
 
 from fastapi import APIRouter
@@ -167,6 +174,9 @@ def _row_of(d: dict, sector: dict | None, with_narrative: bool,
         "outcomeSource": d.get("outcomeSource"), "outcomeCross": d.get("outcomeCross"),
         "corpusState": d.get("corpusState"), "auctionPushState": d.get("auctionPushState"),
         "selectionSources": d.get("selectionSources"),
+        "primarySource": d.get("primarySource"),
+        "sourcePayload": d.get("sourcePayload"),
+        "opportunityBoard": d.get("opportunityBoard"),
         "trialStrength": d.get("trialStrength"),
         "lhbState": d.get("lhbState"), "sectorJudgmentState": d.get("sectorJudgmentState"),
         "model": d.get("model"), "usage": d.get("usage"), "latencyMs": d.get("latencyMs"),
@@ -183,7 +193,7 @@ def _row_of(d: dict, sector: dict | None, with_narrative: bool,
 @router.get("/auction-leaders")
 def get_auction_leaders(date: str | None = None, start: str | None = None,
                         end: str | None = None, with_narrative: int = 0) -> Any:
-    """竞价龙头投喂读口（合同镜像 theme-leaders；行源 = labels ∪ 推送 roster ∪ 竞价强度 trial roster）。"""
+    """竞价龙头投喂读口（合同镜像 theme-leaders；行源 = labels ∪ 冻结人群 ∪ picks）。"""
     try:
         db = repository_factory.get_runtime_mongodb_database()
     except Exception as exc:  # noqa: BLE001 — 读库降级结构化（不伪装空）
@@ -267,40 +277,60 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
     except Exception as exc:  # noqa: BLE001 — 结算异常不阻断清单
         settle_err = f"{type(exc).__name__}: {exc}"
     seen = {(r["tradingDate"], r["code"]) for r in rows}
+    nf: dict[str, Any] = {"labelMissingRows": 0, "pendingRows": 0}
+    pending_n = 0
     # 试盘行同源加载（load_trial_rows 单实现，§7.17 raw 退役，与打标链/试盘读口
-    # 同序，禁第二套）：一份派生行同供两用——①逐行对齐字段（竞价涨幅 pct0915/
-    # 开盘涨幅 pct0925+分源/连板 state，与竞价试盘页同名字段同值）②竞价强度
-    # roster 缺档行补行（同一 trial_strength_roster 实现按需计算；失败留痕不阻断）
+    # 同序，禁第二套）：逐行对齐字段（竞价涨幅 pct0915/开盘涨幅 pct0925+分源/
+    # 连板 state，与竞价试盘页同名字段同值）
     trial_by_date: dict[str, dict[str, dict]] = {}
-    trial_roster_error = None
     try:
-        from backend.analysis.hotlist.auction_strength import trial_strength_roster
-        from backend.operations.auction_leader_label import SOURCE_TRIAL_STRENGTH
         for d0 in sorted(dates):
             if not d0:
                 continue
             trial_rows0, _src_state = load_trial_rows(db, d0)
             trial_by_date[d0] = {str(k)[-6:]: (v or {})
                                  for k, v in (trial_rows0 or {}).items()}
-            # 分层出榜（2026-11-20 任务 C）：与打标链同口径判定（终值在场→
-            # 终值口径榜；读口无闸门睡眠，纯库读确定性）
-            _cal = ("terminal" if int(_src_state.get("open0925TerminalN") or 0) > 0
-                    else "process")
-            trows, _tstate = trial_strength_roster(db, d0, trial_rows0, caliber=_cal)
-            for tr in trows:
-                key = (d0, tr["code"])
-                if key in seen:
+    except Exception as exc:  # noqa: BLE001 — 试盘行读失败不阻断 labels 清单
+        trial_by_date = {}
+        nf["trialReadError"] = f"{type(exc).__name__}: {exc}"
+    # 待打标行补行（多源选股，2026-11-30 裁决；打标停跑不阻断清单 fail-visible）：
+    # ① 冻结人群档有行无档 → labelMissing（试盘行同源对齐 + last_amount）
+    # ② picks 日档无档无冻结行 → status=pending（手动源待晨跑/即时打标；
+    #    09:25:40 前 pending 属正常时序）
+    try:
+        from backend.operations.auction_leader_label import load_frozen_selection
+        from backend.operations.auction_selection_sources import load_picks
+        for d0 in sorted(dates):
+            if not d0:
+                continue
+            frozen, _fst = load_frozen_selection(db, d0)
+            for fr in ((frozen or {}).get("rows") or []):
+                c6 = str(fr.get("code") or "")[-6:]
+                if not c6 or (d0, c6) in seen:
                     continue
-                seen.add(key)
+                seen.add((d0, c6))
                 missing += 1
-                rows.append({"tradingDate": d0, "code": tr["code"],
-                             "name": tr.get("name"), "board": tr.get("board"),
+                rows.append({"tradingDate": d0, "code": c6,
+                             "name": fr.get("name"), "board": fr.get("board"),
                              "auctionPct": None,
-                             "selectionSources": [SOURCE_TRIAL_STRENGTH],
-                             "trialStrength": tr["trialStrength"],
+                             "selectionSources": fr.get("selectionSources"),
+                             "primarySource": fr.get("primarySource"),
+                             "pushBoard": fr.get("pushBoard"),
+                             "trialStrength": fr.get("trialStrength"),
                              "labelMissing": True})
-    except Exception as exc:  # noqa: BLE001 — trial roster 计算失败不阻断 labels 清单
-        trial_roster_error = f"{type(exc).__name__}: {exc}"
+            for p in load_picks(db, d0):
+                c6 = str(p.get("code") or "")[-6:]
+                if not c6 or (d0, c6) in seen:
+                    continue
+                seen.add((d0, c6))
+                pending_n += 1
+                rows.append({"tradingDate": d0, "code": c6, "name": p.get("name"),
+                             "board": None, "auctionPct": None,
+                             "selectionSources": ["manual_pick"],
+                             "primarySource": "manual_pick",
+                             "status": "pending", "labelMissing": False})
+    except Exception as exc:  # noqa: BLE001 — 补行读失败不阻断 labels 清单
+        nf["pendingRowsError"] = f"{type(exc).__name__}: {exc}"
     # 试盘同源字段逐行对齐（labels 行与 roster 行同构；trial 行缺席=None，前端显 '-'）
     for r in rows:
         tr0 = (trial_by_date.get(str(r.get("tradingDate") or "")) or {}).get(
@@ -328,7 +358,8 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
                 r["openCheck"] = oc
     except Exception as exc:  # noqa: BLE001 — join 失败不阻断 labels 清单
         open_check_error = f"{type(exc).__name__}: {exc}"
-    nf: dict[str, Any] = {"labelMissingRows": missing}
+    nf["labelMissingRows"] = missing
+    nf["pendingRows"] = pending_n
     if settle_state is not None and (settle_state.get("results")
                                      or settle_state.get("error")):
         nf["settleState"] = {"settledDates": settle_state["settledDates"],
@@ -339,12 +370,10 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
         nf["liveIndexError"] = live_index_error
     if open_check_error:
         nf["openCheckError"] = open_check_error
-    if trial_roster_error:
-        nf["trialRosterError"] = trial_roster_error
     if roster_truncated:
         nf["rosterTruncated"] = True
-    # 分层出榜披露（2026-11-20 任务 C）：selection 口径/硬闸门态来自冻结档
-    # （单写者=label run，选择段即冻结）；缺档/读失败=None 不渲染（fail-visible）
+    # 人群构成披露：selection 来自冻结档（单写者=label run）；sourceMeta=注册表
+    # 徽章/排序（前端「来源」列与筛选）；缺档/读失败=None 不渲染（fail-visible）
     selection_out = None
     try:
         from backend.operations.auction_leader_label import load_frozen_selection
@@ -357,11 +386,18 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
                                  "frozenAt": _fz.get("frozenAt")}
     except Exception:  # noqa: BLE001 — 披露读失败不阻断清单
         selection_out = None
+    try:
+        from backend.operations.auction_selection_sources import source_meta
+        source_meta_out: Any = source_meta()
+    except Exception:  # noqa: BLE001 — 注册表元数据读失败不阻断清单
+        source_meta_out = None
     if not rows:
         return {"ok": True, "no_data": True, "leaders": [], "sectorCount": len(sector_docs),
-                "nodeFilter": nf, "truncated": truncated, "selection": selection_out}
+                "nodeFilter": nf, "truncated": truncated, "selection": selection_out,
+                "sourceMeta": source_meta_out}
     return {"ok": True, "leaders": rows, "sectorCount": len(sector_docs),
-            "nodeFilter": nf, "truncated": truncated, "selection": selection_out}
+            "nodeFilter": nf, "truncated": truncated, "selection": selection_out,
+            "sourceMeta": source_meta_out}
 
 
 class AuctionLeaderRerunPayload(BaseModel):
@@ -375,8 +411,8 @@ def post_auction_leader_rerun(payload: AuctionLeaderRerunPayload) -> dict[str, A
     """单只竞价龙头-日重跑（force 覆盖幂等；computedAt 真重判校验，F6 同款）。
 
     盘后重跑恢复（2026-11-30 用户裁决，替代 11-28 竞价窗硬限制）：叙事/人群/
-    板籍/强度一律取晨间冻结原件复用（runner 层 corpus freeze + 冻结人群档），
-    窗外仅限当日冻结人群内 code——人群外 code 盘后重算出榜会拿终值数据重排
+    板籍一律取晨间冻结原件复用（runner 层 corpus freeze + 冻结人群档）；窗外
+    仅限当日冻结人群 ∪ picks 内 code——人群外 code 盘后重算会拿终值数据重排
     人群（11-27 000158 案），结构化拒绝零 token，竞价窗内仍可补标。
     预算披露：个股档 1 次 jev 调用；所属板块档仅缺档/降级时全成员重建（ok
     板块档不重判不覆写）。
@@ -403,15 +439,19 @@ def post_auction_leader_rerun(payload: AuctionLeaderRerunPayload) -> dict[str, A
         in_window = _in_auction_window()
         before = col.find_one({"_id": f"{date}:{code}"})
         before_at = (before or {}).get("computedAt")
-        # 冻结人群守卫（替代旧窗硬限制）：窗外非冻结人群 code 拒绝（fail-fast 零 token）
+        # 冻结人群守卫（替代旧窗硬限制）：窗外非冻结人群/手动名单 code 拒绝
+        # （fail-fast 零 token）
         if not in_window:
             frozen = db[SELECTION_FREEZE_COLLECTION].find_one({"_id": date})
             frozen_codes = {str(r.get("code")) for r in ((frozen or {}).get("rows") or [])}
-            if code not in frozen_codes:
+            from backend.operations.auction_selection_sources import load_picks
+            pick_codes = {str(p.get("code") or "")[-6:] for p in load_picks(db, date)}
+            if code not in frozen_codes and code not in pick_codes:
                 return {"ok": False, "errorCode": "code_not_in_frozen_selection",
                         "error": (f"{code} 不在 {date} 晨间冻结人群"
-                                  f"（{len(frozen_codes)} 只出榜股）：盘后重算出榜会"
-                                  "引入终值数据，仅竞价窗 09:25-09:30 内可补标")}
+                                  f"（{len(frozen_codes)} 只出榜股）也不在手动选股名单"
+                                  "：盘后重算会引入终值数据，仅竞价窗 09:25-09:30 "
+                                  "内可补标（或先在试盘页手动选股）")}
         # 样本 origin：已有档保留原值（晨间原件冻结复用=仍属晨间预测，可留 live；
         # 旧档无 origin 键视同 live，base_rate 缺省同款）；盘后重建档（非晨间原件）
         # 与全新盘后补档降 backfill——不入 live 锚人群
@@ -430,14 +470,15 @@ def post_auction_leader_rerun(payload: AuctionLeaderRerunPayload) -> dict[str, A
         return {"ok": False, "degraded": True, "reason": f"auction_leader_rerun_failed: {exc}"}
     if doc is None:
         return {"ok": False, "errorCode": "not_written",
-                "error": f"{date}:{code} 无存档（该 code 不在当日选龙名单：竞价强度出榜股）"}
+                "error": f"{date}:{code} 无存档（该 code 不在当日多源选股人群）"}
     if before is not None and doc.get("computedAt") == before_at:
         return {"ok": False, "errorCode": "not_rerun",
                 "error": f"{date}:{code} computedAt 未刷新（入口跳过或幂等命中，未真重判）"}
     return {"ok": True,
             "summary": {"labeled": summary.get("leaders"), "okCount": summary.get("okCount"),
                         "degraded": summary.get("degraded"),
-                        "tokensUsed": summary.get("tokensUsed")},
+                        "tokensUsed": summary.get("tokensUsed"),
+                        "busy": bool(summary.get("busy"))},
             "doc": {"tradingDate": doc.get("tradingDate"), "code": doc.get("code"),
                     "name": doc.get("name"), "board": doc.get("board"),
                     "status": doc.get("status"), "sampleOrigin": doc.get("sampleOrigin"),
@@ -446,6 +487,168 @@ def post_auction_leader_rerun(payload: AuctionLeaderRerunPayload) -> dict[str, A
                     "latencyMs": doc.get("latencyMs"), "errorCode": doc.get("errorCode"),
                     "errorDetail": doc.get("errorDetail"),
                     "computedAt": doc.get("computedAt")}}
+
+
+# ══════════ 手动选股（多源选股第 1 源，2026-11-30 用户裁决）══════════
+# picks 日档单写者=本路由（§1.2-1）；人群计算/冻结/打标全在 label run（注册表
+# manual provider 消费 picks×试盘行）。即时打标与 rerun 共用 run() 运行锁
+# （run_busy → pending 交晨跑/重试自愈，零 token 拒绝不折损）。
+
+
+class AuctionLeaderPickPayload(BaseModel):
+    date: str
+    codes: list[str]
+
+
+def _pick_now_hmss() -> str:
+    """墙钟时点（本地时区 hh:mm:ss；独立 helper 供测试注入，不污染 time.strftime）。"""
+    return time.strftime("%H:%M:%S")
+
+
+def _pick_today() -> str:
+    """今日日期（YYYY-MM-DD；独立 helper 供测试注入）。"""
+    return time.strftime("%Y-%m-%d")
+
+
+@router.get("/auction-leaders/picks")
+def get_auction_leader_picks(date: str) -> dict[str, Any]:
+    """手动选股名单读口（试盘页勾选态供数）：picks + 来源芯片（手动/直播/机会
+    并集徽章，登记序，覆盖试盘宇宙+名单）。date=YYYY-MM-DD 必填（缺档 → 空名单
+    不伪装；试盘读失败 → trialReadError 留痕，芯片如实缩水）。"""
+    try:
+        db = repository_factory.get_runtime_mongodb_database()
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "degraded": True, "reason": f"mongodb_unavailable: {exc}"}
+    from backend.operations.auction_selection_sources import load_picks, source_chips
+    date = (date or "").strip()
+    try:
+        picks = load_picks(db, date)
+        trial_codes, trial_err = _trial_codes_by_date(db, date)
+        chips = source_chips(db, date,
+                             list(trial_codes) + [str(p.get("code") or "")[-6:]
+                                                  for p in picks])
+    except Exception as exc:  # noqa: BLE001 — 名单读失败结构化（不阻断试盘页）
+        return {"ok": False, "degraded": True, "reason": f"picks_read_failed: {exc}"}
+    return {"ok": True, "date": date, "picks": picks, "sourceChips": chips or {},
+            **({"trialReadError": trial_err} if trial_err else {})}
+
+
+def _trial_codes_by_date(db: Any, date: str) -> tuple[dict[str, dict], str | None]:
+    """当日试盘行（load_trial_rows 单实现，纯库读零外呼）：{code6: 行}。"""
+    try:
+        rows, _state = load_trial_rows(db, date)
+        return {str(k)[-6:]: (v or {}) for k, v in (rows or {}).items()}, None
+    except Exception as exc:  # noqa: BLE001 — 试盘读失败结构化拒绝（不猜不补）
+        return {}, f"{type(exc).__name__}: {exc}"
+
+
+@router.post("/auction-leaders/pick")
+def post_auction_leader_pick(payload: AuctionLeaderPickPayload) -> dict[str, Any]:
+    """手动选股入竞价龙头打标链（徽章「手动」）。
+
+    ① code 必须在当日试盘列表（唯一资格：行情载荷可组装；无名单/无币种门），
+    不在 → rejected 结构化返回零 token；② 已有当日 ok 个股档 → already_labeled
+    跳过；③ 当日 09:25:40 前或晨跑忙（run_busy）→ 只写 picks 返回 pending，
+    由晨跑自动带上（硬闸门前选出的硬约束不变）；④ 09:25:40 后且锁空闲 →
+    confirm_budget 即时打标（个股 1 调用 + 缺档/降级板块档全成员重建，预算
+    随响应披露）。token 缺失时仍写 picks（晨跑照跑），即时打标降级 pending+披露。
+    """
+    date = (payload.date or "").strip()
+    codes = [str(c or "").strip()[-6:] for c in (payload.codes or [])]
+    codes = [c for c in codes if c]
+    if not date or not codes:
+        return {"ok": False, "errorCode": "bad_payload",
+                "error": "date and codes[] required"}
+    try:
+        db = repository_factory.get_runtime_mongodb_database()
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "degraded": True, "reason": f"mongodb_unavailable: {exc}"}
+    trial_rows, trial_err = _trial_codes_by_date(db, date)
+    in_trial = [c for c in dict.fromkeys(codes) if c in trial_rows]
+    rejected = [c for c in dict.fromkeys(codes) if c not in trial_rows]
+    if not in_trial:
+        return {"ok": False, "errorCode": "rejected",
+                "error": ("所选代码均不在当日竞价试盘列表"
+                          + (f"（试盘读失败：{trial_err}）" if trial_err else "")),
+                "rejected": rejected,
+                "pickN": 0}
+    names = {c: trial_rows[c].get("name") for c in in_trial}
+    from backend.operations.auction_selection_sources import add_picks
+    save = add_picks(db, date, [{"code": c, "name": names.get(c)} for c in in_trial])
+    out: dict[str, Any] = {"ok": True, "date": date,
+                           "picked": in_trial, "rejected": rejected,
+                           "pickN": save["pickN"], "addedN": save["added"]}
+    col = db[COLLECTION]
+    # 幂等：已有 ok 个股档不再重烧
+    todo = [c for c in in_trial
+            if (col.find_one({"_id": f"{date}:{c}"}) or {}).get("status") != "ok"]
+    out["alreadyLabeled"] = sorted(set(in_trial) - set(todo))
+    if not todo:
+        out["action"] = "already_labeled"
+        return out
+    gate = "09:25:40"
+    # pending 门只对当日生效（历史日补选走即时打标路径——晨跑不会跑历史日，
+    # 返回 pending 会永缺档）；历史日/窗外依赖 rerun 同款冻结∪picks 守卫
+    if date == _pick_today() and _pick_now_hmss() < gate:
+        # 晨跑窗内：写名单即完成（晨跑注册表 manual provider 自动带上）
+        out["action"] = "pending"
+        out["reason"] = "before_morning_gate"
+        return out
+    if not ((os.environ.get("JEV_TYPESAFE_KEY") or "").strip()
+            or (os.environ.get("JEV_CF_TOKEN") or "").strip()):
+        out["action"] = "pending"
+        out["reason"] = "token_missing"
+        return out
+    try:
+        from backend.operations.auction_leader_label import run
+        summary = run(date, confirm_budget=True, codes=set(todo),
+                      dataset_id=_default_dataset())
+        if summary.get("busy"):
+            out["action"] = "pending"
+            out["reason"] = "run_busy"
+            return out
+        out["action"] = "labeled"
+        out["summary"] = {"labeled": summary.get("leaders"),
+                          "okCount": summary.get("okCount"),
+                          "degraded": summary.get("degraded"),
+                          "tokensUsed": summary.get("tokensUsed"),
+                          "docErrors": summary.get("docErrors")}
+    except Exception as exc:  # noqa: BLE001 — 即时打标失败：名单已落，pending 交重试
+        out["action"] = "pending"
+        out["reason"] = f"label_failed:{type(exc).__name__}"
+        out["error"] = str(exc)[:300]
+    return out
+
+
+def _default_dataset() -> str:
+    from backend.analysis.hotlist.jev_driver_ammo import DEFAULT_DATASET_ID
+    return DEFAULT_DATASET_ID
+
+
+class AuctionLeaderUnpickPayload(BaseModel):
+    date: str
+    codes: list[str]
+
+
+@router.post("/auction-leaders/unpick")
+def post_auction_leader_unpick(payload: AuctionLeaderUnpickPayload) -> dict[str, Any]:
+    """剔除手动选股名单（零 token 零打标）：已落 label 档的 code 不删
+    （打标审计独立于入选名单），仅从后续人群补投中移除。"""
+    date = (payload.date or "").strip()
+    codes = [str(c or "").strip()[-6:] for c in (payload.codes or [])]
+    codes = [c for c in codes if c]
+    if not date or not codes:
+        return {"ok": False, "errorCode": "bad_payload",
+                "error": "date and codes[] required"}
+    try:
+        db = repository_factory.get_runtime_mongodb_database()
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "degraded": True, "reason": f"mongodb_unavailable: {exc}"}
+    from backend.operations.auction_selection_sources import remove_picks
+    res = remove_picks(db, date, set(codes))
+    labeled = sorted(c for c in codes
+                     if db[COLLECTION].find_one({"_id": f"{date}:{c}"}))
+    return {"ok": True, "date": date, **res, "labeledKept": labeled}
 
 
 # ══════════ 竞价试盘日档读口（2026-11-14 勘察 §6；§7.14 迁链；2026-11-18 §7.17

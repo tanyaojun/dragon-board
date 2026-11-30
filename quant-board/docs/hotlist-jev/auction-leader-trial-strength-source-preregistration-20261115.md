@@ -5,8 +5,11 @@
 > 选股，竞价强度升为唯一选股源（推送仅存语料推送行/直播归档/披露）；②「每日软上限
 > max_total=6/`--trial-max`/截断记账」拆除：截断股无档页面不可见，出榜=每板前三之和；
 > ③「第三源不单独触发」作废：trial 即人群，整源缺席=当日跳过（缺席不冻结）。
-> 现行资格链以 `backend/analysis/hotlist/auction_strength.py` 头注为准；
-> 锚人群桶翻转（trial 存活，推送/jiuyan 退役桶不计入）见 `source_bucket`。
+> **【2026-11-30 用户裁决：本资格门链整体退役】**多源选股（手动/直播/机会，
+> 选股源注册表）取代硬编码资格链——现行合同见
+> `auction-leader-multi-source-selection-preregistration-20261130.md`；
+> `auction_strength.py` 已删除，历史档 `selectionSources=["auction_trial_strength"]`
+> 仅锚桶/徽章读取。
 > 基线 = `auction-leader-vA2-preregistration-20261114.md` / vA3（题集现行代际）。
 > 双源骨架（09:26 挂链/退避/六件套/补源/结算/幂等/relay rv-auction）继续沿用，
 > 本文只登记第三源增量。真实 jev 开火仅走 `--confirm-budget` / 预登记日包络挂链
