@@ -5,10 +5,10 @@
 甜区对照、marketRegime 温度计披露整体退役，历史口径 git 留档）：资格链 =
   ST 过滤 → 在池门（end_time≥09:25:00，§22：掉池但 App 同屏收录股挡外，
   对齐 §2 回测宇宙与 relay 在池过滤）→ 板块均值门（多归属 any>0）→
-  金额地板 jj_amount≥3e7（§22，缺额挡外
-  计数；原帧指纹①jj≤0 排单组/⑥假吃穿被地板包含归入 zero/thin 细分计数）→
-  帧指纹硬剔层四条（peakFrame：f4 平衡带/f2 瞬崖/f1 后建板/深低开出货，
-  §19-§20）→ peakRatio 升序每板前三 → 全局升序。peakRatio=(竞价成交额/峰值额)×100，峰值额=
+  帧指纹硬剔层六条（§20 原形：①jj≤0 排单组/②f4 平衡带/③f2 瞬崖/
+  ④f1 后建板/⑤深低开出货/⑥假吃穿 f4<0.7∧jj<0.3亿；2026-11-30 裁决
+  金额地板 jj≥3e7 门拆除，①⑥回归帧层）→
+  peakRatio 升序每板前三 → 全局升序。peakRatio=(竞价成交额/峰值额)×100，峰值额=
   全窗委买最高观测 max_amount（口径 A，§16）。开盘涨幅来源不设门：
   pct0925=mbl_terminal 或 tencent_open 补源均同链入资格门，open0925Src 逐行
   披露来源（2026-11-20 补源裁决保留）。判据依赖撮合终值 pct0925
@@ -48,9 +48,7 @@ from backend.services.jev import jiuyan_board, jiuyan_industry_root
 # ── 门链常量 ──
 # 每板前三（旧合同 max_per_board 默认）
 ROSTER_MAX_PER_BOARD = 3
-# 金额地板（§22）：jj_amount≥3e7 硬门；原帧指纹①jj≤0 排单组/⑥假吃穿被地板
-# 包含，zero/thin 细分计数保留排单/薄单语义披露。
-JJ_AMOUNT_FLOOR = 3e7
+
 
 def mbl_in_pool(row: dict) -> bool:
     """MBL 在池谓词单源（§22，2026-11-24 用户裁决）：end_time≥09:25:00=
@@ -161,8 +159,8 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
         raise ValueError(f"trial_strength_roster: 未知 caliber {caliber!r}")
     state["caliber"] = caliber
     state["selection"] = ("frame_peak: ST→在池(end_time≥09:25,§22)"
-                          "→板块均值门→金额地板jj≥3e7(§22)"
-                          "→帧指纹硬剔四条(§19-§20,①⑥归入地板)→peakRatio升序每板前三")
+                          "→板块均值门→帧指纹硬剔六条(§19-§20原形,"
+                          "地板门拆2026-11-30,①⑥回归帧层)→peakRatio升序每板前三")
     if not trial_rows:
         return [], {**state, "state": "absent", "reason": "no_trial_rows"}
     rows: list[dict] = []
@@ -246,43 +244,27 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     _bn = len(_pool_passed) - len(mean_passed)
     if _bn:
         state["boardGateFilteredN"] = _bn
-    # ⑤ 金额地板（§22，2026-11-24 用户裁决）：jj_amount≥3e7 硬门；缺额挡外
-    # +计数（fail-visible 不烘 0）；zero=排单组/thin=薄单细分计数（原帧指纹
-    # ①⑥语义保留披露，判据单源在本门）。
-    _floor_hits: Counter = Counter()
-    _floor_missing = 0
-    floor_passed: list[dict] = []
-    for r in mean_passed:
-        ja = fnum(r.get("jj_amount"))
-        if ja is None:
-            _floor_missing += 1
-        elif ja <= 0:
-            _floor_hits["zero"] += 1
-        elif ja < JJ_AMOUNT_FLOOR:
-            _floor_hits["thin"] += 1
-        else:
-            floor_passed.append(r)
-    if _floor_hits:
-        state["amountFloorHits"] = dict(_floor_hits)
-        state["amountFloorFilteredN"] = sum(_floor_hits.values())
-    if _floor_missing:
-        state["amountFloorMissingN"] = _floor_missing
     _ratio_passed = []
     _rn = 0
     _gate: Counter = Counter()
-    for r in floor_passed:
+    for r in mean_passed:
         pf = r.get("peakFrame") or {}
         _f1 = fnum(pf.get("f1"))
         _f2 = fnum(pf.get("f2"))
         _f4 = fnum(pf.get("f4"))
         _ep = fnum(r.get("terminal_pct"))
-        # 帧指纹硬剔层（2026-11-21 §19 冰点 40 例双锚用户裁决；§22 后四条）：
-        # ② f4∈[0.9,1.1] 挂吃平衡（4/4 骗）；③ f2≥95 瞬崖（002420 一帧撤光）；
-        # ④ f1<10 后建板（开场无单后补挂）；⑤ 末 pct<-2 且 f4<0.7 深低开出货。
-        # 原①jj≤0/⑥假吃穿被金额地板包含归入 floor 计数（§22）。
+        _ja = fnum(r.get("jj_amount"))
+        # 帧指纹硬剔层六条（2026-11-21 §19 冰点 40 例双锚用户裁决；2026-11-30
+        # 裁决金额地板门拆除，①排单组/⑥假吃穿回归帧层，六条恢复 §20 原形）：
+        # ① jj≤0 排单组；② f4∈[0.9,1.1] 挂吃平衡（4/4 骗）；③ f2≥95 瞬崖
+        # （002420 一帧撤光）；④ f1<10 后建板（开场无单后补挂）；⑤ 末 pct<-2
+        # 且 f4<0.7 深低开出货；⑥ f4<0.7 且 jj<0.3 亿假吃穿（002165 0.20 亿锚）。
+        # jj 缺额不经门（原地板 missing 挡外随拆），由排序键不可判挡外。
         # peakFrame 缺（旧数据/夹具）→ 全跳不剔（fail-visible，不误杀）。
         hit = None
-        if pf and _f4 is not None and 0.9 <= _f4 <= 1.1:
+        if _ja is not None and _ja <= 0:
+            hit = "jj_zero"
+        elif pf and _f4 is not None and 0.9 <= _f4 <= 1.1:
             hit = "balanced"
         elif pf and _f2 is not None and _f2 >= 95:
             hit = "cliff"
@@ -290,6 +272,8 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
             hit = "rebuilt"
         elif pf and _f4 is not None and _f4 < 0.7 and _ep is not None and _ep < -2:
             hit = "ship"
+        elif pf and _f4 is not None and _f4 < 0.7 and _ja is not None and _ja < 3e7:
+            hit = "thin_chi"
         if hit:
             _gate[hit] += 1
             continue
