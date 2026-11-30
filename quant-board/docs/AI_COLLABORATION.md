@@ -416,6 +416,7 @@ v3 + 审计 `2026-09-30-emotion-score-audit.md` + 校准 `2026-09-30-emotion-sco
   （导出 `SocketRepository_execEncryptedHex` @ `0x34bbf0`，`(env, jclass, jstring, jint d) →
   EDX:EAX 符号 int64`，JNI 槽 169/170 既有 mock；无新增门位）。伪造输入对拍矩阵 10 例 +
   50 次重复执行与设备 signsvc 定案行为逐字节一致（一律 `Long.MIN_VALUE`）；`_answer_anti_cheat`
-  按 `getattr(codec, "exec", None)` 自适应零改动。真实作答待开盘收到真实 261 在场观测
-  （验收：`anti_cheat_rounds>0` 且 `death_cause_counts` 无 anti_cheat 升级）。详见
-  `docs/kpl-socket/README.md` §十/§11.10.1/§3.4。
+  按 `getattr(codec, "exec", None)` 自适应零改动。**真机验收收口（2026-11-30 开盘）**：首个
+  真实 261 由 pc 轨 EXEC 成功作答（`anti_cheat_rounds=1`），单会话持续存活（>4min）、
+  `death_cause_counts` 全程空、11-28 的 ~1.2s anti_cheat 死亡循环消失。详见
+  `docs/kpl-socket/README.md` §十/§11.10.1/§3.4/§八-3。
