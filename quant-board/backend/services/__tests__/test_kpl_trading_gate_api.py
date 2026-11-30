@@ -19,6 +19,7 @@ from backend.services.kpl_collector_service import KplCollectorService
 @pytest.fixture
 def serve_client(monkeypatch):
     monkeypatch.setenv("KPL_SERIES_COMPACTION", "0")   # 测试不走日档维护 startup
+    monkeypatch.setenv("KPL_AUTO_START", "0")          # 测试不自动拉起真实采集线程
     import backend.serve_kpl_socket as serve
     svc = KplCollectorService(object(), device_id="d", user_id="0", token="")
     monkeypatch.setattr(serve, "_service", svc)

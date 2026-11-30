@@ -4,7 +4,7 @@
 - GET  /kpl          → 浏览器实时面板（backend/kpl_page/index.html）
 - WS   /ws/kpl-quotes → 订阅采集服务广播的行情/状态/错误事件流
 - GET  /api/kpl/status → 采集服务状态（sessions/pushes/errors/last_error，fail-visible）
-- POST /api/kpl/start → 启动采集线程（幂等）
+- POST /api/kpl/start → 启动采集线程（幂等；进程启动时也会自动启动，KPL_AUTO_START=0 关闭）
 - POST /api/kpl/stop  → 停止采集线程
 - POST /api/kpl/trading-gate → 交易时段门控运行时控制（开关/窗口/周末，无需重启）
 
@@ -234,6 +234,22 @@ def subscription_ids() -> JSONResponse:
     return JSONResponse(content={"ok": True,
                                  "stock_ids": list(svc._stock_ids),
                                  "priority_ids": list(svc._sub_prio_all)})
+
+
+@app.on_event("startup")
+async def _auto_start_collector() -> None:
+    """进程启动即启动采集线程（幂等，与 POST /api/kpl/start 同一语义）。
+
+    采集线程自带交易时段门控：非交易时段 idle_offhours 挂起、时段开始自动建连，
+    自动启动不越门建连。KPL_AUTO_START=0 关闭自动启动（切换需重启进程）；
+    env 在 handler 体内读取（模块可能被测试提前 import，import 时读会取到陈旧值）。
+    pytest 纪律：测试环境须显式置 0——不启动真实采集线程。"""
+    if not _env_flag("KPL_AUTO_START"):
+        return
+    svc = _get_service()
+    async with _service_lock:
+        if not svc.is_running():
+            svc.start()
 
 
 @app.post("/api/kpl/start")

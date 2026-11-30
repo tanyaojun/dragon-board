@@ -855,7 +855,10 @@ death_cause_counts 无升级。
 # 启动采集服务（:8002）；KPL_CODEC=adb 切 signsvc 兑底轨（默认 pc）
 cd quant-board
 set KPL_CODEC=adb && .\.venv\Scripts\python.exe -m uvicorn backend.serve_kpl_socket:app --host 127.0.0.1 --port 8002
-# 面板 http://127.0.0.1:8002/kpl → 点"启动采集"
+# 采集线程随进程启动自动拉起（与 POST /api/kpl/start 同语义，幂等；非交易时段由
+# 交易门控挂起 idle_offhours、时段开始自动建连）；KPL_AUTO_START=0 关闭自动启动
+# （回退口，切换需重启进程）
+# 面板 http://127.0.0.1:8002/kpl → 点"启动采集"（自动启动已生效时无需手点）
 # :8000 主后端正常启动即含 KPL 代理路由（无需额外开关）
 
 # 停止：按命令行过滤进程（venv python.exe 是 launcher+child 双进程对，两个 PID 都要杀）
