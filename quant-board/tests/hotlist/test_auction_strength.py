@@ -5,9 +5,10 @@
 - 纯函数：board_amt 求和（缺值按 0）、boardOpenMean 聚合、fnum；
 - mbl_in_pool 在池谓词与 peak_ratio 排序键边界；
 - trial_strength_roster：root 映射全链（direct>bridge>hist）→ 门链
-  （ST×在池×板块均值×中热额档 1-5亿×金额地板×帧指纹硬剔四条）→
+  （ST×在池×板块均值×金额地板×帧指纹硬剔四条）→
   peakRatio 升序每板前三；
-- 软上限截断记账；fail-visible（trial 缺→整源缺席不阻断、未映射排除、无合格→0）。
+- 软上限/中热额档硬门均拆除（2026-11-28/2026-11-30 裁决）；
+  fail-visible（trial 缺→整源缺席不阻断、未映射排除、无合格→0）。
 """
 from __future__ import annotations
 
@@ -102,7 +103,7 @@ def test_fnum_non_finite_to_none():
 
 def _crow(code, tag="absorb", board=None, **kw):
     """候选行夹具：kw 覆写任意字段。默认值满足门链：
-    pct0925=6.0 + jj_amount=1e8（单股板 Σ=中热档）+ 在池至撮合。
+    pct0925=6.0 + jj_amount=1e8 + 在池至撮合。
     lock：pct0925=10.0+大委买额；flee：pct0925=-8.2（均值门下也挡外）；
     none：pct0925 缺位。tag 仅夹具变体标记，不参与判据。"""
     base = {"max_amount": 5.8e7, "last_amount": 6.0e7, "pct0925": 6.0,
@@ -135,7 +136,7 @@ def _form_fixture(db, spec):
 
 
 def test_roster_absorb_and_lock_selected():
-    """门链：中热额档+peakRatio 板内 top3 排序选股（lock/flee/none 不挡，
+    """门链：均值门+peakRatio 板内 top3 排序选股（lock/flee/none 不挡，
     排名靠 peakRatio）。"""
     db = FakeDb()
     rows = _form_fixture(db, [
@@ -221,6 +222,29 @@ def test_roster_retired_tier_params_ignored():
     rows = _form_fixture(db, [("600100", "absorb", "机器人", {"jj_amount": 3e8})])
     out, _ = AS.trial_strength_roster(db, DATE, rows, tier="strict", max_per_board=3)
     assert [r["code"] for r in out] == ["600100"]
+
+
+def test_roster_no_board_amount_tier_gate():
+    """中热额档硬门已拆除（2026-11-30 用户裁决：3 万亿量能市场板块 Σjj 普遍
+    破 5 亿，[1e8,5e8) 上界把真实主线板整板挡外）：高热板（Σ≥5e8）与低热板
+    （Σ<1e8，个股≥3e7 地板）均按均值门+地板+帧层正常出榜，板块热度仅
+    boardAmount 披露不设门。"""
+    db = FakeDb()
+    rows = _form_fixture(db, [
+        # 高热主线板：Σ=3×2e8=6e8（旧门 ≥5e8 整板挡外）
+        ("600100", "absorb", "算力", {"jj_amount": 2e8, "max_amount": 5.8e8}),
+        ("600101", "absorb", "算力", {"jj_amount": 2e8, "max_amount": 4e8}),
+        ("600102", "absorb", "算力", {"jj_amount": 2e8, "max_amount": 6e8}),
+        # 低热小板：Σ=5e7（旧门 <1e8 挡外；个股 5e7 过 3e7 地板）
+        ("600200", "absorb", "固态电池", {"jj_amount": 5e7, "max_amount": 1e8}),
+    ])
+    out, state = AS.trial_strength_roster(db, DATE, rows)
+    # 全局升序：600102(33.3)<600100(34.5)<600101(50)<600200(50)（tie→code 序）
+    assert [o["code"] for o in out] == ["600102", "600100", "600101", "600200"]
+    assert "hotTierFilteredN" not in state
+    # 固态电池树 root 归一=电池产业链；热度仅披露（高热 6e8 / 低热 5e7 同榜）
+    assert state["boardAmount"]["算力"] == 6e8
+    assert state["boardAmount"]["电池产业链"] == 5e7
 
 
 def test_roster_bridge_mapping():
@@ -443,7 +467,7 @@ def test_amount_floor_blocks_thin_and_zero_and_missing():
         ("600101", "absorb", "机器人", {"jj_amount": 2e7}),      # 薄单
         ("600102", "absorb", "机器人", {"jj_amount": None}),     # 缺额
         ("600103", "absorb", "机器人", {"jj_amount": 3e7}),      # 边界放行
-        ("600104", "absorb", "机器人", {"jj_amount": 1e8}),      # 板额中热档锚
+        ("600104", "absorb", "机器人", {"jj_amount": 1e8}),
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert [o["code"] for o in out] == ["600103", "600104"]
@@ -475,7 +499,7 @@ def test_board_open_mean_gate_blocks_weak_board():
     rows = _form_fixture(db, [
         ("600100", "absorb", "机器人", {"pct0925": 2.0}),
         ("600101", "flee", "机器人", {"pct0925": -8.2}),   # 成员拉低均值→-3.1
-        ("600102", "absorb", "算力", {"pct0925": 6.0, "jj_amount": 3e8}),  # 均值 6.0 过+中热档
+        ("600102", "absorb", "算力", {"pct0925": 6.0, "jj_amount": 3e8}),  # 均值 6.0 过
     ])
     out, state = AS.trial_strength_roster(db, DATE, rows)
     assert [o["code"] for o in out] == ["600102"]

@@ -141,7 +141,8 @@ SOURCE_PUSH = "auction_push"
 SOURCE_JIUYAN_DRAGON = "jiuyan_dragon_t1"
 # 第三源=当前唯一选股源（2026-11-15 预登记 auction-leader-trial-strength-source；
 # 2026-11-28 裁决推送源退出选股后升为单源）：门链终态 §22（ST→MBL在池+
-# end_time≥09:25→板块均值→中热额档→jj地板→帧指纹四条→peakRatio 升序每板前三）；
+# end_time≥09:25→板块均值→jj地板→帧指纹四条→peakRatio 升序每板前三；
+# 中热额档硬门已拆 2026-11-30，3 万亿量能市场 5 亿上界误挡主线板）；
 # 板块 T−1 涨停分组优先（ABM 同口径）
 SOURCE_TRIAL_STRENGTH = "auction_trial_strength"
 BOARD_SOURCE_TRIAL = "jiuyan_root_trial"

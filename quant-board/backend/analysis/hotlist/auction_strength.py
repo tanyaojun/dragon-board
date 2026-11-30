@@ -5,7 +5,7 @@
 甜区对照、marketRegime 温度计披露整体退役，历史口径 git 留档）：资格链 =
   ST 过滤 → 在池门（end_time≥09:25:00，§22：掉池但 App 同屏收录股挡外，
   对齐 §2 回测宇宙与 relay 在池过滤）→ 板块均值门（多归属 any>0）→
-  中热额档 [1e8,5e8)（多归属 any）→ 金额地板 jj_amount≥3e7（§22，缺额挡外
+  金额地板 jj_amount≥3e7（§22，缺额挡外
   计数；原帧指纹①jj≤0 排单组/⑥假吃穿被地板包含归入 zero/thin 细分计数）→
   帧指纹硬剔层四条（peakFrame：f4 平衡带/f2 瞬崖/f1 后建板/深低开出货，
   §19-§20）→ peakRatio 升序每板前三 → 全局升序。peakRatio=(竞价成交额/峰值额)×100，峰值额=
@@ -14,6 +14,10 @@
   披露来源（2026-11-20 补源裁决保留）。判据依赖撮合终值 pct0925
   ——硬闸门 process 口径（终值未到）下全 None → 0 候选 +
   reason=jj_undecidable_no_terminal（fail-visible）。run() 与读口共用单一实现。
+
+中热额档硬门已拆除（2026-11-30 用户裁决：3 万亿量能市场板块 Σjj 普遍破 5 亿，
+[1e8,5e8) 上界把真实主线板整板挡外——消融 alpha 证据为 10-11 月常态量能样本，
+量能中枢上移后失效；板块热度改由 boardAmount 披露不设门）。
 
 单一事实源（AGENTS §1.2-1）：mbl_in_pool/peak_ratio/fnum/assign_root_boards
 由本模块承载（禁第二套）；root 映射全链 = jiuyan_board.board_index > 板块名称桥
@@ -41,12 +45,7 @@ from typing import Any
 
 from backend.services.jev import jiuyan_board, jiuyan_industry_root
 
-# ── 门链常量（102 日回测+消融证据=预登记 §12，alpha 主源=中热额档）──
-# 板块 Σjj_amount 中热档（左闭右开，元；消融 abl_no_boardtier -0.12 vs 全门 +0.49）
-# 下沿 1e8：002771 真视通 11-20 算力板额 1.x亿 出档误挡裁决放宽（§15）
-MID_HOT_LO = 1e8
-MID_HOT_HI = 5e8
-MID_HOT_NAME = "中热 1-5亿"
+# ── 门链常量 ──
 # 每板前三（旧合同 max_per_board 默认）
 ROSTER_MAX_PER_BOARD = 3
 # 金额地板（§22）：jj_amount≥3e7 硬门；原帧指纹①jj≤0 排单组/⑥假吃穿被地板
@@ -147,12 +146,14 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     trial_rows = dict[code→试盘行具名字段]（run() 窗内采集 / kpl_bidding_series 派生日档）。
     返回 (rows, state)：rows = [{code, name, board, trialStrength:{rank,
     boardTrialN, caliber, peakRatio, pct0925, open0925Src, endTime,
-    boardOpenMean, boardAmt, btier, lastAmount}}]
+    boardOpenMean, boardAmt, lastAmount}}]
     （peakRatio 升序全局 rank，tie→code 序，§17 裁决③）；
     state = {state, date, mappedN, unmappedN, selectedN,
     frameGateHits, reason?}。
     全局每日软上限已拆除（2026-11-28 用户裁决：截断股无档页面不可见；
-    出榜数=每板前三之和）。max_per_board/tier 参数退役保留兼容（忽略）。
+    出榜数=每板前三之和）。中热额档硬门已拆除（2026-11-30 用户裁决：
+    3 万亿量能市场 5 亿上界误挡主线板）。
+    max_per_board/tier 参数退役保留兼容（忽略）。
     """
     state: dict = {"state": "ok", "date": date, "mappedN": 0, "unmappedN": 0,
                    "selectedN": 0}
@@ -160,7 +161,7 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
         raise ValueError(f"trial_strength_roster: 未知 caliber {caliber!r}")
     state["caliber"] = caliber
     state["selection"] = ("frame_peak: ST→在池(end_time≥09:25,§22)"
-                          "→板块均值门→中热额档[1e8,5e8)→金额地板jj≥3e7(§22)"
+                          "→板块均值门→金额地板jj≥3e7(§22)"
                           "→帧指纹硬剔四条(§19-§20,①⑥归入地板)→peakRatio升序每板前三")
     if not trial_rows:
         return [], {**state, "state": "absent", "reason": "no_trial_rows"}
@@ -202,7 +203,7 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     state["mappedN"] = len(mapped)
     state["unmappedN"] = len(rows) - len(mapped)
     # 资格链（2026-11-26 裁决：form_tag/来源门退役）：计数逐级 fail-visible
-    # （st/pool/board/hot/frameGate/peakRatioUndecidable）。
+    # （st/pool/board/frameGate/peakRatioUndecidable）。
     def _is_st(code: str) -> bool:
         return "ST" in str(names.get(code, "")).upper()
 
@@ -219,8 +220,7 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
     _pool_passed = [r for r in _base if mbl_in_pool(r)]
     # ③ 板块开盘涨幅均值门（多归属任一>0 即过，单源=jiuyan_board.
     # board_attribution；聚合宇宙=全试盘行多归属展开；缺≠≤0 不伪装）。
-    # ④ 中热额档：板块 Σjj_amount∈[1e8,5e8)（多归属 any；消融证 alpha 主源）。
-    # ⑤ 排序键=peakRatio（竞价成交额/峰值额×100 升序每板 top3；峰值额=
+    # ④ 排序键=peakRatio（竞价成交额/峰值额×100 升序每板 top3；峰值额=
     # 全窗委买最高观测 max_amount，002771 11-20 5.81亿 对拍吻合）
     from backend.services.jev.jiuyan_board import (
         board_attribution, membership_boards)
@@ -242,25 +242,17 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
         return any(board_open_mean.get(b) is not None and board_open_mean[b] > 0
                    for b in membership_boards(_attr.get(r["code"], {})))
 
-    def _hot_tier_ok(r: dict) -> bool:
-        return any(MID_HOT_LO <= _amt.get(b, 0.0) < MID_HOT_HI
-                   for b in membership_boards(_attr.get(r["code"], {})))
-
     mean_passed = [r for r in _pool_passed if _board_gate_ok(r)]
     _bn = len(_pool_passed) - len(mean_passed)
     if _bn:
         state["boardGateFilteredN"] = _bn
-    hot_passed = [r for r in mean_passed if _hot_tier_ok(r)]
-    _hn = len(mean_passed) - len(hot_passed)
-    if _hn:
-        state["hotTierFilteredN"] = _hn
     # ⑤ 金额地板（§22，2026-11-24 用户裁决）：jj_amount≥3e7 硬门；缺额挡外
     # +计数（fail-visible 不烘 0）；zero=排单组/thin=薄单细分计数（原帧指纹
     # ①⑥语义保留披露，判据单源在本门）。
     _floor_hits: Counter = Counter()
     _floor_missing = 0
     floor_passed: list[dict] = []
-    for r in hot_passed:
+    for r in mean_passed:
         ja = fnum(r.get("jj_amount"))
         if ja is None:
             _floor_missing += 1
@@ -356,7 +348,6 @@ def trial_strength_roster(db: Any, date: str, trial_rows: dict | None, *,
                       "caliber": caliber,
                       "peakRatio": round(r["_peakRatio"], 2),
                       "boardAmt": _amt.get(r["board"]),
-                      "btier": MID_HOT_NAME,
                       "pct0925": r.get("terminal_pct"),
                       # 板内排位（同板试盘对比行）：降序序位，并列取最小
                       "pctRank": (_pp.index(_p_me) + 1) if _p_me is not None and _p_me in _pp else None,

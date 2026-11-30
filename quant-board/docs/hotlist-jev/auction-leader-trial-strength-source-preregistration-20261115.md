@@ -5,6 +5,9 @@
 > 选股，竞价强度升为唯一选股源（推送仅存语料推送行/直播归档/披露）；②「每日软上限
 > max_total=6/`--trial-max`/截断记账」拆除：截断股无档页面不可见，出榜=每板前三之和；
 > ③「第三源不单独触发」作废：trial 即人群，整源缺席=当日跳过（缺席不冻结）。
+> **【2026-11-30 用户裁决加注：中热额档硬门拆除】**C2 严格档的「中热 2-5亿板块」
+> 门（演化终态 [1e8,5e8)，MID_HOT_LO/HI/btier）退役：3 万亿量能市场板块 Σjj
+> 普遍破 5 亿，上界把真实主线板整板挡外；板块热度仅 boardAmount 披露不设门。
 > 现行资格链以 `backend/analysis/hotlist/auction_strength.py` 头注为准；
 > 锚人群桶翻转（trial 存活，推送/jiuyan 退役桶不计入）见 `source_bucket`。
 > 基线 = `auction-leader-vA2-preregistration-20261114.md` / vA3（题集现行代际）。
