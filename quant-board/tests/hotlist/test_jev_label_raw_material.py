@@ -324,6 +324,52 @@ def test_market_facts_line_zhaban_rate_single_when_no_rushing():
     assert "触板未封" not in line
 
 
+# ---- 盘面事实行跨进程记忆档（jev_market_facts_cache）----
+
+class _MemoCol:
+    """带写路径的记忆档假集合（业务 FakeCol 只读，够不到 update_one）。"""
+
+    def __init__(self):
+        self.docs: dict = {}
+
+    def find_one(self, query=None, projection=None):
+        return self.docs.get((query or {}).get("_id"))
+
+    def update_one(self, q, update, upsert=False):
+        self.docs[q["_id"]] = update["$set"]
+
+
+def test_facts_memo_roundtrip_and_failure_fallback():
+    """记忆档读写往返；库异常回退（load→None、save 静默吞，advisory 不阻断）。"""
+    from backend.operations import jev_label_jiuyan as runner
+    db = FakeDb({"jev_market_facts_cache": _MemoCol()})
+    key = ("dragonboard_live", "2026-09-30", "None", True)
+    assert runner._facts_memo_load(db, key) is None
+    runner._facts_memo_save(db, key, "记忆行")
+    assert runner._facts_memo_load(db, key) == "记忆行"
+
+    class _BoomDb:
+        def __getitem__(self, name):
+            raise RuntimeError("db down")
+
+    assert runner._facts_memo_load(_BoomDb(), key) is None
+    runner._facts_memo_save(_BoomDb(), key, "记忆行")   # 不抛
+
+
+def test_market_facts_line_memo_hit_short_circuits_recompute():
+    """命中即直读：键（dataset, 日, final fetchedAt 戳, ths_cross）对上就返回记忆行，
+    键外原料全缺也不重算。"""
+    from backend.operations import jev_label_jiuyan as runner
+    memo = _MemoCol()
+    db = FakeDb({
+        "jiuyan_action": FakeCol([_jiuyan_final("2026-09-30", [1])]),   # 无 fetchedAt → 键戳 repr(None)
+        "jev_market_facts_cache": memo,
+    })
+    key = "|".join(str(x) for x in ("dragonboard_live", "2026-09-30", repr(None), True))
+    memo.docs[key] = {"line": "MEMO 直读行"}
+    assert market_facts_line(db, "2026-09-30") == "MEMO 直读行"
+
+
 def _jiuyan_final(date: str, boards: list, *, codes: list | None = None) -> dict:
     """boards: 每股真实板数（None=韭研首板不标 num）；codes 可指定（默认 60000{i}）。"""
     stocks = []

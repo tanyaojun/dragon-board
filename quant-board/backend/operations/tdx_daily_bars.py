@@ -23,6 +23,10 @@ TDX_HOSTS_PATH = Path(r"D:\dragon-board\python-bridge\tdx_hosts.json")
 # 裁决单主链=MorningBiddingList，open_pct 字段归档后删除），当日棒不再被消费。
 _BARS_CACHE: dict[tuple[str, int], dict[str, dict] | None] = {}
 
+# 健康节点粘滞：上次成功出 K 线的节点优先复用（晨间批量逐股取数不再每股从池头
+# 重探——池头死节点时每股白付 connect/recv 超时税，几十股串行即拖垮晨间挂链）。
+_LAST_GOOD_HOST: dict | None = None
+
 # 覆盖式渐进 offset 阶梯（2026-11-16 自 leader_wzs 下沉为单源）：15≈近3周 → 250≈近1年；
 # 命中即停。同进程多日回填时各档位全部进 _BARS_CACHE，首日后零网络。
 _BAR_OFFSET_LADDER: tuple[int, ...] = (15, 40, 80, 160, 250)
@@ -55,12 +59,15 @@ def fetch_daily_bars(code: str, offset: int = 15, max_probe: int = 15,
     def _setup(self):
         _setup_no3(self)
 
+    global _LAST_GOOD_HOST
     from tdxpy.hq import TdxHq_API
     TdxHq_API.setup = _setup
     pool = json.loads(TDX_HOSTS_PATH.read_text(encoding="utf-8"))["candidates"]
+    ordered = ([_LAST_GOOD_HOST] + [h for h in pool if h != _LAST_GOOD_HOST]) \
+        if _LAST_GOOD_HOST else pool
     market = _market_of(code)
     last_err: Exception | None = None
-    for h in pool[:max_probe]:
+    for h in ordered[:max_probe]:
         api = TdxHq_API()
         try:
             if not api.connect(h["ip"], int(h.get("port") or 7709), time_out=5):
@@ -78,6 +85,7 @@ def fetch_daily_bars(code: str, offset: int = 15, max_probe: int = 15,
                        {"open": float(b["open"]), "close": float(b["close"])}
                        for b in bars}
                 _BARS_CACHE[key] = out
+                _LAST_GOOD_HOST = h
                 return out
             last_err = RuntimeError(f"{h['ip']} 空 K 线")
         except Exception as exc:   # 单节点失败换下一个

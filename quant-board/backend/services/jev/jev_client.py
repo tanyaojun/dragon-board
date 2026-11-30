@@ -43,6 +43,13 @@ def _envelope_completed(envelope: dict) -> bool:
     )
 
 
+# CF 通道显式系统代理链 opener（getproxies：环境变量 + Windows 注册表）：进程内
+# 其余模块可能 install_opener 挂全局无代理 opener（行情国内源直连纪律），CF 域
+# 不随该安装直连，保持系统代理出口。测试禁真调 CF 由 conftest 护栏对本 opener
+# 单独拦截（与模块级 urlopen 护栏并行）。
+_CF_OPENER = urllib.request.build_opener()
+
+
 def _call_primary(account_id: str, api_token: str, state: dict, questions: dict,
                   model: str = "typesafe/jev", timeout: int = 60) -> tuple[dict, int]:
     """单次 CF ai/run 调用；网络层/非法响应体不拋异常，返回 failure envelope（fail-visible）。"""
@@ -53,7 +60,7 @@ def _call_primary(account_id: str, api_token: str, state: dict, questions: dict,
     req.add_header("Content-Type", "application/json")
     t0 = time.time()
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _CF_OPENER.open(req, timeout=timeout) as r:
             return json.loads(r.read()), int((time.time() - t0) * 1000)
     except urllib.error.HTTPError as e:
         try:

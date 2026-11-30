@@ -95,19 +95,32 @@ def pytest_collection_modifyitems(config, items):
 @pytest.fixture(autouse=True)
 def _forbid_real_jev_calls(monkeypatch):
     """硬护栏（AGENTS §1.2-7）：任何测试触发真实 jev 端点立即显式失败，
-    而不是默默烧 token。漏 mock 的测试在此拦下（fail-visible）。"""
+    而不是默默烧 token。漏 mock 的测试在此拦下（fail-visible）。
+    拦两处传输：模块级 urlopen 与 jev_client._CF_OPENER（CF 通道自持系统代理链
+    opener，不经模块级 urlopen）。"""
     import urllib.request as _urllib_request
 
     real_urlopen = _urllib_request.urlopen
 
-    def _guarded_urlopen(req, *args, **kwargs):
-        url = req.full_url if isinstance(req, _urllib_request.Request) else str(req)
+    def _reject_jev_url(url):
         if any(host in url for host in ("api.cloudflare.com", "gateway.ai.cloudflare.com")):
             raise AssertionError(
                 f"测试禁止真实 jev 调用（AGENTS §1.2-7）：必须 monkeypatch call_jev。url={url[:120]}")
+
+    def _guarded_urlopen(req, *args, **kwargs):
+        _reject_jev_url(req.full_url if isinstance(req, _urllib_request.Request) else str(req))
         return real_urlopen(req, *args, **kwargs)
 
     monkeypatch.setattr(_urllib_request, "urlopen", _guarded_urlopen)
+
+    from backend.services.jev import jev_client as _jev_client
+    real_opener_open = _jev_client._CF_OPENER.open
+
+    def _guarded_opener_open(req, *args, **kwargs):
+        _reject_jev_url(req.full_url if isinstance(req, _urllib_request.Request) else str(req))
+        return real_opener_open(req, *args, **kwargs)
+
+    monkeypatch.setattr(_jev_client._CF_OPENER, "open", _guarded_opener_open)
     yield
 
 
@@ -191,8 +204,7 @@ def _tdx_daily_bars_offline_guard(monkeypatch):
 # 其余调用 build_pilot_narrative 的文件会串读前一个夹具算出的文本（同日期）。
 _JEV_RUNNER_CACHES = (
     "_STREAK_CACHE", "_FACTS_CACHE", "_ADVDEC_CACHE", "_THS_CACHE",
-    "_DAILY_BARS_CACHE", "_INTRA_CACHE", "_DIV_LIST_CACHE", "_DIV_FAIL_UNTIL",
-    "_MKT_COORD_CACHE", "_DATE_AXIS_CACHE", "_JIYAN_EXPOUND_CACHE",
+    "_DAILY_BARS_CACHE", "_INTRA_CACHE", "_MKT_COORD_CACHE", "_DATE_AXIS_CACHE", "_JIYAN_EXPOUND_CACHE",
     "_BOARD_PREV_CACHE", "_THS_STATE_CACHE",
     # v3.2b（2026-10-21）：解析首现回溯/板块 T-2 回看的多日轴记忆化
     # （旧单日 `_PREV_TRADING_DATE_CACHE` 已随 D8 回看扩展退役删除）
@@ -225,9 +237,6 @@ def _clear_io_caches():
     from backend.operations import market_dieban_pool as _dieban
     from backend.analysis.hotlist import weak_to_strong as _wzs
 
-    # 除权因子源（百度）的缓存/失败退避也是模块级 IO 状态：残留会让后续用例静默拿到
-    # 空事件表而假失败（2026-10-16 实测：test_jev_streak_map 跑完后
-    # test_jev_dividend_adjust 的除权解析用例 KeyError）
     _clear_jev_runner_caches(_runner)
     # 弱转强基线/涨停序列缓存（analysis 层，非 runner 属性，单独清；2026-10-22a）
     _wzs._BASELINE_CACHE.clear()
@@ -308,9 +317,9 @@ def _em_offline_guard(monkeypatch):
 def _akshare_offline_stub(monkeypatch):
     """P1-1 review（2026-10-11）：任何测试路径触到 akshare 一律改为离线失败。
 
-    除权日程取数（_div_event_list）捕获异常后回退原口径——把「测试意外触网」从静默外呼
-    变为干净的离线回退，根绝 AGENTS §1.2-7 延伸违规；需要模拟百度日程的测试在用例内
-    自行 monkeypatch.setitem(sys.modules, "akshare", fake) 覆盖本 stub（LIFO 还原）。
+    akshare 已永久作废（AGENTS 红线 10）且百度除权日程源退役：任何测试路径触到
+    akshare 一律离线失败（tripwire 防复活）；确需 fake akshare 的用例自行
+    monkeypatch.setitem(sys.modules, "akshare", fake) 覆盖本 stub（LIFO 还原）。
     """
     import types
 

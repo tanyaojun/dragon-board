@@ -106,38 +106,14 @@ def test_div_scale_map_recurrence():
     assert abs(scale["2026-06-01"] - 9.95 / 10.45 * 9.50 / 10.0) < 1e-9
 
 
-def test_adj_prev_series_no_event_day(monkeypatch):
-    """非除权股：事件表无该股 → 空 series（原口径），且不触网（_div_event_list 打桩）。"""
-    import backend.operations.jev_label_jiuyan as runner
-    monkeypatch.setattr(runner, "_div_event_list", lambda date: {})
-    bars = [{"date": "2026-06-01", "high": 10.0, "close": 10.0, "vol": 100.0},
-            {"date": "2026-06-02", "high": 5.5, "close": 5.5, "vol": 400.0}]
-    assert runner._adj_prev_series("2026-06-02", "600000", bars) == {}
-
-
-def test_adj_prev_series_band_guard(monkeypatch):
-    """review P1-3 可信带：配股混合事件算出越界参考价（当日涨跌幅超板+5pp）→ 该链接剔出。"""
+def test_adj_prev_series_source_retired():
+    """除权日程外源退役（2026-11-30：akshare 百度源 404 死链 + AGENTS 红线 10
+    akshare 永久作废）：_adj_prev_series 恒空表=全链接原口径，且零外源零外呼。"""
     import backend.operations.jev_label_jiuyan as runner
     bars = [{"date": "2026-06-01", "high": 20.0, "close": 20.0, "vol": 100.0},
-            {"date": "2026-06-02", "high": 16.6, "close": 16.5, "vol": 400.0}]
-    # 配股混合（百度表无配股价）：公式给 (20-0)/1=20 → close/参考价=0.825=-17.5% 超板 → 剔除
-    monkeypatch.setattr(runner, "_div_event_list", lambda date: {"600000": (0.0, 0.0)})
+            {"date": "2026-06-02", "high": 20.45, "close": 20.45, "vol": 400.0}]
     assert runner._adj_prev_series("2026-06-02", "600000", bars) == {}
-    # 正常除息：参考价 19.0，close 20.45=+7.6% 带内 → 保留
-    bars2 = [{"date": "2026-06-01", "high": 20.0, "close": 20.0, "vol": 100.0},
-             {"date": "2026-06-02", "high": 20.45, "close": 20.45, "vol": 400.0}]
-    monkeypatch.setattr(runner, "_div_event_list", lambda date: {"600000": (1.0, 0.0)})
-    out = runner._adj_prev_series("2026-06-02", "600000", bars2)
-    assert out == {"2026-06-02": 19.0}
-
-
-def test_adj_prev_series_rejects_nonpositive_ref(monkeypatch):
-    """review P2-3：分红>股价的退化参考价（≤0）不得进 map。"""
-    import backend.operations.jev_label_jiuyan as runner
-    bars = [{"date": "2026-06-01", "high": 1.0, "close": 1.0, "vol": 100.0},
-            {"date": "2026-06-02", "high": 1.0, "close": 1.0, "vol": 100.0}]
-    monkeypatch.setattr(runner, "_div_event_list", lambda date: {"600000": (2.0, 0.0)})
-    assert runner._adj_prev_series("2026-06-02", "600000", bars) == {}
+    assert not hasattr(runner, "_div_event_list")   # 死源机制随退役删除（防复活）
 
 
 def test_none_adj_prev_is_identity():
@@ -165,32 +141,6 @@ def test_shell_wiring_adj_series_miss_falls_back(monkeypatch):
     line = runner.limitup_sequence_line("2026-06-02", "600000", None, n=2)
     assert "除权修正" not in line  # 非除权股=原口径无注记
     assert runner._prev_close_of_date("2026-06-02", "600000") == 10.0
-
-
-def test_div_event_list_parses_baidu_rows(monkeypatch):
-    """百度日程解析：每10股口径归一每股、非 SH/SZ 剔除、'-' 解析为 0。"""
-    import sys
-    import types
-
-    import pandas as pd
-
-    fake = types.ModuleType("akshare")
-    fake.news_trade_notify_dividend_baidu = lambda date: pd.DataFrame([
-        {"股票代码": "603337", "除权日": "2026-10-09", "分红": "3.00元", "送股": "-",
-         "转增": "-", "实物": "-", "交易所": "SH", "股票简称": "XD杰克科", "报告期": "2026-10-09"},
-        {"股票代码": "300919", "除权日": "2026-10-09", "分红": "3.80元", "送股": "2股",
-         "转增": "3股", "实物": "-", "交易所": "SZ", "股票简称": "X", "报告期": "2026-10-09"},
-        {"股票代码": "01398", "除权日": "2026-10-09", "分红": "0.15港元", "送股": "-",
-         "转增": "-", "实物": "-", "交易所": "HK", "股票简称": "工商银行", "报告期": "2026-10-09"},
-    ])
-    monkeypatch.setitem(sys.modules, "akshare", fake)
-    runner._DIV_LIST_CACHE.clear()
-    out = runner._div_event_list("2026-10-09")
-    assert out["603337"] == (0.30, 0.0)            # 每10股3元 → 每股 0.30
-    assert out["300919"] == (0.38, 0.5)            # 每10股3.8元+送2转3 → 每股 0.38、送转 0.5
-    assert "01398" not in out                       # HK 剔除
-    assert runner._DIV_LIST_CACHE["2026-10-09"] == out  # 缓存
-    runner._DIV_LIST_CACHE.clear()                  # review P2-1：不残留跨用例
 
 
 # ── P1-2 zhaban 昨日 THS 身位 ──

@@ -944,6 +944,10 @@ def market_facts_line(db, date: str, dataset_id: str = DEFAULT_DATASET_ID,
     cache_key = (dataset_id, date, stamp, ths_cross)
     if cache_key in _FACTS_CACHE:
         return _FACTS_CACHE[cache_key]
+    memo = _facts_memo_load(db, cache_key)
+    if memo is not None:
+        _FACTS_CACHE[cache_key] = memo
+        return memo
     cur = market_metrics(db, date, dataset_id)
     if not cur:
         return f"盘面事实：{date} 盘面指标缺失"
@@ -1031,7 +1035,39 @@ def market_facts_line(db, date: str, dataset_id: str = DEFAULT_DATASET_ID,
             f' · {board_txt}'
             + _advdec_segment(db, date, dataset_id))
     _FACTS_CACHE[cache_key] = line
+    _facts_memo_save(db, cache_key, line)
     return line
+
+
+# 盘面事实行跨进程记忆档（_FACTS_CACHE 的 Mongo 镜像）：晨间子进程冷启动不再重算
+# 约 60s 的 T−1 历史分位链——17:30 题材链等任一链当日先算过即直读。读写失败回退
+# 重算（advisory，不阻断）。键=（dataset_id, date, final fetchedAt 戳, ths_cross）：
+# final 重采覆写后旧记忆档自然失效；键外输入（跌停全市场源懒加载时机、T−1 历史
+# 链对前日 final 的重采、advdec 分段重算）不在键内——命中行可能带这类降级口径，
+# 至次日 stamp 翻转自愈。
+_MARKET_FACTS_MEMO_COLLECTION = "jev_market_facts_cache"
+
+
+def _facts_memo_key(cache_key: tuple) -> str:
+    return "|".join(str(x) for x in cache_key)
+
+
+def _facts_memo_load(db, cache_key: tuple) -> str | None:
+    try:
+        doc = db[_MARKET_FACTS_MEMO_COLLECTION].find_one(
+            {"_id": _facts_memo_key(cache_key)}, {"line": 1})
+        return (doc or {}).get("line")
+    except Exception:
+        return None
+
+
+def _facts_memo_save(db, cache_key: tuple, line: str) -> None:
+    try:
+        db[_MARKET_FACTS_MEMO_COLLECTION].update_one(
+            {"_id": _facts_memo_key(cache_key)},
+            {"$set": {"line": line}}, upsert=True)
+    except Exception:
+        pass
 
 
 def _pct_txt(vals, cur_v) -> str:
@@ -1386,10 +1422,6 @@ def ths_ladder_state(db, date: str, dataset_id: str = DEFAULT_DATASET_ID) -> dic
 #      首板单锚判不出高位，龙版传媒 605577 首板但距 20 日高点仅 7.8%/窗口涨幅 62.5% 实锤） ----
 _POSITION_LOCK = threading.Lock()
 
-_DIV_LOCK = threading.Lock()
-_DIV_LIST_CACHE: dict[str, dict[str, tuple[float, float]]] = {}
-_DIV_FAIL_UNTIL: dict[str, float] = {}  # 失败负缓存（5 分钟退避，防重试风暴 review P1-2）
-_DIV_FAIL_TTL = 300.0
 _DAILY_CLIENT: Any = None
 _DAILY_BARS_CACHE: dict[tuple, list[dict]] = {}
 _TDX_DOWN_UNTIL = 0.0
@@ -1762,95 +1794,14 @@ def _online_vol_factor(local: list[dict], online: list[dict]) -> tuple[float, st
     return _ONLINE_VOL_TO_LOCAL_DEFAULT, "assumed"
 
 
-def _div_num(v: Any) -> float:
-    """'3.00元'/'5股'/'-' → float（百度日程每10股口径原值）；不可解析 → 0.0。"""
-    import re
-
-    if v is None:
-        return 0.0
-    s = re.sub(r"[^0-9.]", "", str(v))
-    try:
-        return float(s) if s else 0.0
-    except ValueError:
-        return 0.0
-
-
-def _div_event_list(date: str) -> dict[str, tuple[float, float]]:
-    """date 当日 A 股除权除息事件 {code: (每股分红, 每股送转合计)}——P1-1 因子源
-    （预登记 jev-ammo-p1-preregistration.md §一；百度除权除息日程 × 交易所公式）。
-
-    百度口径=每10股（603337 XD杰克科 实证：分红 3.00 元 → 参考价按 /10 扣，35.00→34.70）；
-    此处归一为每股口径。仅收 SH/SZ；配股（无配股价字段）不进公式→该股回退原口径。
-    失败/空日/解析失败 → {}（fail-visible，调用方原口径）；空 {}=拉取成功确证无事件才进缓存，失败不缓存下次重试（review I-3）。
-    """
-    with _DIV_LOCK:
-        if date in _DIV_LIST_CACHE:
-            return _DIV_LIST_CACHE[date]
-        if time.time() < _DIV_FAIL_UNTIL.get(date, 0.0):
-            return {}  # 失败退避窗内：静默回退原口径（I-3 语义不变，防每链接重试风暴）
-    out: dict[str, tuple[float, float]] = {}
-    try:
-        import akshare as ak
-
-        df = ak.news_trade_notify_dividend_baidu(date=date.replace("-", ""))
-        if df is not None and len(df) > 0 and not {"股票代码", "交易所", "分红", "送股", "转增"} <= set(df.columns):
-            # review P2-2：百度改版列漂移 → 按失败处理（负缓存重试），不得静默当「无事件」
-            raise ValueError(f"除权日程列漂移: {list(df.columns)[:8]}")
-        for _, r in (df.iterrows() if df is not None and len(df) > 0 else []):
-            if str(r.get("交易所") or "") not in ("SH", "SZ"):
-                continue
-            code = str(r.get("股票代码") or "")
-            div, bonus = _div_num(r.get("分红")) / 10.0, _div_num(r.get("送股")) / 10.0 \
-                + _div_num(r.get("转增")) / 10.0
-            if code and (div or bonus):
-                out[code] = (div, bonus)
-    except Exception as exc:  # noqa: BLE001 — review I-3：失败与「当日真无事件」必须区分
-        # 网络抖动等失败 → 直接返回不缓存（下次调用重试）、留痕；缓存空 {} 只允许出现在
-        # 拉取成功但当日确无事件（原实现把失败永久缓存为 {}，当日若真有除权事件，
-        # 板序/位置轴会用错参考价且无任何标记）。
-        print(f"[div-events] {date} 除权日程拉取失败（负缓存 {_DIV_FAIL_TTL:.0f}s 后重试）："
-              f"{type(exc).__name__}: {str(exc)[:150]}")
-        with _DIV_LOCK:
-            _DIV_FAIL_UNTIL[date] = time.time() + _DIV_FAIL_TTL
-        return {}
-    with _DIV_LOCK:
-        _DIV_LIST_CACHE[date] = out
-    return out
-
-
-_ADJ_LOOKBACK = 45   # 除权参考价只算最近 N 个链接日
-
-
 def _adj_prev_series(date: str, code: str, bars: list[dict]) -> dict[str, float]:
-    """窗口内逐链接的除权参考价 {链接日 t: 交易所参考价}——仅 t 为该股除权日才有键（P1-1）。
+    """窗口内逐链接的除权参考价 {链接日 t: 交易所参考价}（P1-1）。
 
-    参考价 = round((原始前收 − 每股分红) / (1 + 每股送转), 2)（交易所除权除息公式）。
-
-    2026-10-18（「开长窗」配套）：只算最近 `_ADJ_LOOKBACK` 个链接。本函数为**每个链接日**
-    查一次百度除权日程（akshare 无批量口），而本地全历史棒把窗口从 60 → 400 根，外呼被放大
-    6.7×（实测单日重算卡在日程拉取 >18 分钟）。消费方只用近端键——`_bar_verdict` 取
-    `adj.get(date)`（末链接）、`jiuyan_consecutive_streaks` 回溯链路 ≤ 区间板数（实测 ≤12），
-    `position/sequence_line_from_bars` ≤10 天——45 有 3.75× 余量。再远的链接回退原口径
-    （与旧 60 根窗时代一致：窗口外的链接本来也没有除权修正）。
-    """
-    window = [b for b in bars if b["date"] <= date]
-    out: dict[str, float] = {}
-    band = limit_ratio(code) + 0.05
-    start = max(1, len(window) - _ADJ_LOOKBACK)
-    for i in range(start, len(window)):
-        ev = _div_event_list(window[i]["date"]).get(code)
-        prev_close = window[i - 1]["close"]
-        cur_close = window[i].get("close")
-        if (ev and isinstance(prev_close, (int, float)) and not isinstance(prev_close, bool)
-                and prev_close > 0):
-            div, bonus = ev
-            ref = round((prev_close - div) / (1 + bonus), 2)
-            # review P1-3 可信带（预登记 §一防线的逐链接实现）：当日真实涨跌幅（close/参考价）
-            # 不得超涨跌幅板+5pp——配股混合事件（百度表无配股价）会算出越界参考价，回退原口径
-            if (ref > 0 and isinstance(cur_close, (int, float)) and not isinstance(cur_close, bool)
-                    and cur_close > 0 and abs(cur_close / ref - 1) <= band):
-                out[window[i]["date"]] = ref
-    return out
+    除权日程外源（akshare 百度日程）已退役（2026-11-30：上游 404 死链且 akshare
+    永久作废——AGENTS 红线 10；实测每进程 50+ 日期各试一次 ≈55s 拖垮晨间挂链），
+    恒空表=全部链接回退原口径（无事件/取数失败的同款既有语义，消费方 fail-visible）。
+    恢复除权因子须先接入新日程源（用户裁决）。"""
+    return {}
 
 
 def stock_position_line(date: str, code: str) -> str:

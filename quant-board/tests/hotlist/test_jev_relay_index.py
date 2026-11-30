@@ -1115,27 +1115,13 @@ def test_bars_offset_env(monkeypatch):
     assert _bars_offset() == 20          # 下限保护
 
 
-def test_adj_prev_series_bounded_lookback(monkeypatch):
-    """除权日程查询有界回看（2026-10-18「开长窗」配套）：
-
-    本地全历史棒把窗口 60→400 后，`_adj_prev_series` 的「每链接日一次百度日程」外呼被放大
-    6.7×（实测单日重算卡 >18 分钟）。消费者只用近端键（`_bar_verdict` 取 `adj.get(date)`、
-    真连板回溯 ≤ 区间板数、位置/序列 ≤10 天）→ 只算最近 `_ADJ_LOOKBACK` 个链接。
-    """
+def test_adj_prev_series_source_retired():
+    """除权日程外源退役（2026-11-30，akshare 百度源 404 死链 + 红线 10）：恒空表
+    =全链接原口径；旧「每链接日一次百度日程」外呼通道不复存在（防复活）。"""
     from backend.operations import jev_label_jiuyan as J
-    seen: list[str] = []
-
-    def fake_div(date: str) -> dict:
-        seen.append(date)
-        return {"600000": (0.5, 0.0)}          # 每个链接日都有除权事件
-
-    monkeypatch.setattr(J, "_div_event_list", fake_div)
     bars = [{"date": f"2026-{1 + (i // 28):02d}-{1 + (i % 28):02d}", "high": 10.0, "close": 10.0}
             for i in range(200)]
-    out = J._adj_prev_series(bars[-1]["date"], "600000", bars)
-    assert len(seen) <= J._ADJ_LOOKBACK                 # 有界：不再整窗 199 次外呼
-    assert set(out) <= {b["date"] for b in bars[-J._ADJ_LOOKBACK:]}   # 只出近端键
-    assert J._ADJ_LOOKBACK == 45
+    assert J._adj_prev_series(bars[-1]["date"], "600000", bars) == {}
 
 
 def test_relay_flow_line_today_bars_missing_not_fake_coverage(monkeypatch):

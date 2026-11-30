@@ -72,6 +72,15 @@ class KplRankingError(RuntimeError):
 
 # ── HTTP 层（测试 mock 点） ─────────────────────────────────────────────────
 
+# 行情源直连：urllib 默认吃系统代理（本机代理会使 qt.gtimg.cn 请求拖到秒级超时），
+# 与项目 httpx trust_env=False 同款纪律。经 install_opener 挂全局无代理 opener，
+# 请求仍走模块级 urlopen（测试 mock 点不变）。全局安装同进程生效——已核对使用方
+# 均为内网/国内端点（本地健康检查、python-bridge 桥、KPL 2301 推送 CDN、
+# kaipanla/qt.gtimg 家族），直连可达；外部域（api.cloudflare.com）在 jev_client
+# 自持系统代理链 opener，不随本安装直连。
+urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
+
+
 def _post_form(url: str, params: Dict[str, Any], ua: str) -> dict:
     """POST form + JSON 解析；HTTP 层异常抛 KplRankingError（结构化）。"""
     global _last_request_at

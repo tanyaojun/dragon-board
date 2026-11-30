@@ -88,7 +88,8 @@ def test_call_jev_malformed_body_degraded_not_raise(monkeypatch):
         def read(self):
             return b"<html>502 Bad Gateway</html>"
 
-    monkeypatch.setattr(jev_client.urllib.request, "urlopen", lambda req, timeout=None: _Resp())
+    # CF 通道传输 = jev_client._CF_OPENER（自持系统代理链 opener，不经模块级 urlopen）
+    monkeypatch.setattr(jev_client._CF_OPENER, "open", lambda req, timeout=None: _Resp())
     envelope, ms = jev_client.call_jev("acc", "tok", "state", {"q": 1})
     assert envelope["success"] is False
     assert "JSONDecodeError" in envelope["errors"][0]["message"]
