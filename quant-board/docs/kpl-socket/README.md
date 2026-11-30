@@ -364,6 +364,11 @@ staged1/staged2 的「阈值窗」拟合是过拟合（150-170 帧/窗恰好拟�
   伴生语料按缺席纪律降级（消费方 fetch_reason_corpus 已结构化降级）。
   测试 test_theme_corpus_mapping_fallback + 615 passed + 实弹验证
   （无日档日期 ok=True count=4356 全市场覆盖，题材名经 themes 元数据）。
+  **2026-11-28 supersede（§3.7 部分证伪本条机制解释 + 用户裁决恢复）**：
+  zt_reason 通道以**单股按需取数**恢复（订阅 → 快照 → 402 退订，App 详情屏
+  生命周期同款；在订上限 2、超时回队、当日去重、定时重扫；`KPL_ZT_REASON_SUBS`
+  回 1）——池级「瞬间全池订阅」不再存在；2013 池级面维持关闭不变。
+  合同唯一来源：[zt-reason-ondemand-preregistration-20261128.md](zt-reason-ondemand-preregistration-20261128.md)。
 - P1 ✅（2026-11-17 用户裁决「按股票代码落库，不按池」）：归档层本就是
   stock_id 并集（全日成员覆盖，非单刻快照），下游消费全是按代码查成员
   （leader lookup、rank/total），无「同刻全池深度」消费者 → 2103 非竞价池每池 1 页
@@ -1509,6 +1514,10 @@ jev 投喂口径：消费方按 `stock_id` 与涨停池成员 join，把 `gene` 
   `reason_items=[]` → 读口 `no_reason_corpus`（映射正常）；原因：当日 2203 推送未到流
   （`/zt-reasons` 实拉 `no_zt_reason_snapshot`，短会话下 2203 与 2103 同病）。**不视为缺陷**：
   fail-visible 已如实透出，盘中长会话/2203 到流后自动落库。
+  **采集模型（2026-11-28 换代）**：2203 改单股按需取数（在订上限 2、快照到流即
+  402 退订、当日去重、30 分钟重扫），订阅面合同唯一来源
+  [zt-reason-ondemand-preregistration-20261128.md](zt-reason-ondemand-preregistration-20261128.md)，
+  观测 `GET /api/kpl/status` 的 `zt_reason_face`。
 - jev 侧纪律：本落库只提供**原料**；把语料接进题面/判据属方案变更，须走 hotlist-jev
   预登记（AGENTS §1.2-5/6），且语料 schema 单一事实源=本节。
 - **HTTP 补录路径（2026-11-09 事故回填固化）**：2203 socket 全天零到流时，语料可经

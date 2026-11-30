@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import queue
 import time
@@ -89,11 +90,25 @@ def _env_flag(name: str, *, default: str = "1") -> bool:
     return os.environ.get(name, default).strip().lower() not in ("0", "false", "off", "no")
 
 
+def _env_float(name: str, default: float) -> float:
+    try:
+        v = float(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
+    return v if math.isfinite(v) else default   # nan/inf 会让下游 int() 在导入期炸
+
+
 _DABAN_LHB = _env_flag("KPL_DABAN_LHB")
 _LHB_REALTIME = _env_flag("KPL_LHB_REALTIME")
-# 2203 个股涨停原因推送试点（2026-11-08，涨停池页 tooltip 详情）：默认开，
-# 显式关闭 KPL_ZT_REASON_SUBS=0（切换需重启进程）；订阅面=涨停池成员自动跟随。
+# 2203 个股涨停原因推送（单股按需取数：订阅 → 快照 → 退订，App 详情屏生命周期
+# 同款）。默认开；显式关闭 KPL_ZT_REASON_SUBS=0（切换需重启进程）。订阅面=涨停池
+# 当日成员待取队列；KPL_ZT_REASON_INFLIGHT=同一时刻在订股数上限（默认 2）；
+# KPL_ZT_REASON_TIMEOUT_S=在订未到流退订回队秒数（默认 8）；
+# KPL_ZT_REASON_RESWEEP_S=已到流集合重扫周期秒（默认 1800，0=不重扫）。
 _ZT_REASON_SUBS = _env_flag("KPL_ZT_REASON_SUBS")
+_ZT_REASON_INFLIGHT = int(_env_float("KPL_ZT_REASON_INFLIGHT", 2))
+_ZT_REASON_TIMEOUT_S = _env_float("KPL_ZT_REASON_TIMEOUT_S", 8.0)
+_ZT_REASON_RESWEEP_S = _env_float("KPL_ZT_REASON_RESWEEP_S", 1800.0)
 # 显式关闭 KPL_THEME_SUBS=0（切换需重启进程）；订阅面=涨停池成员自动跟随（2026-11-08 题材库）。
 _THEME_SUBS = _env_flag("KPL_THEME_SUBS")
 # 个股详情四通道订阅（2026-11-11 ④，实弹开火开关）：默认关（纪律：实弹开火需
@@ -179,7 +194,11 @@ _service = KplCollectorService(
     device_id=_DEVICE_ID, user_id=_USER_ID, token=_TOKEN,
     daban_lhb=_DABAN_LHB, lhb_realtime=_LHB_REALTIME,
     lhb_realtime_count=_LHB_REALTIME_COUNT,
-    zt_reason_subs=_ZT_REASON_SUBS, theme_subs=_THEME_SUBS,
+    zt_reason_subs=_ZT_REASON_SUBS,
+    zt_reason_inflight=_ZT_REASON_INFLIGHT,
+    zt_reason_timeout_s=_ZT_REASON_TIMEOUT_S,
+    zt_reason_resweep_s=_ZT_REASON_RESWEEP_S,
+    theme_subs=_THEME_SUBS,
     stock_detail_subs=_STOCK_DETAIL_SUBS,
     # 2026-11-18：订阅 setup 内联连发（App qn0.z() 同款）。历史注：「0x40 时间窗」
     # 动机已证伪（真凶=3101 错用 0x40 通道，README §3.7），inline 保留纯因 App 同款。

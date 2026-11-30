@@ -302,6 +302,9 @@ class KplCollectorService:
         lhb_realtime: bool = False,
         lhb_realtime_count: int = 120,
         zt_reason_subs: bool = True,
+        zt_reason_inflight: int = 2,
+        zt_reason_timeout_s: float = 8.0,
+        zt_reason_resweep_s: float = 1800.0,
         theme_subs: bool = True,
         stock_detail_subs: bool = False,
         corpus_db_factory: Optional[Any] = None,
@@ -425,14 +428,22 @@ class KplCollectorService:
         # 放宽 120（实际上榜全名单 ~83 只需一次拉全；服务器若设上限会在开火验证中暴露）
         self._lhb_realtime = bool(lhb_realtime)
         self._lhb_realtime_count = max(1, int(lhb_realtime_count))
-        # 2203 个股涨停原因推送试点（2026-11-08 用户裁决）：订阅面=涨停池（2103 pid=1）
-        # 快照成员，随页帧自动跟随新增成员；无退订（涨停池成员日内增量小，残留订阅代价
-        # =服务器周期重推，读口按需取用；边界记录于 stock-detail-sources 文档 §四）。
-        # 请求 Hq.HQReq{f1 stockId}（App 同款，StockQuotationInfoPresenter 3470-3530）。
+        # 2203 个股涨停原因推送：订阅面=涨停池（2103 pid=1）当日成员，单股按需取数
+        # （App 详情屏生命周期同款：订阅 → 快照 → 退订）。请求 Hq.HQReq{f1 stockId}。
+        # zt_reason_inflight=同一时刻在订股数上限；zt_reason_timeout_s=在订未到流即退订
+        # 回队的秒数；zt_reason_resweep_s=已到流集合的重扫周期（0=不重扫）。
         self._zt_reason_subs = bool(zt_reason_subs)
         self._zt_reason_snap: Dict[str, Dict[str, Any]] = {}   # stock_id → 推送解析 + ts
-        self._zt_reason_subscribed: set = set()
-        self._pending_zt_reason: List[str] = []
+        self._zt_reason_subscribed: set = set()                # 本会话已发订阅的股
+        self._pending_zt_reason: List[str] = []                # 待取队列（队首优先）
+        self._zt_reason_inflight_max = max(1, int(zt_reason_inflight))
+        self._zt_reason_timeout_s = max(1.0, float(zt_reason_timeout_s))
+        self._zt_reason_resweep_s = max(0.0, float(zt_reason_resweep_s))
+        self._zt_reason_inflight: Dict[str, float] = {}        # stock_id → 订阅发出时刻
+        self._zt_reason_done: Dict[str, float] = {}            # stock_id → 快照到流时刻
+        self._zt_reason_fail: Dict[str, int] = {}              # stock_id → 本轮超时次数
+        self._zt_reason_skip: set = set()                      # 本轮多次超时不再重发
+        self._zt_reason_sweep_t0 = time.time()
         # 2026-11-10 重排：daban 家族（21xx/2103/2112/3004/3101）不再在 setup 内联发送，
         # 改为入队由读循环限流续发（_drain_setup_subs）——见 _session 6c 注释
         self._pending_setup_frames: List[Dict[str, Any]] = []
@@ -994,23 +1005,100 @@ class KplCollectorService:
                     out.append(sid)
         return out
 
+    def _today_cn(self) -> str:
+        """CST 当日日期 YYYY-MM-DD。"""
+        n = datetime.datetime.now(TZ_SHANGHAI)
+        return f"{n.year:04d}-{n.month:02d}-{n.day:02d}"
+
+    def _pool_stock_ids_today(self) -> List[str]:
+        """涨停池（2103 pid=1）当日日期页的成员 id（跨页去重，保序）。
+
+        页日期缺席按当日处理；页日期早于当日=上一交易日成员（2203 回的是旧日详情），
+        不进订阅队列。"""
+        today = self._today_cn()
+        out: List[str] = []
+        for page in (self._daban_lists.get(1) or {}).values():
+            date = str((page or {}).get("date") or "").strip()
+            if date and date != today:
+                continue
+            for it in ((page or {}).get("items") or []):
+                sid = str((it or {}).get("stock_id") or "").strip()
+                if sid and sid not in out:
+                    out.append(sid)
+        return out
+
     def _queue_zt_reason_new(self, stock_ids: List[str]) -> int:
-        """新入池成员入队 2203 订阅（去重；会话线程 drain 发送）。"""
+        """涨停池成员入 2203 待取队列：已到流、在订、已排队、本轮多次超时的不重复入队。"""
         if not self._zt_reason_subs:
             return 0
         new_ids: List[str] = []
         with self._zt_reason_lock:
             for sid in stock_ids:
                 sid = str(sid or "").strip()
-                if sid and sid not in self._zt_reason_subscribed:
-                    self._zt_reason_subscribed.add(sid)
-                    new_ids.append(sid)
-                    self._pending_zt_reason.append(sid)
+                if (not sid or sid in self._zt_reason_done or sid in self._zt_reason_inflight
+                        or sid in self._zt_reason_skip or sid in self._pending_zt_reason):
+                    continue
+                self._pending_zt_reason.append(sid)
+                new_ids.append(sid)
         if new_ids:
             self._emit(KplEvent(type="zt_reasons_status", ts=time.time(),
                                 note=f"queued {len(new_ids)} new 2203 subscriptions",
                                 stock_ids=new_ids))
         return len(new_ids)
+
+    def _reset_zt_reason_session(self) -> None:
+        """会话开始：服务器订阅随上一会话失效，在订股回队首；已到流股不重订。"""
+        with self._zt_reason_lock:
+            stale = list(self._zt_reason_inflight)
+            self._zt_reason_inflight.clear()
+            self._zt_reason_subscribed.clear()
+            self._pending_zt_reason = stale + [
+                s for s in self._pending_zt_reason if s not in stale]
+        if not self._sub_staged:
+            self._queue_zt_reason_new(self._pool_stock_ids_today())
+
+    def _on_zt_reason_arrived(self, sid: str) -> None:
+        """在订股快照到流：释放在订位并记完成（跨会话不重订，重扫时清空）。"""
+        with self._zt_reason_lock:
+            if sid not in self._zt_reason_inflight:
+                return
+            del self._zt_reason_inflight[sid]
+            self._zt_reason_done[sid] = time.time()
+            self._zt_reason_fail.pop(sid, None)
+            self._stats["zt_reason_arrived"] = self._stats.get("zt_reason_arrived", 0) + 1
+
+    def _sync_zt_reason_unsub(self) -> None:
+        """已不在订的 2203 条目入 402 退订队（App 页面 onPause 同款）；未 ack 条目
+        尚无服务端 subId，留待会话失效。"""
+        if not self._unsub_enabled:
+            return
+        with self._zt_reason_lock:
+            keep = set(self._zt_reason_inflight)
+        cands = self._sub_registry.unsub_candidates("zt_reason", proto.CMD_HQ_REASONS, keep)
+        for e in cands:
+            if e.sub_id not in self._pending_unsub:
+                self._pending_unsub.append(e.sub_id)
+        self._sub_registry.mark_unsub_sent(cands)
+
+    def _zt_reason_face(self) -> Dict[str, Any]:
+        """2203 单股按需订阅面观测（尽力快照，供 status 跨线程读）。"""
+        with self._zt_reason_lock:
+            inflight, queued = len(self._zt_reason_inflight), len(self._pending_zt_reason)
+            done = len(self._zt_reason_done)
+            sweep_age = time.time() - self._zt_reason_sweep_t0
+        return {
+            "inflight_max": self._zt_reason_inflight_max,
+            "timeout_s": self._zt_reason_timeout_s,
+            "resweep_s": self._zt_reason_resweep_s,
+            "inflight": inflight, "queued": queued, "done_n": done,
+            "sweep_age_s": round(sweep_age, 1),
+            "sent": self._stats.get("zt_reason_sent", 0),
+            "arrived": self._stats.get("zt_reason_arrived", 0),
+            "timeouts": self._stats.get("zt_reason_timeouts", 0),
+            "stalls": self._stats.get("zt_reason_stalls", 0),
+            "resweeps": self._stats.get("zt_reason_resweeps", 0),
+            "stale_page_skips": self._stats.get("zt_reason_stale_page_skips", 0),
+        }
 
     # drain 每 tick 最多发送帧数（2026-11-10 修复 10054 循环）：6g 一次性入队全池成员
 
@@ -1201,12 +1289,10 @@ class KplCollectorService:
                         cmd=dcmd, req=req, ext=dext, seq=seq,
                         lane=f"detail:{dl}", key=sid, sent_at=time.time()))
             return
-        lock, pending_ref = ((self._zt_reason_lock, self._pending_zt_reason) if lane == "zt_reason"
-                             else (self._theme_lock, self._pending_theme))
-        with lock:
-            batch = list(pending_ref)
-            pending_ref.clear()
-        cmd = proto.CMD_HQ_REASONS if lane == "zt_reason" else proto.CMD_STOCK_RELATED_THEME
+        with self._theme_lock:
+            batch = list(self._pending_theme)
+            self._pending_theme.clear()
+        cmd = proto.CMD_STOCK_RELATED_THEME
         for sid in batch:
             req = proto.build_hq_req_pb(sid)
             enc = self._codec.enc(req)
@@ -1266,38 +1352,88 @@ class KplCollectorService:
     def _next_sub_id_hint(self) -> int:
         v = self._sub_id_hint_next
         self._sub_id_hint_next += 1
-        if self._sub_id_hint_next > 0x7FFF:   # Short 正域上限（理论上 ~110/会话远不及）
+        if self._sub_id_hint_next > 0x7FFF:   # Short 正域上限（按需模型全日数百帧仍
+            # 远不及；耗尽回绕会撞在订 hint → 服务端回声撞 subId，M3 护栏退订静默空转）
             self._sub_id_hint_next = self._SUB_ID_HINT_BASE
         return v
 
+    _ZT_REASON_MAX_TIMEOUTS = 3   # 单股本轮超时次数达此值即停发，待下次重扫
+
     def _drain_zt_reason_subs(self, sock: Any, next_seq: Any) -> None:
-        """发送待订阅 2203 帧（仅会话线程调用）。2026-11-18 拆门控：整队一次
-        发完（2026-11-19 裁决 A 后零节流）；sendall 失败 fail-visible 后 fail-fast 结束
-        会话重连，下一会话 6g 全量补订自愈。"""
+        """2203 单股按需取数（仅会话线程每 tick 调用；App 详情屏生命周期同款：
+        订阅 → 快照 → 退订）。在订 ≤ 在订上限；快照到流或超时的股退订后由队首补位。
+        退订瞬态积压时不再发新订阅（背压，退订清空即恢复）；402 会话帧预算耗尽即
+        清队放行（本会话不再退订，在订面随会话重建归零）；退订关闭时在订无法释放，
+        每会话最多发在订上限帧。sendall 失败 fail-visible 后 fail-fast
+        结束会话重连（未发股回队首）。"""
         if not self._zt_reason_subs:
             return
+        now = time.time()
+        if (self._zt_reason_resweep_s > 0
+                and now - self._zt_reason_sweep_t0 >= self._zt_reason_resweep_s):
+            with self._zt_reason_lock:
+                self._zt_reason_done.clear()
+                self._zt_reason_fail.clear()
+                self._zt_reason_skip.clear()
+                self._zt_reason_sweep_t0 = now
+            self._stats["zt_reason_resweeps"] = self._stats.get("zt_reason_resweeps", 0) + 1
+            self._queue_zt_reason_new(self._pool_stock_ids_today())
         with self._zt_reason_lock:
-            pending = list(self._pending_zt_reason)
-            self._pending_zt_reason = []
-        if not pending:
+            timed_out = [sid for sid, t0 in self._zt_reason_inflight.items()
+                         if now - t0 > self._zt_reason_timeout_s]
+            for sid in timed_out:
+                del self._zt_reason_inflight[sid]
+                fails = self._zt_reason_fail.get(sid, 0) + 1
+                self._zt_reason_fail[sid] = fails
+                if fails < self._ZT_REASON_MAX_TIMEOUTS:
+                    self._pending_zt_reason.append(sid)
+                else:
+                    self._zt_reason_skip.add(sid)
+        if timed_out:
+            self._stats["zt_reason_timeouts"] = (
+                self._stats.get("zt_reason_timeouts", 0) + len(timed_out))
+            self._emit(KplEvent(type="zt_reasons_status", ts=now,
+                                note=f"{len(timed_out)} inflight 2203 subscriptions timed out",
+                                stock_ids=timed_out))
+        self._sync_zt_reason_unsub()
+        blocked = bool(self._pending_unsub) or (
+            not self._unsub_enabled
+            and len(self._zt_reason_subscribed) >= self._zt_reason_inflight_max)
+        if blocked:
+            if self._pending_zt_reason:
+                self._stats["zt_reason_stalls"] = self._stats.get("zt_reason_stalls", 0) + 1
             return
-        batch = pending   # 2026-11-18 拆 8 帧/tick 限流：整队一次发完（2026-11-19 裁决 A 后零节流）
+        with self._zt_reason_lock:
+            slots = self._zt_reason_inflight_max - len(self._zt_reason_inflight)
+            batch = self._pending_zt_reason[:max(0, slots)]
+            del self._pending_zt_reason[:len(batch)]
+            for sid in batch:
+                self._zt_reason_inflight[sid] = now
+                self._zt_reason_subscribed.add(sid)
+        if not batch:
+            return
         items = [{"cmd": proto.CMD_HQ_REASONS, "req": proto.build_hq_req_pb(sid),
                   "ext": self._stock_sub_ext(proto.CMD_HQ_REASONS), "key": sid} for sid in batch]
         try:
             self._drain_send(sock, next_seq, items, "zt_reason")
         except OSError as exc:
             sent = getattr(exc, "sent_count", 0)
+            with self._zt_reason_lock:
+                for sid in batch[sent:]:
+                    self._zt_reason_inflight.pop(sid, None)
+                    self._zt_reason_subscribed.discard(sid)
+                self._pending_zt_reason[:0] = batch[sent:]
             dropped = len(batch) - sent
             self._stats["zt_reason_send_drops"] = self._stats.get("zt_reason_send_drops", 0) + dropped
             fail_sid = batch[min(sent, len(batch) - 1)] if batch else ""
             self._err(f"2203 subscribe send failed ({fail_sid}): {exc} "
                       f"(sent={sent} dropped={dropped}, fail-fast reconnect)")
-            self._emit(KplEvent(type="subscribe_send_dropped", ts=time.time(),
+            self._emit(KplEvent(type="subscribe_send_dropped", ts=now,
                                 lane="zt_reason", cmd=proto.CMD_HQ_REASONS,
                                 sent=sent, dropped=dropped, session=self._session_no,
                                 error=str(exc)))
-            raise   # 2026-11-18 拆 _sock_dead：send 失败=结束会话重连重建
+            raise   # send 失败=连接已死，结束会话重连重建
+        self._stats["zt_reason_sent"] = self._stats.get("zt_reason_sent", 0) + len(batch)
 
     def _queue_detail_new(self, stock_ids: List[str]) -> int:
         """四通道新入池成员入队订阅（去重；会话线程 drain 块发）。开关关 → 零动作。
@@ -1510,6 +1646,7 @@ class KplCollectorService:
             "zt_reasons": len(self._zt_reason_snap),
             "theme_heat": len(self._theme_snap),
             "zt_reasons_subscribed": len(self._zt_reason_subscribed),
+            "zt_reason_face": self._zt_reason_face(),
             # 开关位观测（2026-11-11 ④）：详情四通道订阅是否开启 + 各 lane 待发/已订计数
             "stock_detail_subs": self._stock_detail_subs,
             "stock_detail_pending": {lane: len(self._pending_detail[lane])
@@ -1527,6 +1664,8 @@ class KplCollectorService:
             "batch_fallback_n": self._stats.get("batch_fallback_n", 0),
             "unsub_enabled": self._unsub_enabled,
             "unsub_sent_n": self._stats.get("unsub_sent_n", 0),
+            "unsub_budget_exhausted_n": self._stats.get("unsub_budget_exhausted_n", 0),
+            "unsub_budget_dropped_n": self._stats.get("unsub_budget_dropped_n", 0),
             # §3.15 (i) 护栏重建观测（fail-visible）
             "session_rebuild_n": self._stats.get("session_rebuild_n", 0),
             "push_union_size": len(self._push_union),
@@ -2340,20 +2479,11 @@ class KplCollectorService:
                 self._stats["queued_setup_subs"] = 0
             else:
                 self._stats["queued_setup_subs"] = len(self._pending_setup_frames)
-            # 6g) 2203 涨停原因试点：每会话重建订阅——服务器 TTL≈60-90s，重连后原订阅面已失效，
-            # 跨会话去重会让第二会话起一帧不发、推送静默停流（2026-11-08 评审 P0）：先清
-            # 已订阅集合再全量补订；页帧到达后的新增成员由 _dispatch 自动入队，drain 在收流循环内
-            # 2026-11-10 补充：setup_inline_subs=True 时 2203/2013 改为 setup 窗口内内联发送
-            # （探针实锤：窗口关闭后任何 0x40 帧→ErrResp 1002 断连），循环期仅限新入队不发送。
+            # 6g) 2203 单股按需取数：会话开始重置订阅面——服务器订阅随上一会话失效，
+            # 在订股回队首，涨停池当日成员入待取队列（已到流股不重订）；在订上限由
+            # 读循环 drain 每 tick 维持，快照到流即退订；新入池成员由 pid=1 页钩子入队。
+            self._reset_zt_reason_session()
             pool_ids = self._pool_stock_ids()
-            if self._zt_reason_subs:
-                with self._zt_reason_lock:
-                    self._zt_reason_subscribed.clear()
-                    self._pending_zt_reason.clear()
-                if not self._sub_staged:
-                    self._queue_zt_reason_new(pool_ids)   # staged: 池 ids 入 wave3(+90s)
-                if self._setup_inline_subs:
-                    self._flush_pending_inline(sock, next_seq, "zt_reason")
             if self._theme_subs:
                 with self._theme_lock:
                     self._theme_subscribed.clear()
@@ -2821,9 +2951,18 @@ class KplCollectorService:
             return
         while self._pending_unsub:
             if self._unsub_frames_sent >= self._UNSUB_MAX_FRAMES:
+                dropped = len(self._pending_unsub)
+                self._pending_unsub = []
                 self._stats["unsub_budget_exhausted_n"] = \
                     self._stats.get("unsub_budget_exhausted_n", 0) + 1
-                return   # 会话级帧预算耗尽（m6，频控预算非门控）；余量下一会话重建
+                self._stats["unsub_budget_dropped_n"] = \
+                    self._stats.get("unsub_budget_dropped_n", 0) + dropped
+                self._emit(KplEvent(type="sub_unsub_budget_exhausted", ts=time.time(),
+                                    dropped=dropped, sent=self._unsub_frames_sent,
+                                    session=self._session_no))
+                return   # 会话级帧预算耗尽（m6，频控预算非门控）：放弃本会话剩余退订
+                         # （在订面残留随会话重建归零），清队放行订阅面背压——积队会让
+                         # zt_reason 车道停发至会话结束
             ids = self._pending_unsub[:self._UNSUB_MAX_IDS]
             self._pending_unsub = self._pending_unsub[self._UNSUB_MAX_IDS:]
             req = proto.build_unsub_id_req_pb(ids)
@@ -2927,6 +3066,7 @@ class KplCollectorService:
                 # 推送即落库（AGENTS §1.2-8/2026-11-10 用户裁决）：不再等盘后轮询
                 self._persist_corpus("reason", {"reasons": {
                     sid: {**data, "ts": time.time()}}})
+                self._on_zt_reason_arrived(sid)   # 在订股快照到流：释放槽位并退订
             self._emit(KplEvent(type="zt_reasons", ts=time.time(), cmd=cmd,
                                 source="push" if fr.get("fmt") == "push" else "resp", **data))
             return
@@ -3089,13 +3229,19 @@ class KplCollectorService:
                             self._corpus_persist_stats.get("bid_series_fail", 0) + 1
                         self._err(f"bid_series persist failed: {exc}")
                 if self._zt_reason_subs:
-                    # 2203 试点钩子：涨停池（pid=1）新入池成员自动补订（去重；drain 在收流循环）
+                    # 2203 单股按需钩子：涨停池（pid=1）页成员入待取队列；页日期早于
+                    # 当日=上一交易日成员（快照回旧日详情），不入队只计数
                     try:
                         if int(data.get("pid_type", 0)) == 1:
                             pool_items = data.get("items") or []
                             if pool_items:
-                                self._queue_zt_reason_new(
-                                    [str(it.get("stock_id") or "").strip() for it in pool_items])
+                                page_date = str(data.get("date") or "").strip()
+                                if page_date and page_date != self._today_cn():
+                                    self._stats["zt_reason_stale_page_skips"] = \
+                                        self._stats.get("zt_reason_stale_page_skips", 0) + 1
+                                else:
+                                    self._queue_zt_reason_new(
+                                        [str(it.get("stock_id") or "").strip() for it in pool_items])
                     except (TypeError, ValueError):
                         pass
                 if self._theme_subs:

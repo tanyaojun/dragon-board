@@ -1237,47 +1237,6 @@ class TestThemeHeat2013:
         assert off._pending_theme == []
         assert off.get_theme_heat()["reason"] == "no_theme_snapshot"
 
-    def test_drain_full_queue_per_call(self, svc):
-        """2026-11-18 用户裁决拆 8 帧/tick 限流：整队一次发完（帧间拟人停顿
-        保留），无余量回队。旧「限量+回队头」判据随门控拆除作废。"""
-        ids = [f"6000{i:02d}" for i in range(20)]
-        svc._queue_zt_reason_new(ids)
-        sock = FakeSocket([])
-        seq = iter(range(100, 400))
-        svc._drain_zt_reason_subs(sock, lambda: next(seq))
-        assert len(sock.sent) == 20 and svc._pending_zt_reason == []    # 一次发完
-        assert sock.sent[0][7:9] == proto.CMD_HQ_REASONS.to_bytes(2, "big")
-
-    def test_drain_send_failure_fail_fast(self, svc):
-        """2026-11-18 拆 _sock_dead：sendall 失败 fail-visible 后上抛 OSError
-        结束会话重连（不再本会话静默 limp），事件带 sent/dropped/lane。"""
-        class DeadSocket(FakeSocket):
-            def __init__(self):
-                super().__init__([])
-                self.n = 0
-
-            def sendall(self, data):
-                self.n += 1
-                if self.n > 2:
-                    raise OSError("[WinError 10054] 远程主机强迫关闭了一个现有的连接")
-                self.sent.append(data)
-
-        ids = [f"6000{i:02d}" for i in range(20)]
-        svc._queue_zt_reason_new(ids)
-        q = svc.subscribe()
-        sock = DeadSocket()
-        seq = iter(range(100, 400))
-        with pytest.raises(OSError):                                    # fail-fast 上抛
-            svc._drain_zt_reason_subs(sock, lambda: next(seq))
-        assert len(sock.sent) == 2                                      # 前 2 帧成功后第 3 帧死
-        evs = _drain_q(q)
-        ev = next(e for e in evs if e["type"] == "subscribe_send_dropped")
-        assert ev["lane"] == "zt_reason" and ev["sent"] == 2 and ev["dropped"] == 18
-        assert "10054" in ev["error"]
-        assert svc._stats["zt_reason_send_drops"] == 18
-        assert len(sock.sent) == 2
-        assert not any(e["type"] == "subscribe_send_dropped" for e in _drain_q(q))
-
     def test_setup_drain_fifo_and_zt_interleave(self, svc):
         """2026-11-10 时序竞争修复：三队列每 tick 交错各发 8 帧，语料订阅不再让路
         daban 页队列（生产实测：让路导致 2203/2013 实际发出已是会话 ~35-46s，
@@ -1976,12 +1935,15 @@ class TestZeroPacing20261119:
         """review M1 修复：覆盖 drain（读循环续发）与 inline（生产
         KPL_SETUP_INLINE_SUBS=1 主路径）两架构；预置池成员使 2203/2013/detail
         三 per-stock lane 非空，setup/zt/theme/detail 四 lane 均在 sleep 记录下
-        真实发送（pid8 lane 见下个用例）。任何停顿复活即红。"""
+        真实发送（pid8 lane 见下个用例）。任何停顿复活即红。
+        2203 单股按需取数（2026-11-28 裁决）只走读循环维护 tick：两变体均给
+        超时 tick 驱动 drain（inline 仅取消 zt lane 的 setup 内联，theme/detail
+        内联不变）。"""
         svc = KplCollectorService(
             FakeCodec(), device_id="d", user_id="0", token="",
             stock_ids=["801044"], host="127.0.0.1", port=1,
             setup_inline_subs=inline, stock_detail_subs=True)
-        # 预置涨停池成员 → 6g pool_ids 非空 → 2203/2013/detail 队列非空
+        # 预置涨停池成员 → 6g reset 入待取队列 → 维护 tick 发首只在订帧
         svc._daban_lists[1] = {0: {"items": [{"stock_id": "000001"}], "ts": 0.0}}
         sleeps: list[float] = []
         monkeypatch.setattr("backend.services.kpl_collector_service.time.sleep",
@@ -1995,9 +1957,7 @@ class TestZeroPacing20261119:
             _echo(4, 2303, 0x01, b"\xaa\x08\x00"),
             _echo(5, 2304, 0x01, b"\xaa\x08\x00"),
         ]
-        # drain 变体：读循环再跑 3 tick（setup/zt/theme/detail 队列续发）；
-        # inline 变体：setup 内联全发（ticks=0 直接 EOF）
-        fake = self._TickSocket(responses, ticks=0 if inline else 3)
+        fake = self._TickSocket(responses, ticks=2)
         monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
         svc._session()
         assert sleeps == [], "帧间停顿复活（裁决 A：App SocketWriterThread 零节流同款）"
@@ -2898,7 +2858,7 @@ class TestSubUniqueId:
         assert hints == [2203, 2203]          # 沿用 cmd（App w30 同款，向后兼容）
 
     def test_unique_hints_distinct_per_stock(self):
-        svc = _mk_svc(sub_unique_id=True)
+        svc = _mk_svc(sub_unique_id=True, zt_reason_inflight=3)
         hints = self._zt_hints(svc, ["600001", "600002", "600003"])
         assert len(set(hints)) == 3           # 每股独立
         assert all(h >= svc._SUB_ID_HINT_BASE for h in hints)   # 高于 cmd 域
