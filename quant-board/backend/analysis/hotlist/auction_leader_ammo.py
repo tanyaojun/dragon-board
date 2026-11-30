@@ -28,7 +28,7 @@ from backend.analysis.hotlist.theme_leader_ammo import (
 )
 
 QUESTION_SET_VERSION_AUCTION_LEADER = "vA7"   # 2026-11-28 过程形态换代（预登记 auction-leader-vA7-process-shape-seat-retirement-20261128，用户裁决）：身位题退役（85 份已结算档 core/contested 差 4.6pp 且必引证据 0 在场）、trial_settlement_pattern 换 auction_process_shape（一字/非一字 72%/48% 主轴保留、时点轴退役）、封板题竞昨比改正+催化升档确证删除（soft_meme 73%>hard_fact 36% 反直觉）+偏离依据结构化小题 seal_deviation_basis。前版 vA6 = f945412269fd（跨代不可比）
-AMMO_VERSION_AUCTION_LEADER = "2026-11-28b"   # B2 竞价事实行整理（预登记 auction-leader-b2-narrative-tidy-20261128）：试盘行只留委买额轨迹（成交/换手归竞价行单一事实源）+过程事实行按维度分组并给首帧→撮合差读数+板块归属行口径桥（推送概念/试盘板块/产业树各轨异名才出）。前版 2026-11-28a = vA7 同批：同板试盘对比行（roster 板内排位单源）+当日涨跌幅限制行+试盘行「撮合涨幅」正名（值自 2026-11-18c 起源=MBL 撮合冻结）+竞价链金额刻度统一（≥1亿 亿/否则 万，消 652万→0.07亿 误导）。再前 2026-11-19a = 竞价三字段单一投影层
+AMMO_VERSION_AUCTION_LEADER = "2026-11-30a"   # 盘前机会早知道栏目节接入（预登记 auction-article-column-preregistration-20261130，用户需求）：题材证据块增 include_article 可选节（KPL 文章栏目第 3 源，窗口/匹配口径同快讯，题面 hash 不动）。前版 2026-11-28b = B2 竞价事实行整理：试盘行只留委买额轨迹（成交/换手归竞价行单一事实源）+过程事实行按维度分组并给首帧→撮合差读数+板块归属行口径桥（推送概念/试盘板块/产业树各轨异名才出）。再前 2026-11-28a = vA7 同批：同板试盘对比行（roster 板内排位单源）+当日涨跌幅限制行+试盘行「撮合涨幅」正名（值自 2026-11-18c 起源=MBL 撮合冻结）+竞价链金额刻度统一（≥1亿 亿/否则 万，消 652万→0.07亿 误导）。更前 2026-11-19a = 竞价三字段单一投影层
 
 # 板块级子集（原文复用 v17，一字不改）
 AUCTION_SECTOR_QUESTIONS = ("theme_speculation_depth", "theme_continuation")

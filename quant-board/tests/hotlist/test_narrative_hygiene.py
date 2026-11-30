@@ -689,6 +689,26 @@ def test_hygiene_evidence_block_morning_flash_rendered():
     assert "matchHow" not in out["text"] and "弱匹配" not in out["text"]
 
 
+def test_hygiene_evidence_block_article_rendered():
+    """栏目文章节（盘前机会早知道）命中渲染：逐行过黑名单；匹配口径只进结构化字段。"""
+    epoch = int(__import__("datetime").datetime(2026, 11, 13, 20, 30,
+        tzinfo=__import__("datetime").timezone(__import__("datetime").timedelta(hours=8))
+    ).timestamp())
+    doc = {"_id": "2026-11-13:43228", "kind": "kpl_article", "msgId": "43228",
+           "title": "全国性新经济产业盛会隆重开幕",
+           "contentText": "【物理AI】产业盛会开幕，算力需求攀升。相关个股：中科曙光。",
+           "createTime": epoch, "ctimeDate": "2026-11-13", "ctimeHHMM": "20:30",
+           "columnId": "11", "columnName": "盘前机会早知道"}
+    db = _FakeDb()
+    db.cols["kpl_article"] = _FakeCol([doc])
+    out = D.build_theme_evidence_block(db, board_name="物理AI", date="2026-11-14",
+                                       include_article=True)
+    assert "盘前机会早知道（开盘啦）：" in out["text"]
+    for line in out["text"].splitlines():
+        _assert_clean(line, "evidence_block(栏目文章渲染)")
+    assert out["articleHits"][0]["matchHow"] and "matchHow" not in out["text"]
+
+
 def test_hygiene_evidence_block_morning_flash_absent_zero_lines():
     """语料无档/未命中：整行零字（无空头节头、无占位）。"""
     db = _FakeDb()
@@ -696,7 +716,10 @@ def test_hygiene_evidence_block_morning_flash_absent_zero_lines():
                                        include_morning=True, include_flash=True)
     assert "早盘催化" not in out["text"] and "隔夜快讯" not in out["text"]
     assert out["morningState"] == "missing" and out["flashState"] == "missing"
-    for line in out["text"].splitlines():
+    out2 = D.build_theme_evidence_block(db, board_name="物理AI", date="2026-11-14",
+                                        include_article=True)
+    assert "盘前机会早知道" not in out2["text"] and out2["articleState"] == "missing"
+    for line in out["text"].splitlines() + out2["text"].splitlines():
         _assert_clean(line, "evidence_block(缺席)")
 
 

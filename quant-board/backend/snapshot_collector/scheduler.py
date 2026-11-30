@@ -79,6 +79,8 @@ class SnapshotCollectorScheduler:
         self._jiuyan_morning_last: dict[str, Any] | None = None
         # THS 快讯采集最近一次尝试结果（2026-11-14 C 阶段；ths_flash 槽专用）
         self._ths_flash_last: dict[str, Any] | None = None
+        # KPL 文章栏目采集最近一次尝试结果（2026-11-30；kpl_article 槽专用）
+        self._kpl_article_last: dict[str, Any] | None = None
         # 题材层龙头投喂（17:30，2026-10-30 用户裁决改时；每日 ≈112k tokens 包络
         # （2026-11-11 实测 22 doc，旧 ≈29k 为 13 龙头旧口径），幂等；龙虎榜主榜晚于
         # 挂链生成，由 C 席位兜底 + B 补齐链保障，见 _THEME_LEADER_LHB_BACKFILL_SLOTS）
@@ -174,6 +176,7 @@ class SnapshotCollectorScheduler:
             "jiuyanTheme": self._jiuyan_theme_last,
             "jiuyanMorning": self._jiuyan_morning_last,
             "thsFlash": self._ths_flash_last,
+            "kplArticle": self._kpl_article_last,
             "themeLeader": self._theme_leader_last,
             "themeLeaderLhbBackfill": self._theme_leader_lhb_backfill_last,
             "auctionLeader": self._auction_leader_last,
@@ -553,14 +556,19 @@ _JIUYAN_ATTEMPTS = (
 # 盘中 11:45（2026-11-02 用户裁决 B）：KPL 刷新——当日新闻流尽早进语料
 #（盘中新出题材新闻如 10:41 研讨会此前要等 16:10 才进语料）；
 # 收盘后 16:10：开盘啦刷新（当日新闻流收全）+ 韭研产业树正文（无 KPL 对应物，保留）。
+# 盘前 KPL 文章栏目两尝试槽（article1/2，2026-11-30 用户需求）：【盘前机会早知道】栏目
+# （ForumsMsgColumn 体系，竞价链盘前催化第 3 源）；早刊 07:31 发布，首槽即覆盖；
+# 当日 meta ok 档在库即短路零 HTTP；日预算 8（红线 9 已登记）。
 _THEME_CORPUS_ATTEMPTS = (
     (datetime.time(8, 30), "morning1", ("jiuyan_morning",)),
     (datetime.time(8, 45), "preopen", ("kpl",)),
     (datetime.time(8, 50), "morning2", ("jiuyan_morning",)),
     (datetime.time(8, 50), "flash1", ("ths_flash",)),
+    (datetime.time(8, 50), "article1", ("kpl_article",)),
     (datetime.time(9, 5), "preopen2", ("kpl",)),
     (datetime.time(9, 10), "morning3", ("jiuyan_morning",)),
     (datetime.time(9, 10), "flash2", ("ths_flash",)),
+    (datetime.time(9, 10), "article2", ("kpl_article",)),
     (datetime.time(11, 45), "midday", ("kpl",)),
     (datetime.time(16, 10), "postclose", ("kpl", "jiuyan")),
 )
@@ -896,6 +904,11 @@ async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
                                 if not flash_enabled():
                                     state["done"].add(key)
                                     continue
+                            if theme_collectors == ("kpl_article",):
+                                from backend.operations.kpl_article_collect import article_enabled
+                                if not article_enabled():
+                                    state["done"].add(key)
+                                    continue
                             state["done"].add(key)
                             from backend.operations.schedule import run_theme_corpus_collect_once
                             theme_result = await asyncio.to_thread(
@@ -914,6 +927,12 @@ async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
                             if flash_res is not None:
                                 sched._ths_flash_last = {
                                     **flash_res, "slot": theme_kind,
+                                    "at": now.isoformat(timespec="seconds")}
+                            article_res = ((theme_result.get("collectors") or {})
+                                           .get("kpl_article"))
+                            if article_res is not None:
+                                sched._kpl_article_last = {
+                                    **article_res, "slot": theme_kind,
                                     "at": now.isoformat(timespec="seconds")}
                             logger.info("jiuyan theme corpus %s %s: %s", theme_kind, trading_date,
                                         json.dumps(theme_result, ensure_ascii=False,

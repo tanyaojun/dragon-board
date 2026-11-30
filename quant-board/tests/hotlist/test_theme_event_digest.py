@@ -1176,6 +1176,113 @@ def test_include_flash_exact_0926_boundary_excluded():
     assert "物理AI盘前利好" in res["text"] and res["flashState"] == "ok"
 
 
+
+
+# ── 栏目文章节（2026-11-30 第 3 源，include_article=True；缺省 False 零变化）──
+
+ARTICLE_OK = [
+    {"_id": "2026-11-13:43228", "kind": "kpl_article", "msgId": "43228",
+     "title": "全国性新经济产业盛会隆重开幕",
+     "zhaiyao": "2026海洋新能源高质量融合发展大会将举办",
+     "contentText": "【海洋经济】全国性新经济产业盛会开幕，物理AI算力需求同步攀升。"
+                    "相关个股：中科曙光，物理AI算力龙头。风险提示：仅供参考。",
+     "createTime": _epoch("2026-11-13 20:30"), "ctimeDate": "2026-11-13",
+     "ctimeHHMM": "20:30", "msgType": 5, "stocks": [],
+     "columnId": "11", "columnName": "盘前机会早知道", "firstSeenDate": "2026-11-14"},
+    {"_id": "2026-11-14:43476", "kind": "kpl_article", "msgId": "43476",
+     "title": "全国多地加快构建高新产业发展",
+     "zhaiyao": "近日河南省将推动超硬材料产业创新能力提升",
+     "contentText": "【金刚石概念】技术突破巩固竞争优势。相关个股：中兵红箭。"
+                    "风险提示：仅供参考。",
+     "createTime": _epoch("2026-11-14 07:31"), "ctimeDate": "2026-11-14",
+     "ctimeHHMM": "07:31", "msgType": 5, "stocks": [],
+     "columnId": "11", "columnName": "盘前机会早知道", "firstSeenDate": "2026-11-14"},
+]
+
+
+def _db_with_articles(rows=None):
+    db = _db()
+    if rows is not None:
+        db.cols["kpl_article"] = FakeCol(rows)
+    return db
+
+
+def test_include_article_default_off_zero_change():
+    with_doc = _db_with_articles(ARTICLE_OK)
+    without = _db_with_articles()
+    a = D.build_theme_evidence_block(with_doc, board_name="物理AI", date="2026-11-14")
+    b = D.build_theme_evidence_block(without, board_name="物理AI", date="2026-11-14")
+    assert a["text"] == b["text"], "默认关=字节级零变化"
+    assert "盘前机会早知道" not in a["text"] and a["articleState"] is None
+
+
+def test_include_article_renders_body_hit_with_ctime():
+    db = _db_with_articles(ARTICLE_OK)
+    res = D.build_theme_evidence_block(db, board_name="物理AI", date="2026-11-14",
+                                       include_article=True)
+    assert "盘前机会早知道（开盘啦）：" in res["text"]
+    assert "- 2026-11-13 20:30 【海洋经济】全国性新经济产业盛会开幕" in res["text"]
+    assert "金刚石概念" not in res["text"], "未命中条目不进叙事"
+    assert res["articleState"] == "ok" and res["articleDate"] == "2026-11-14"
+    assert res["articleHits"][0]["matchHow"]
+
+
+def test_include_article_title_fallback_hit():
+    db = _db_with_articles([{**ARTICLE_OK[1], "contentText": "正文无关键词",
+                             "title": "物理AI盘前速递"}])
+    res = D.build_theme_evidence_block(db, board_name="物理AI", date="2026-11-14",
+                                       include_article=True)
+    assert res["articleState"] == "ok", "标题兑底命中"
+
+
+def test_include_article_content_absent_title_fallback():
+    """contentText 键整体缺失（旧档/正文缺席）：正文锚跳过、标题兑底（不抛错不伪装）。"""
+    it = {k: v for k, v in ARTICLE_OK[1].items() if k != "contentText"}
+    db = _db_with_articles([it])
+    res = D.build_theme_evidence_block(db, board_name="物理AI", date="2026-11-14",
+                                       include_article=True)
+    assert res["articleState"] == "no_hit", "标题无关键词不命中"
+    db2 = _db_with_articles([{**it, "title": "物理AI盘前速递"}])
+    res2 = D.build_theme_evidence_block(db2, board_name="物理AI", date="2026-11-14",
+                                        include_article=True)
+    assert res2["articleState"] == "ok" and res2["articleHits"][0]["matchHow"]
+
+
+def test_include_article_no_hit_and_missing():
+    db = _db_with_articles([ARTICLE_OK[1]])
+    res = D.build_theme_evidence_block(db, board_name="物理AI", date="2026-11-14",
+                                       include_article=True)
+    assert "盘前机会早知道" not in res["text"] and res["articleState"] == "no_hit"
+    res2 = D.build_theme_evidence_block(_db_with_articles(), board_name="物理AI",
+                                        date="2026-11-14", include_article=True)
+    assert "盘前机会早知道" not in res2["text"] and res2["articleState"] == "missing"
+
+
+def test_include_article_window_cutoff_same_as_flash():
+    """窗口=快讯单一事实源（[T−1 15:00, 09:26)）：09:26 后条目不进晨间证据。"""
+    late = {**ARTICLE_OK[1], "msgId": "43999", "_id": "2026-11-14:43999",
+            "createTime": _epoch("2026-11-14 14:00"), "ctimeDate": "2026-11-14",
+            "ctimeHHMM": "14:00", "contentText": "【物理AI】午后拉升"}
+    db = _db_with_articles(ARTICLE_OK + [late])
+    res = D.build_theme_evidence_block(db, board_name="物理AI", date="2026-11-14",
+                                       include_article=True)
+    assert "14:00" not in res["text"], "09:26 后条目不得进晨间窗"
+    assert res["articleState"] == "ok"
+
+
+def test_include_article_disabled_for_coarse_bucket():
+    db = _db_with_articles(ARTICLE_OK)
+    res = D.build_theme_evidence_block(db, board_name="公告", date="2026-11-14",
+                                       include_article=True)
+    assert "盘前机会早知道" not in res["text"] and res["articleState"] == "disabled"
+
+
+def test_match_article_items_deterministic():
+    hits = D.match_article_items(ARTICLE_OK, "物理AI")
+    assert len(hits) == 1 and hits[0]["msgId"] == "43228"
+    assert D.match_article_items(ARTICLE_OK, "俄乌重建") == []
+    assert D.match_article_items(ARTICLE_OK, None) == []
+
 # ── 2026-11-17 语料精简（用户裁决，西陇科学案例）：枚举压缩/摘录截断治理/零日区间化 ──
 
 def test_compress_enum_long_run_only():

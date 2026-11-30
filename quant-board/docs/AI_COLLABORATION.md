@@ -420,6 +420,15 @@ v3 + 审计 `2026-09-30-emotion-score-audit.md` + 校准 `2026-09-30-emotion-sco
   真实 261 由 pc 轨 EXEC 成功作答（`anti_cheat_rounds=1`），单会话持续存活（>4min）、
   `death_cause_counts` 全程空、11-28 的 ~1.2s anti_cheat 死亡循环消失。详见
   `docs/kpl-socket/README.md` §十/§11.10.1/§3.4/§八-3。
+- **盘前机会早知道栏目采集（2026-11-30 用户需求）**：竞价链盘前催化第 3 源（韭研早报/
+  同花顺快讯后）——KPL 文章域栏目体系（非 socket）：`ForumsMsgColumn/GetList` 栏目发现
+  （按栏目名精确匹配，不硬编码 ID）→ `GetInfo(ColumnID)` 文章列表 → `ForumsMsgJX/
+  GetInfo(MsgID)` 单篇全文（H5 PContent2.js 同款；写副作用接口不调用）。三件套
+  `kpl_article_{fetch,store,collect}.py`（镜像 ths_flash；预算 8、窗口单一事实源=
+  flash_window_epochs、单篇失败不连带、meta 覆盖档）+ 两槽 article1/2（08:50/09:10）+
+  `build_theme_evidence_block(include_article=)` 第 4 可选节（AMMO 2026-11-30a，hash
+  不动）+ corpusState articleState/articleDate + diagnose `--include-article`。
+  合同唯一来源：kpl-socket README §十六 + 预登记 auction-article-column-preregistration-20261130。
 - **:8002 采集线程随进程自动启动（2026-11-30 用户裁决）**：serve_kpl_socket startup
   即拉起采集线程（幂等，与 POST /api/kpl/start 同语义），非交易时段由服务内交易门控
   挂起（idle_offhours，时段开始自动建连），不越门建连；回退口 `KPL_AUTO_START=0`

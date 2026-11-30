@@ -56,7 +56,7 @@ def classify_zero(persisted: int, replay: int, pool: int) -> str:
 
 
 def diagnose_row(db, doc: dict, *, include_morning: bool = False,
-                 include_flash: bool = False) -> dict:
+                 include_flash: bool = False, include_article: bool = False) -> dict:
     date = str(doc.get("tradingDate"))
     board = str(doc.get("board") or "")
     code = str(doc.get("code") or "")
@@ -67,7 +67,7 @@ def diagnose_row(db, doc: dict, *, include_morning: bool = False,
         block = digest.build_theme_evidence_block(
             db, board_name=board, date=date, leader_code=code,
             sealed_codes=None, include_l2=True, include_morning=include_morning,
-            include_flash=include_flash)
+            include_flash=include_flash, include_article=include_article)
         replay_events = len(block.get("events") or [])
         replay_news = len(block.get("news") or [])
         replay_kword = len(block.get("kwordTags") or [])
@@ -107,6 +107,8 @@ def main() -> int:
                     help="回放口径带韭研早报节（对齐 2026-11-14 竞价生产口径）")
     ap.add_argument("--include-flash", action="store_true",
                     help="回放口径带隔夜快讯节（对齐 2026-11-14 竞价生产口径）")
+    ap.add_argument("--include-article", action="store_true",
+                    help="回放口径带盘前机会早知道栏目节（对齐 2026-11-30 竞价生产口径）")
     args = ap.parse_args()
 
     db = MongoClient(args.mongo)[args.db]
@@ -135,7 +137,8 @@ def main() -> int:
         }
 
     rows = [diagnose_row(db, d, include_morning=args.include_morning,
-                         include_flash=args.include_flash) for d in docs]
+                         include_flash=args.include_flash,
+                         include_article=args.include_article) for d in docs]
     for r in rows:
         p = pools.get(r["date"]) or {}
         for k in ("events", "news"):

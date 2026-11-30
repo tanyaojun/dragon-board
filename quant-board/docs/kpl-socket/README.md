@@ -2037,3 +2037,44 @@ relay_page HTML 守卫 11 + series 压缩日期依赖 1，HEAD worktree 同复�
   图例 50/9、日期 2026-11-26 与 App 同屏一致；悬停高亮（中点 2026-10-15 值跟随 +
   单放大点）、窗口切换 60→120→250→全部（1000 点渲染）、mouseleave 复位最新、
   tip/foot 行齐全；Console 仅环境性错误（favicon 404、:8000 重启窗口期 502 瞬态）。
+
+## 十六、文章栏目【盘前机会早知道】采集（2026-11-30）
+
+> 用户需求：把 KPL App 推荐页【盘前机会早知道】栏目接入为竞价龙头打标链盘前催化
+> 第 3 源。**源码定性：HTTP 文章域栏目体系（非 socket 订阅）**——截图页=发现→文章页
+> （`RecommendArticleFragment`），页签=服务端下发栏目（`ArticleColumnsEntity`，HOT 角标
+> =`Tag=2`）；红线 9 源码定位 + 4 发探针验证（预登记唯一来源
+> [auction-article-column-preregistration-20261130.md](../hotlist-jev/auction-article-column-preregistration-20261130.md)）。
+
+### 16.1 协议合同（反编译源码定案 + 探针核样）
+
+- **域名** `https://apparticle.longhuvip.com/w1/api/index.php`（`ApiConfig.API_ARTICLE`，
+  `le0.n()` 默认值；凭据走 `KPL_APP_BASE_PARAMS` 公共出口）。原生文章中心
+  （`ForumsMsgJX/GetTagList`）探针证伪不含本栏目；栏目列表
+  `c=ForumsMsgColumn&a=GetList&Index&st`（`ox0.s5().G`）10 栏与截图逐一对应；
+  **【盘前机会早知道】= ColumnID 11**（采集按栏目名精确匹配，不硬编码 ID）。
+- 栏目文章列表 `c=ForumsMsgColumn&a=GetInfo&ColumnID&st&Index&PreIndex`（`ox0.d0`→
+  `j00.H`）：列表项仅 Title + ~50 字 ZhaiYao；单篇正文 `c=ForumsMsgJX&a=GetInfo&
+  MsgID&Tag=1`（H5 `PContent2.js ReqContent()` 同款）→ `Msg.Content` HTML 全文；
+  付费墙 `BtnStr.Pay/Open`（本栏目 Open=1 全文可读）。
+- 发布节奏（11-30 样本）：早刊 07:31 / 晚刊 20:30；**写副作用接口不调用**
+  （AddReadCount/ArtXT ReaderCount/AddVote/AddShare/AddFocusUser 一律不发）。
+
+### 16.2 实现（镜像 ths_flash 三件套；只供 09:26 竞价链晨间窗）
+
+- 三件套 `backend/operations/kpl_article_{fetch,store,collect}.py`：集合 `kpl_article`
+  （`_id={ctimeDate}:{msgId}` 首见不覆盖）+ 计数 `kpl_article_calls` + 覆盖档
+  `kpl_article_meta`；消费窗口单一事实源=`ths_flash_store.flash_window_epochs`
+  （[T−1 15:00, 09:26) 半开）；预算 `KPL_ARTICLE_DAILY_CALL_BUDGET` 默认 8（每次
+  HTTP 前准入）；单次尝试正文上限 3、单篇失败不连带、失败 60s 退避一次、总时限
+  240s 自行收尾落 meta、`--dry-run` 只读；开关 `KPL_ARTICLE_COLLECT_ENABLED` 默认开。
+- 调度：`_THEME_CORPUS_ATTEMPTS` 增 `article1/2`（08:50/09:10）；collector
+  `kpl_article`（超时 300s）；status `sched._kpl_article_last`。
+- 消费：`build_theme_evidence_block(include_article=True)` 节名「盘前机会早知道
+  （开盘啦）」，正文锚优先+标题兑底，≤3 条×260 字，返回 `articleState/articleDate/
+  articleHits/articleCoverage`；竞价两 builder + corpusState(`articleState/articleDate/
+  articleCoverage`) + 证据读口
+  旧档重建 + `diagnose_theme_ammo_hits --include-article` 同轮接线；AMMO 戳
+  `2026-11-30a`（题面 hash 不动）。
+- 测试：collect 15 用例 + digest 7 用例（全 mock 零真实 HTTP）；探针样本
+  `data/backups/kpl-article-*-probe-20261130.json`（gitignored）。

@@ -47,6 +47,10 @@ _MORNING_COLLECT_TIMEOUT_SECONDS = 240
 # （页1退避后成功继续翻、页2/3 各自可退避），+启动/落库冗余 → 300s。
 # 超时被杀只丢 meta 覆盖档（下一槽重试可自愈）；逐页计数在库，预算不超耗。
 _THS_FLASH_COLLECT_TIMEOUT_SECONDS = 300
+# KPL 文章栏目采集子进程超时（【盘前机会早知道】，竞价链盘前催化第 3 源）：5 个请求
+# 单元（栏目列表/文章列表/3 正文）名义最坏各 90s（HTTP+退避+重试）≈450s，超出由
+# collect_once 240s 总时限先行收尾落 meta 兜底（< 本超时杀进程）；300s 为杀进程冗余。
+_KPL_ARTICLE_COLLECT_TIMEOUT_SECONDS = 300
 # 龙头级投喂（每日 1 call/龙头，实测 13 只 13 次调用 <2s/次 + 基线/取数）：1800s 冗余
 _THEME_LEADER_TIMEOUT_SECONDS = 1800
 _THEME_LEADER_RESULT_MARKER = "THEME_LEADER_RESULT_JSON:"   # 子进程结果行标记（机读接口，2026-11-02）
@@ -1013,7 +1017,9 @@ def run_theme_corpus_collect_once(today: str | None = None, *,
     - `kpl`：开盘啦题材事件（InfoList+新事件详情）+ 题材新闻流（Kword 标签+ZSName 板块
       +新题正文补拉）+ 前瞻日历（`kpl_theme_collect`，日预算
       `KPL_THEME_DAILY_CALL_BUDGET`，默认 40，2026-11-02 正文预登记 §四）；
-    - `jiuyan`：韭研产业树正文刷新（`jiuyan_theme_collect`，无 KPL 对应物，保留）。
+    - `jiuyan`：韭研产业树正文刷新（`jiuyan_theme_collect`，无 KPL 对应物，保留）；
+    - `kpl_article`：KPL 文章栏目【盘前机会早知道】（`kpl_article_collect`，竞价链盘前
+      催化第 3 源；HTTP 文章域，日预算 `KPL_ARTICLE_DAILY_CALL_BUDGET` 默认 8）。
 
     时点（snapshot_collector/scheduler 挂链）：盘前 08:45 事件层（kpl）；
     盘中 11:45 KPL 刷新（2026-11-02 用户裁决 B：当日新闻流尽早进语料）；
@@ -1054,6 +1060,10 @@ def run_theme_corpus_collect_once(today: str | None = None, *,
             cmd = [sys.executable, "-m", "backend.operations.ths_flash_collect", "--date", today]
             timeout = _THS_FLASH_COLLECT_TIMEOUT_SECONDS
             parse_key = "ths_flash"
+        elif collector == "kpl_article":
+            cmd = [sys.executable, "-m", "backend.operations.kpl_article_collect", "--date", today]
+            timeout = _KPL_ARTICLE_COLLECT_TIMEOUT_SECONDS
+            parse_key = "kpl_article"
         else:
             results[collector] = {"ok": False, "error": {"code": "unknown_collector"}}
             ok_all = False

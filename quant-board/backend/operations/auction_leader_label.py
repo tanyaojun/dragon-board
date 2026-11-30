@@ -446,7 +446,7 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
     block = digest.build_theme_evidence_block(
         db, board_name=board or "", date=date, leader_code=code, sealed_codes=None,
         l2_fallback_date=prev_date, leader_expound_chars=1200, include_morning=True,
-        include_flash=True)
+        include_flash=True, include_article=True)
     series_state: dict = {}
     # 2026-11-18a：涨停原因/热度排名共用条目（同源 reason_corpus，零新采集）
     reason_entries = reason_entries_for_leaders(rows, reason_corpus)
@@ -508,6 +508,9 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
                             "flashState": block.get("flashState"),
                             "flashDate": block.get("flashDate"),
                             "flashCoverage": block.get("flashCoverage"),
+                            "articleState": block.get("articleState"),
+                            "articleDate": block.get("articleDate"),
+                            "articleCoverage": block.get("articleCoverage"),
                             "trialState": ({"state": "ok",
                                             "source": trial.get("source"),
                                             "fetchedAt": trial.get("fetchedAt"),
@@ -552,7 +555,7 @@ def build_sector_one(db: Any, date: str, prev_date: str | None, board: str,
     block = digest.build_theme_evidence_block(
         db, board_name=board, date=date, leader_code=codes[0] if codes else "",
         sealed_codes=None, l2_fallback_date=prev_date, include_morning=True,
-        include_flash=True)
+        include_flash=True, include_article=True)
     narrative = build_auction_sector_narrative(
         date=date, prev_date=prev_date, market_line=market_line,
         board=board,
@@ -581,7 +584,10 @@ def build_sector_one(db: Any, date: str, prev_date: str | None, board: str,
                             "morningDate": block.get("morningDate"),
                             "flashState": block.get("flashState"),
                             "flashDate": block.get("flashDate"),
-                            "flashCoverage": block.get("flashCoverage")},
+                            "flashCoverage": block.get("flashCoverage"),
+                            "articleState": block.get("articleState"),
+                            "articleDate": block.get("articleDate"),
+                            "articleCoverage": block.get("articleCoverage")},
             "chars": len(narrative), "estimatedTokens": estimate_tokens(len(narrative))}
 
 

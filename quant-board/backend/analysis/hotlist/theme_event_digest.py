@@ -41,6 +41,8 @@ MORNING_CHARS = 600
 MORNING_MAX_PARAS = 6
 # 快讯节（2026-11-14 C 阶段）：隔夜窗 ≤3 条 × 260 字（同 MAX_EVENTS 口径）
 FLASH_MAX_ITEMS = 3
+# 栏目文章节（2026-11-30 第 3 源）：同窗 ≤3 条 × 260 字（同快讯口径）
+ARTICLE_MAX_ITEMS = 3
 # 热度序列窗（S2，2026-10-24b：5→10 日——「断流/见顶回落」判据需要更长窗才看得出
 # 趋势拐点；库内不足的日子自然为 0，fail-visible 不伪造）
 HEAT_WINDOW_DAYS = 10
@@ -634,6 +636,31 @@ def match_flash_items(items: list[dict], board_name: str | None,
     return out
 
 
+def match_article_items(items: list[dict], board_name: str | None,
+                        *, limit: int = ARTICLE_MAX_ITEMS) -> list[dict]:
+    """栏目文章（盘前机会早知道）→ 板块：正文锚优先，标题兑底（同快讯匹配口径）。
+
+    正文含【题材】标签行与「相关个股」逐股段，题材词命中密度高于标题；matchHow
+    只进结构化字段（AGENTS §1.2-8 不进叙事）。
+    """
+    base = normalize_name(board_name)
+    if not base:
+        return []
+    keys = board_keywords(board_name)
+    out = []
+    for it in items or []:
+        title = str(it.get("title") or "")
+        body = str(it.get("contentText") or "")
+        hit = _anchor_hit(base, keys, body) if body else None
+        if not hit:
+            hit = _anchor_hit(base, keys, title, anchor_text=body or None)
+        if hit:
+            out.append({**it, "matchHow": hit["how"]})
+        if len(out) >= limit:
+            break
+    return out
+
+
 def match_kpl_news(items: list[dict], board_name: str | None,
                    *, limit: int = MAX_EVENTS) -> list[dict]:
     """题材新闻 → 板块：**Kword 题材标签优先**，**ZSName 官方板块次之**（2026-11-02
@@ -812,7 +839,8 @@ def build_theme_evidence_block(db, *, board_name: str, date: str,
                               l2_fallback_date: str | None = None,
                               leader_expound_chars: int | None = None,
                               include_morning: bool = False,
-                              include_flash: bool = False) -> dict:
+                              include_flash: bool = False,
+                              include_article: bool = False) -> dict:
     """生成题材证据块（v4：产业树 + KPL 事件/新闻/日历 + L2 板内解析）。
 
     返回 {text, industry, events, news, calendar, state, ...}（text 直接可拼进叙事）。
@@ -837,6 +865,11 @@ def build_theme_evidence_block(db, *, board_name: str, date: str,
     （[T−1 日历日 15:00, 当日 09:26)，截止 baked 进读口防回放前视）；≤3 条×260 字，
     节名「隔夜快讯（同花顺7×24）」；返回 flashState/flashDate/flashHits；缺席=整行零字；
     同样不参与 evidenceMissing 三层门。
+    `include_article`（2026-11-30 第 3 源，可选）：True 时消费 KPL 文章栏目
+    【盘前机会早知道】同窗条目（`kpl_article`，窗口/口径与快讯一致，发布时间
+    CreateTime 显式在档故无 late 判定）；正文锚优先匹配，≤3 条×260 字，节名
+    「盘前机会早知道（开盘啦）」；返回 articleState/articleDate/articleHits；缺席=
+    整行零字；不参与 evidenceMissing 三层门。
     """
     state = corpus_state(db, date=date)
     nodes = S.get_industry_nodes(db) if state.get("ok") else []
@@ -1075,6 +1108,48 @@ def build_theme_evidence_block(db, *, board_name: str, date: str,
                 when = f"{it.get('ctimeDate')} {it.get('ctimeHHMM')}".strip()
                 lines.append(f"- {when} {_clip(it.get('title'), content_chars)}")
 
+    # 栏目文章节（2026-11-30 第 3 源，include_article=True 才渲染；只供 09:26 竞价链）。
+    # 同窗 [T−1 15:00, 09:26)（CreateTime 显式在档，窗口过滤即防前视，无 late 判定）；
+    # 与 KPL 事件池/早报/快讯独立读；缺席=整行零字；粗分桶不参与。
+    article_state: str | None = None
+    article_date: str | None = None
+    article_hits: list[dict] = []
+    article_coverage: dict | None = None
+    if include_article:
+        article_date = date
+        if is_not_a_theme(board_name):
+            article_state = "disabled"
+        else:
+            try:
+                from backend.operations import kpl_article_store as KA
+                a_start, a_end = KA.article_window_epochs(date)
+                article_items = KA.get_article_window(db, start_epoch=a_start,
+                                                      end_epoch=a_end)
+            except Exception as exc:      # noqa: BLE001 读不到如实当缺档，不伪造；留痕
+                logger.warning("栏目文章读口异常（date=%s）：%s", date, exc)
+                article_items = []
+            # 覆盖档透传（对称 flashCoverage）：采集失败/预算耗尽/单篇错误结构化披露，
+            # 不阻断已采条目展示；读失败如实 None，不伪造。
+            try:
+                from backend.operations import kpl_article_store as KA2
+                _ameta = KA2.get_meta(db, date=date)
+                if _ameta:
+                    article_coverage = {"state": _ameta.get("state"),
+                                        "listed": _ameta.get("listed"),
+                                        "itemErrors": _ameta.get("itemErrors"),
+                                        "fetchedAt": _ameta.get("fetchedAt")}
+            except Exception as exc:      # noqa: BLE001
+                logger.warning("栏目文章覆盖档读口异常（date=%s）：%s", date, exc)
+            article_hits = match_article_items(article_items, board_name)
+            article_state = "ok" if article_hits else (
+                "no_hit" if article_items else "missing")
+        if article_hits:
+            lines.append("盘前机会早知道（开盘啦）：")
+            for it in article_hits:
+                when = f"{it.get('ctimeDate')} {it.get('ctimeHHMM')}".strip()
+                body = str(it.get("contentText") or "").strip() or str(it.get("title") or "")
+                lines.append(f"- {when} {_clip(body, content_chars)}")
+
     # 近两日题材新闻（开盘啦 ThemeNews）+ 前瞻日历（开盘啦 Type=3）。
     # 2026-11-18 用户裁决：「无匹配」占位行整行缺席（含双空合并行/单边空行，
     # 2026-10-24a 合并行与 2026-11-10 保留例外同批收窄）；只渲染命中节，
@@ -1194,6 +1269,10 @@ def build_theme_evidence_block(db, *, board_name: str, date: str,
             "flashDate": flash_date,
             "flashHits": flash_hits,
             "flashCoverage": flash_coverage,
+            "articleState": article_state,
+            "articleDate": article_date,
+            "articleHits": article_hits,
+            "articleCoverage": article_coverage,
             "s3State": s3_state,
             "s3Term": s3_term,
             "s3Node": s3_node_name,
