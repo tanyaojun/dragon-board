@@ -519,3 +519,51 @@ def test_rebuild_idempotent_second_run(fx):
     rep2 = M.rebuild_auction_bid_lines(db, DATE)
     assert rep2["replaced_n"] == 0 and rep2["removed_n"] == 0
     assert rep2["no_change_n"] == rep2["docs_n"]
+
+
+# ══════ 撮合后同屏占位行兜底（2026-11-30 形态：col7/col8 双 0、col10 撮合收敛）══════
+
+def test_postmatch_placeholder_row_col10_rescued():
+    """撮合后同屏占位行（col7/col8 双 0、col10 撮合收敛>0、净额已公布）：额=col10、
+    换手=派生、净额保留公布。掉池 0 是缺位非事实（状态门裁决）；锚=2026-11-30
+    603236（col8=0/col10=106555515；272 行 col8>0 者与 col10 逐值全等）。"""
+    frames = [
+        _frame("09:23:37", [_raw("603236", col10=92580572, cap=29111282967)]),
+        _frame("09:26:01", [_raw("600000", amt=5.0e7, tur=2.5),
+                            _raw("603236", net=3704129, col10=106555515,
+                                 cap=29111282967)]),
+    ]
+    facts = M.resolve_bidding_trio(_mk_db(frames=frames), DATE)["facts"]
+    r = facts["603236"]
+    assert r["bidding_amount"] == 106555515.0
+    assert r["bidding_amount_src"] == "mbl_postmatch"
+    assert r["bidding_turnover"] == round(106555515.0 / 29111282967.0 * 100, 4)
+    assert r["bidding_turnover_src"] == "derived_cap"
+    assert r["bidding_net"] == 3704129.0 and r["bidding_net_state"] == "published"
+    assert "col8_placeholder_col10_converged" in r["reasons"]
+    r0 = facts["600000"]
+    assert r0["bidding_amount"] == 5.0e7 and r0["bidding_turnover"] == 2.5
+    assert r0["reasons"] == []   # col8>0 公布行原值不动
+
+
+def test_postmatch_true_zero_preserved():
+    """col7/col8/col10 全 0 且净额 0：留池真 0 保留（状态门不翻、不烘 col10）。"""
+    frames = [_frame("09:26:01", [_raw("600000", amt=5.0e7, tur=2.5, net=123),
+                                  _raw("603236", col10=0, cap=29111282967)])]
+    r = M.resolve_bidding_trio(_mk_db(frames=frames), DATE)["facts"]["603236"]
+    assert r["bidding_amount"] == 0 and r["bidding_turnover"] == 0
+    assert r["bidding_amount_src"] == "mbl_postmatch"
+    assert r["reasons"] == []
+
+
+def test_frozen_branch_placeholder_col10_rescued():
+    """无撮合后帧日：MBL 冻结占位行（col7/col8 双 0、col10>0）同样兜底。"""
+    frames = [_frame("09:23:37", [_raw("603236", col10=92580572, cap=29111282967)])]
+    frozen = {"603236": {"code": "603236", "bidding_amount": 0, "bidding_turnover": 0,
+                         "bidding_net": 3704129, "col10": 106555515,
+                         "circulated_value": 29111282967}}
+    r = M.resolve_bidding_trio(
+        _mk_db(frames=frames, frozen=frozen), DATE)["facts"]["603236"]
+    assert r["bidding_amount"] == 106555515.0 and r["bidding_amount_src"] == "mbl_frozen"
+    assert r["bidding_turnover"] == round(106555515.0 / 29111282967.0 * 100, 4)
+    assert "col8_placeholder_col10_converged" in r["reasons"]

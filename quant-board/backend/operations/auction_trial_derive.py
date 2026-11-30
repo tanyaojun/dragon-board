@@ -36,8 +36,10 @@
 - jj_amount/jj_turnover = 竞价三字段单一投影层（auction_bidding_facts，2026-11-19
   用户裁决）：公布值（留池真 0 保留）→ 掉池股 col10 窗内末帧虚拟观测 → 派生换手；
   净额状态门缺位（未公布 None，不烘 0）；jjAmountSrc/jjTurnoverSrc 逐行披露。
-  投影全源读失败/无该股 → 缺位 None（2026-11-20 单主链裁决：旧链 MBL冻结→bid冻结→
-  序列末帧观测兜底 legacy_fallback 双轨删除，红线 1）
+  MBL 终值行 col7/col8 双 0=App 撮合后同屏掉池占位（掉池 0 是缺位非事实）→
+  让位补源/投影层 col10 撮合收敛兜底。投影全源读失败/无该股 → 缺位 None
+  （2026-11-20 单主链裁决：旧链 MBL冻结→bid冻结→序列末帧观测兜底
+  legacy_fallback 双轨删除，红线 1）
 - universe = 序列内 zt_buy_amount>0 的股（委买额可见 ⊇ 试盘页宇宙，语义偏移
   记录于 docs §7.9；roster 资格链见 auction_strength 头注）
 - bk_name = 同日 kpl_morning_bidding_raw col11 板块 join（2026-11-19 裁决 1+2 增
@@ -69,8 +71,9 @@ def _f(v: Any) -> float | None:
 
 
 _FROZEN_COLLECTION = "kpl_auction_trial_frozen"
-# 冻结档合同版本（派生输出字段集变更时 bump：旧版缓存读侧忽略自动重建，非第二事实源）
-_FROZEN_SCHEMA = 3
+# 冻结档合同版本（派生输出字段集/取值口径变更时 bump：旧版缓存读侧忽略自动重建，
+# 非第二事实源）
+_FROZEN_SCHEMA = 4
 
 
 _FREEZE_QUIET_SECONDS = 15.0   # 推送流静默判定窗（App 3s 节奏 × 5）
@@ -431,11 +434,16 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
         # 竞价成交额/换手：接投影层（公布值→col10 虚拟观测→派生换手；净额状态门
         # 缺位不烘 0）；投影无该股（全源读失败降级）→ 旧链观测兜底 + 披露
         fact = trio_facts.get(c6)
-        if _f(mt.get("amount")) is not None or _f(mt.get("turnover")) is not None:
+        mt_amt, mt_tur = _f(mt.get("amount")), _f(mt.get("turnover"))
+        # col7/col8 双 0=App 撮合后同屏掉池占位（掉池 0 是缺位非事实）→ 让位
+        # 补源/投影层（col10 撮合收敛兜底）；其余在值（含留池真 0）仍终值优先
+        mt_placeholder = (mt_amt is not None or mt_tur is not None) \
+            and mt_amt == 0 and mt_tur == 0
+        if not mt_placeholder and (mt_amt is not None or mt_tur is not None):
             # MBL 撮合终值优先（掉池股早退值=App 同屏口径，socket 无此块）
-            jj_amt = _f(mt.get("amount"))
+            jj_amt = mt_amt
             jj_amt_src = "mbl_terminal" if jj_amt is not None else None
-            jj_tur = _f(mt.get("turnover"))
+            jj_tur = mt_tur
             jj_tur_src = "mbl_terminal" if jj_tur is not None else None
         elif open_src == "tencent_open":
             # 2026-11-20 用户裁决：补源股额/换手=腾讯源独占（池兜底计算结果不对，

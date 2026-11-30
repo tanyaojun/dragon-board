@@ -16,6 +16,10 @@ raw 四存档（bid_items / kpl_morning_bidding_raw / kpl_bidding_series / kpl_m
 语义裁决（2026-11-19，实证锚见计划 §1/§2）：
 - 成交额：撮合后公布值（留池）→ 否则窗内末帧 col10（掉池股 = 掉池前虚拟观测，
   src/时点披露；600410=124381050@09:23:23）。col10 撮合收敛 = col8（603030/002685 实证）。
+- 撮合后同屏占位行（2026-11-30 形态）：App 撮合后榜单保留掉池/榜外股同屏行，
+  col7/col8 双 0（181/453 行）而 col10=撮合收敛额在档、净额照常公布 → col7/col8
+  双 0 + col10>0 = 占位非真 0，额取 col10、换手派生（reason 留痕）；
+  col10 ≤0 → 原值保留（留池真 0，状态门不翻）。
 - 换手：公布值 → 否则派生 = 额 ÷ 流通市值 × 100（round 4 位，不预 rounding 到公布
   两位精度；锚 002685→5.8622≡公布 5.86、603030→1.0668≡1.07、600410→0.6132）。
 - 净额：公布值（**留池真 0 保留**，状态门而非值门）→ 否则 None + state 缺位
@@ -111,6 +115,22 @@ def _derive_turnover(amount: float | None, cap: float | None) -> float | None:
 
 def _trio(amt: Any, tur: Any, net: Any) -> tuple:
     return (_f(amt), _f(tur), _f(net))
+
+
+def _postmatch_placeholder_rescue(amt: float | None, tur: float | None,
+                                  col10: float | None, cap: float | None,
+                                  rs: list[str]) -> tuple:
+    """撮合后行 col7/col8 双 0 = App 同屏占位（掉池 0 是缺位非事实，状态门裁决）；
+    col10 撮合收敛=col8（603030/002685 撮合帧逐值锚）→ 额取 col10、换手按流通
+    市值派生。col10 ≤0/缺 → 原值返回（留池真 0 保留，不翻状态门）。
+    返回 (amt, tur, rescued)：rescued=True 时换手 src=derived_cap 非公布值。"""
+    if (amt or 0) == 0 and (tur or 0) == 0 and (col10 or 0) > 0:
+        rs.append("col8_placeholder_col10_converged")
+        d = _derive_turnover(col10, cap)
+        if d is None and cap is None:
+            rs.append("no_float_cap")
+        return col10, d, True
+    return amt, tur, False
 
 
 def _load_sources(db: Any, date: str) -> dict:
@@ -224,11 +244,13 @@ def _fact_skeleton() -> dict:
 
 
 def _published_fact(src: str, vals: tuple, amount_ts: str | None, cap: float | None,
-                    *, in_pool: bool, reasons: list[str]) -> dict:
+                    *, in_pool: bool, reasons: list[str],
+                    tur_src: str | None = None) -> dict:
     fact = _fact_skeleton()
     amt, tur, net = vals
     fact.update({"bidding_amount": amt, "bidding_amount_src": src,
-                 "bidding_turnover": tur, "bidding_turnover_src": src,
+                 "bidding_turnover": tur,
+                 "bidding_turnover_src": tur_src or src,
                  "bidding_net": net,
                  "bidding_net_state": "published" if net is not None else "missing",
                  "trio_state": "in_pool_matched" if in_pool else "dropped_post_match",
@@ -342,16 +364,20 @@ def resolve_bidding_trio(db: Any, date: str, codes: Any = None) -> dict:
         # ── ① mbl 完整公布帧成员（HTTP 全量新鲜，权威；陈旧页免疫）──
         if pub_frame is not None and code in pub_frame["rows"]:
             raw = pub_frame["rows"][code]
-            vals = (_col(raw, _C_AMT), _col(raw, _C_TUR), _col(raw, _C_NET))
+            amt, tur, net = (_col(raw, _C_AMT), _col(raw, _C_TUR), _col(raw, _C_NET))
             rs = []
             b_amt = _f(bi.get("bidding_amount"))
-            if vals[0] is not None and b_amt is not None and bid_ls is not None \
+            if amt is not None and b_amt is not None and bid_ls is not None \
                     and ts_pub_amt is not None and bid_ls > ts_pub_amt \
-                    and b_amt != vals[0]:
+                    and b_amt != amt:
                 rs.append("amount_mismatch_bid_frozen")   # fail-visible 披露取 mbl
-            facts[code] = _published_fact("mbl_postmatch", vals, pub_frame["hmss"],
+            amt, tur, rescued = _postmatch_placeholder_rescue(
+                amt, tur, _col(raw, _C_COL10), cap, rs)
+            facts[code] = _published_fact("mbl_postmatch", (amt, tur, net),
+                                          pub_frame["hmss"],
                                           cap, in_pool=in_pool or bid_ls is None,
-                                          reasons=rs)
+                                          reasons=rs,
+                                          tur_src="derived_cap" if rescued else None)
             continue
         # ── ② MBL 冻结成员（采集合同保证 09:25–09:30 窗内直采；fetchedAt 在场时
         #    须晚于额锚，缺时戳按合同信任成员证据；仅板块 join 行（三字段全缺）
@@ -361,8 +387,13 @@ def resolve_bidding_trio(db: Any, date: str, codes: Any = None) -> dict:
         if fz is not None and any(v is not None for v in fz_vals) \
                 and (frozen_at is None or ts_pub_amt is None
                      or frozen_at > ts_pub_amt):
-            facts[code] = _published_fact("mbl_frozen", fz_vals, _hmss(frozen_at),
-                                          cap, in_pool=True, reasons=[])
+            rs = []
+            amt, tur, rescued = _postmatch_placeholder_rescue(
+                fz_vals[0], fz_vals[1], _f(fz.get("col10")), cap, rs)
+            facts[code] = _published_fact("mbl_frozen", (amt, tur, fz_vals[2]),
+                                          _hmss(frozen_at),
+                                          cap, in_pool=True, reasons=rs,
+                                          tur_src="derived_cap" if rescued else None)
             continue
         # ── ③ 留池持久证据（bid last_seen 严格晚于额锚）+ series 公布后帧对拍 ──
         if bid_ls is not None and ts_pub_amt is not None and bid_ls > ts_pub_amt:
@@ -400,9 +431,12 @@ def resolve_bidding_trio(db: Any, date: str, codes: Any = None) -> dict:
                 else:
                     net = None
                     rs.append("net_pub_pending")
+            amt, tur, rescued = _postmatch_placeholder_rescue(
+                amt, tur, _col(raw, _C_COL10), cap, rs)
             facts[code] = _published_fact("mbl_postmatch", (amt, tur, net),
                                           amt_frame["hmss"], cap, in_pool=True,
-                                          reasons=rs)
+                                          reasons=rs,
+                                          tur_src="derived_cap" if rescued else None)
             continue
         # ── ⑤ 掉池于公布帧但已收到公布（正值证据抢救，dropped_post_match）──
         pos = next(((ts, tr) for ts, tr in obs

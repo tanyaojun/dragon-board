@@ -315,6 +315,45 @@ def test_derive_jj_amount_turnover_projection_600410():
     assert state["trioState"]["tsPub"] is None   # 无公布锚（掉池股-only 切片）
 
 
+def test_derive_jj_matched_placeholder_falls_to_projection():
+    """matched 终值行 col7/col8 双 0=App 撮合后同屏掉池占位（2026-11-30 形态，
+    掉池 0 是缺位非事实）：jj 链让位投影层 col10 撮合收敛兜底（额+派生换手）；
+    开盘涨幅链不受影响（col5 pct 同屏终值仍 mbl_terminal）。"""
+    import datetime as _dt
+    tz = _dt.timezone(_dt.timedelta(hours=8))
+    t0 = _dt.datetime(2026, 11, 19, 9, 15, 35, tzinfo=tz).timestamp()
+    doc = {"_id": "2026-11-19", "ticks": [
+        _tick(t0, [{"s": "603236", "bidding_pct": 10.01, "bidding_amount": 0.0,
+                    "bidding_net": 0.0, "bidding_turnover": 0.0,
+                    "zt_buy_amount": 1.2e8, "real_float": 29111282967.0}])]}
+    raw236 = ["603236", "移远通信", "", "", "", "", 3704129, 0, 0, 0,
+              106555515.0, "机器人", 29111282967.0, 0, 0, 0, ""]
+    raw_ref = ["600000", "锚", "", "", "", "", 11109148, 1.07, 26669214, 0,
+               26669214.0, "银行", 2499813743.0, 0, 0, 0, ""]
+    mbl_ser = {"_id": "2026-11-19", "frames": [
+        {"ts": "2026-11-19T09:23:37+08:00", "rows": [raw236]},
+        {"ts": "2026-11-19T09:26:01+08:00", "rows": [raw_ref, raw236]}]}
+    matched = {"603236": {"pct": 6.47, "price": None, "amount": 0,
+                          "turnover": 0, "end_time": None}}
+
+    class Db(FakeSeriesDb):
+        def __getitem__(self, name):
+            if name == "kpl_mbl_series":
+                class C:
+                    def find_one(self, q, projection=None):
+                        return mbl_ser
+                return C()
+            return super().__getitem__(name)
+
+    rows, state = M.derive_trial_rows_from_series(
+        Db(doc, matched=matched), "2026-11-19")
+    r = rows["603236"]
+    assert r["jj_amount"] == 106555515.0 and r["jjAmountSrc"] == "mbl_postmatch"
+    assert r["jj_turnover"] == round(106555515.0 / 29111282967.0 * 100, 4)
+    assert r["jjTurnoverSrc"] == "derived_cap"
+    assert r["pct0925"] == 6.47 and r["open0925Src"] == "mbl_terminal"
+
+
 def test_derive_first_add_tick_delta():
     """首加额=首笔观测追加委买增量（tick 分笔，2026-11-18 用户裁决）；
     起止=观测首末帧时点；现价/涨幅/流通值=末帧观测值；昨涨幅无源=None。"""
