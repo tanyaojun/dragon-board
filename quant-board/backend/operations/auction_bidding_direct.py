@@ -26,6 +26,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from backend.operations.auction_bidding_facts import _postmatch_placeholder_rescue
+
 KBL_MBL_HOST = "https://apphwhq.kaipanla.com/w1/api/index.php"
 COLLECTION_MBL_RAW = "kpl_morning_bidding_raw"
 _TZ_CST = timezone(timedelta(hours=8))
@@ -288,10 +290,12 @@ def collect_mbl_frame_series(db: Any, date: str, now: Any = None) -> dict[str, A
 # 供给形态（零新增外呼优先）：①投影—— labeling 链每日 ~09:26 已落 kpl_morning_bidding_raw
 # 冻结快照（fetchedAt≥09:25 即撮合后），纯库投影为终值档；②直采兑底——raw 缺档/撮合前
 # 快照时直请 MorningBiddingList（实时端点，仅返回最近交易日，day 守卫防错档）。
-# 频控预算（红线 10）：09:26 早盘槽 + 16:10 缺档/partial 自愈，常态投影零外呼；
+# 频控预算（红线 10）：仅 09:26 早盘槽启用，常态投影零外呼；
 # 直采兑底 ≤2 次/日（≤MAX_PAGES 页），走 _post_form 全局 ≥2s 锁；页面/读口只读库。
 # 跨会话合同：rows[code]={pct,price,amount,turnover,end_time}（pct=col5 撮合终值；
-# price 仅快照时点<09:30 在场，否则 None 缺席披露）。
+# price=<09:30 快照开盘价，≥09:30 快照逐股保留既有开盘价不被实时价覆盖；
+# amount=col8，col7/col8 双 0=App 同屏掉池占位 → col10 撮合收敛兜底+换手派生，
+# 掉池 0 是缺位非事实）。
 COLLECTION_AUCTION_MATCHED = "kpl_auction_matched"
 
 
@@ -309,13 +313,24 @@ def _matched_terminal_rows(rows: dict[str, dict], *,
 
     pct=col5 竞价涨幅（09:25 撮合后冻结终值，全天有效）；price=col2 仅快照时点
     <09:30 在场（=开盘价），09:30 后 col2 变实时价→price_valid=False 缺席披露。
+    amount=col8；col7/col8 双 0=App 撮合后同屏掉池占位 → 占位抢救单源同
+    auction_bidding_facts（col10 撮合收敛兜底+派生换手；抢救行带 amount_src/
+    turnover_src 披露）；col10 ≤0/缺保持原值（留池真 0 保留）。
     """
     out: dict[str, dict] = {}
     for c6, r in (rows or {}).items():
-        out[c6] = {"pct": r.get("bidding_pct"),
-                   "price": r.get("price") if price_valid else None,
-                   "amount": r.get("bidding_amount"), "turnover": r.get("bidding_turnover"),
-                   "end_time": None}   # 17 列无时点列，fail-visible
+        rs: list[str] = []
+        amt, tur, rescued = _postmatch_placeholder_rescue(
+            _f(r.get("bidding_amount")), _f(r.get("bidding_turnover")),
+            _f(r.get("col10")), _f(r.get("circulated_value")), rs)
+        row = {"pct": r.get("bidding_pct"),
+               "price": r.get("price") if price_valid else None,
+               "amount": amt, "turnover": tur,
+               "end_time": None}   # 17 列无时点列，fail-visible
+        if rescued:
+            row["amount_src"] = "col10_converged"
+            row["turnover_src"] = "derived_cap"
+        out[c6] = row
     return out
 
 
@@ -354,7 +369,7 @@ def project_matched_from_mbl_raw(db: Any, date: str) -> dict[str, Any] | None:
 # 09:25–09:30 窗口内 field3 现价=竞价撮合价（开盘撮合成交价）、field32=涨跌%、
 # field37=竞价成交额、field38=换手%——本日 603030 全筑股份人工对拍
 # （今开 2.11/昨收 2.34 → -9.83% = 读数榜 jj_percent 逐值吻合）旁证同源语义。
-# 频控预算（红线 10）：仅 gate(09:25:35)/早盘 upgrade(09:26:20) 两槽启用，窗口门
+# 频控预算（红线 10）：仅 gate(09:25:35)/早盘 upgrade(09:26) 两槽启用，窗口门
 # [09:25,09:30) 内各 1 轮；批量 100 码/请求（qt.gtimg.cn 逗号合拼），
 # 宇宙≤~400 → 最坏 4 请求/轮 × 2 轮 = ≤8 发/日；30s TTL 去重复用。
 _TENCENT_SUPPLEMENT_BATCH = 100
@@ -503,7 +518,7 @@ def _trial_universe(db: Any, date: str) -> list[str]:
 
 def _in_tencent_supplement_window(now: Any = None) -> bool:
     """窗口门 [09:25,09:30) CST：field3/32 竞价撮合语义实测合同仅在此窗成立；
-    窗外（16:10 自愈/夜间补跑）一律零外呼（盘后现价=连续竞价价≠开盘撮合价）。"""
+    窗外（夜间补跑）一律零外呼（盘后现价=连续竞价价≠开盘撮合价）。"""
     dt = now or datetime.now(_TZ_CST)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=_TZ_CST)
@@ -606,8 +621,10 @@ def persist_auction_matched(db: Any, date: str, result: dict[str, Any],
 
     supplement（2026-11-20 用户裁决：腾讯补源）：有 rows 写 supplement_rows/
     supplement_state（单写者=:8001 gate/早盘槽）；补源缺席/失败（no_items/
-    out_of_window 等）→ 保留既有 supplement 字段（早盘档不被 16:10 自愈覆写，
-    fail-visible：state 只透出不在库）。supplement=None（未启用链）整字段不动。"""
+    out_of_window 等）→ 保留既有 supplement 字段（早盘档不被后续覆写，
+    fail-visible：state 只透出不在库）。supplement=None（未启用链）整字段不动。
+    开盘价保留：新快照 ≥09:30（priceValid=False，col2=实时价非开盘价）时，既有
+    <09:30 快照开盘价逐股保留，不被实时价覆盖缺席。"""
     price_valid = bool(result.get("priceValid", True))
     rows = _matched_terminal_rows(result.get("rows") or {}, price_valid=price_valid)
     state = result.get("state")
@@ -624,7 +641,17 @@ def persist_auction_matched(db: Any, date: str, result: dict[str, Any],
            "fetchedAt": now, "updatedAt": now}
     old = db[COLLECTION_AUCTION_MATCHED].find_one(
         {"_id": date},
-        {"supplement_rows": 1, "supplement_state": 1, "supplementUpdatedAt": 1}) or {}
+        {"rows": 1, "priceValid": 1, "supplement_rows": 1, "supplement_state": 1,
+         "supplementUpdatedAt": 1}) or {}
+    if not price_valid:
+        # ≥09:30 快照（price_valid=False）col2=实时价非开盘价：旧行 price 恒为
+        # 开盘价语义（既往 ≥09:30 写档 price 恒 None），逐股回填防多次晚到
+        # 快照连击清盘价；新快照 <09:30 时整档走新 col2，不进本门
+        old_rows = old.get("rows") or {}
+        for c6, r in rows.items():
+            op = _f((old_rows.get(c6) or {}).get("price"))
+            if op is not None:
+                r["price"] = op
     if supplement is not None:
         doc["supplement_state"] = {k: supplement.get(k)
                                    for k in ("state", "source", "mode", "n_requested",
@@ -649,7 +676,7 @@ def persist_auction_matched(db: Any, date: str, result: dict[str, Any],
 def collect_auction_matched_direct(db: Any, date: str, *,
                                    allow_projection: bool = True,
                                    supplement_enabled: bool = False) -> dict[str, Any]:
-    """采集+落库一体（09:26 早盘槽 / 16:10 自愈挂链调用；dry-run 由调用方短路）。
+    """采集+落库一体（09:26 早盘槽调用；dry-run 由调用方短路）。
 
     供给顺序（2026-11-20 App 源码定案）：①零外呼投影（raw 冻结快照≥09:25）→
     ②直采 MorningBiddingList 兑底（实时端点，仅返回最近交易日）。

@@ -141,8 +141,7 @@ SOURCE_PUSH = "auction_push"
 SOURCE_JIUYAN_DRAGON = "jiuyan_dragon_t1"
 # 第三源=当前唯一选股源（2026-11-15 预登记 auction-leader-trial-strength-source；
 # 2026-11-28 裁决推送源退出选股后升为单源）：门链终态 §22（ST→MBL在池+
-# end_time≥09:25→板块均值→jj地板→帧指纹四条→peakRatio 升序每板前三；
-# 中热额档硬门已拆 2026-11-30，3 万亿量能市场 5 亿上界误挡主线板）；
+# end_time≥09:25→板块均值→中热额档→jj地板→帧指纹四条→peakRatio 升序每板前三）；
 # 板块 T−1 涨停分组优先（ABM 同口径）
 SOURCE_TRIAL_STRENGTH = "auction_trial_strength"
 BOARD_SOURCE_TRIAL = "jiuyan_root_trial"
@@ -323,6 +322,20 @@ def _sealed_prev(pool_prev: dict, hit: dict) -> bool | None:
 def _in_auction_window() -> bool:
     """竞价补源有效窗 [09:25, 09:30)：09:30 起连续竞价，现价已非竞价冻结值，不补。"""
     return "09:25" <= time.strftime("%H:%M") < "09:30"
+
+
+def is_morning_original(doc: dict | None, date: str) -> bool:
+    """档叙事是否晨间原件（冻结复用资格）：当日 ≤09:40（含）落档（含降级档——降级档
+    叙事同为晨间真值）或先前重跑已冻结复用档（corpusFrozen）。盘后重建档
+    （09:41 抢救/更晚重跑/跨日改写产物）叙事混有盘后数据，不是晨间预测，
+    重跑不得二次冻结。"""
+    if not doc:
+        return False
+    if doc.get("corpusFrozen"):
+        return True
+    computed_at = str(doc.get("computedAt") or "")
+    return (computed_at[:10] == date
+            and computed_at[11:16] <= "09:40")
 
 
 def _auction_ladder_line(t1_row: dict | None, prev_date: str | None) -> str | None:
@@ -752,11 +765,13 @@ def _label_one(db, col, date: str, built: dict, *,
 # → MBL 09:28:1x → 投喂完成 09:28:28–09:29:14（三日一致）。现：MBL 审计线程与
 # T-1 DB bundle 线程在 run 入口即启动，与 roster HTTP 并行；basis 与腾讯榜外补源
 # 并行；MBL join 受 40s 总预算约束（槽 09:25:20 + 40s = 09:26），超时 parallel_pending
-# 披露、线程独立完成归档（单写者 replace 幂等）。MBL 冻结下界 09:26:20 = 实测冻结
-# 边界（kpl_mbl_series 09:26:20 帧与 raw 冻结值逐值相等；09:24:51 帧仍盘前虚拟态），
-# 不盲猜提前归档盘前态。timings 逐相耗时进返回态（scheduler 日志前 200 字符可见）。
+# 披露、线程独立完成归档（单写者 replace 幂等）。MBL 冻结下界 09:26:00 = 撮合后
+# 逐股公布完成实测上界 09:25:50（2026-11-19 kpl_auction_matched 净额最晚股到齐时刻，
+# 额/换手 ~09:25:13 起分批到位）+ 10s 余量；更早帧仍盘前虚拟态（如 series 09:24:51
+# 帧 75 行 vs 冻结 89 行），下界前不归档盘前态。timings 逐相耗时进返回态
+# （scheduler 日志前 200 字符可见）。
 _RUN_BUDGET_S = 40.0
-_MBL_FROZEN_FLOOR_HM = "09:26:20"
+_MBL_FROZEN_FLOOR_HM = "09:26:00"
 # 09:25:40 硬闸门（2026-11-20 用户裁决任务 C）：终值到→终值口径出龙头；
 # 未到→过程口径榜（试盘强度）+显式「终值未到，X 只缺席」，不回退任何替代源。
 # 硬约束：竞价龙头 09:26 前选出 → 选择段不得晚于闸门；MBL 审计 join 预算受
@@ -847,18 +862,26 @@ def _prev_context_bundle(db: Any, date: str, prev_dates: list,
         holder["prev_cross"] = prev_cross
         holder["streak_map"] = streak_map
         holder["lanes"] = fetch_daban_lanes(db, date)
+        # 龙虎榜事实（T−1 外呼，秒级）随 bundle 线程并行取回，不占 join 后主线程串行段
+        if prev_date:
+            try:
+                holder["lhb_facts"] = collect_lhb_facts(prev_date)
+            except Exception as exc:  # noqa: BLE001 — fail-visible 不阻断投喂
+                holder["lhb_facts"] = {"ok": False, "degraded": True,
+                                       "reason": f"fetch_failed: {exc}"}
     except Exception as exc:  # noqa: BLE001 — bundle 意外异常结构化上抛（run join 后 raise）
         holder["error"] = f"prev_context_bundle_failed:{type(exc).__name__}: {exc}"
 
 
-# ── 派发并发与硬截止（2026-11-24 延迟优化 + 用户裁决）──────────────────
+# ── 派发并发（2026-11-24 延迟优化）────────────────────────────────────
 # 背景：_with_retry 退避（2+5+15+30s 睡眠）+调用 ≈54-78s/doc，串行 22 doc
-# 在通道故障日拖过 09:35 窗上界（11-23 实测：6 板块×78s→整日 abandoned
+# 在通道故障日拖过当时 09:35 窗上界（11-23 实测：6 板块×78s→整日 abandoned
 # 弃标、龙头 0 档）；健康日 22 发串行也 ≈1min。并发派发不增 token（按调用
-# 计费），有界默认 4。**硬约束（2026-11-24 用户裁决）：09:30:00 后不开火
-# 打标，必须赶在连续竞价开始前完成派发**——每 doc 开火前检查，越线 doc 宁
-# 缺不拖（skippedDeadline 披露，不烧 token）。单 doc 异常隔离（11-24 实测：run1 个股
-# 相一崩全 run 弃→run2 重启烧 6min，且失败证据被 run_state 单槽覆写）。
+# 计费），有界默认 4。单 doc 异常隔离（11-24 实测：run1 个股相一崩全 run
+# 弃→run2 重启烧 6min，且失败证据被 run_state 单槽覆写）。
+# 派发硬截止 09:30（2026-11-24 裁决）已拆除（2026-11-30 用户裁决：修复后
+# 正常日 ~09:27 前完成、异常日宁产不弃，越线档以 computedAt 自然披露；
+# 竞价数据面腾讯补源仅窗内、MBL 09:26:00 冻结，盘后派发无现价污染面）。
 _LABEL_CONCURRENCY_ENV = "AUCTION_LEADER_LABEL_CONCURRENCY"
 _LABEL_CONCURRENCY_DEFAULT = 4
 # 覆写归档 JSONL 追加锁：并行打标下多线程追加同日 JSONL，Windows O_APPEND 大 write
@@ -874,36 +897,17 @@ def _label_concurrency() -> int:
     return max(1, min(n, 8))
 
 
-def _dispatch_deadline_ts(hm: str) -> float | None:
-    """CST "HH:MM[:SS]" → 当日该时刻 epoch；解析失败 None（不误伤全 run）。"""
-    try:
-        parts = [int(x) for x in str(hm).split(":")]
-        h, m = parts[0], parts[1]
-        s = parts[2] if len(parts) > 2 else 0
-    except Exception:
-        return None
-    now = datetime.now(timezone(timedelta(hours=8)))
-    return now.replace(hour=h, minute=m, second=s, microsecond=0).timestamp()
-
-
 def _label_pool(db, col, date: str, items: list[dict], sample_origin: str,
-                deadline_ts: float | None,
-                skipped: list[str],
-                errors: dict[str, str] | None = None) -> list[tuple[bool, int] | None]:
-    """两相共用有界并发派发（单源）：deadline 前逐 doc 检查（防重试周期拖过
-    窗上界）；单 doc 异常隔离 traceback 留痕继续（degraded 计数，run 不弃）。
-    越线未开火 doc 返回 None（不计 degraded——未打标≠降级，skippedDeadline 披露）。
-    errors：异常身份 {code/board: "ExcType: msg"} 随 run 结果落 attemptHistory——
-    子进程 stderr 在 returncode=0 时被调度层丢弃，异常身份进 DB 后不依赖日志即可归因。"""
+                errors: dict[str, str] | None = None) -> list[tuple[bool, int]]:
+    """两相共用有界并发派发（单源）：单 doc 异常隔离 traceback 留痕继续
+    （degraded 计数，run 不弃）。errors：异常身份 {code/board: "ExcType: msg"}
+    随 run 结果落 attemptHistory——子进程 stderr 在 returncode=0 时被调度层丢弃，
+    异常身份进 DB 后不依赖日志即可归因。"""
     if not items:
         return []
-    results: list[tuple[bool, int] | None] = [None] * len(items)
+    results: list[tuple[bool, int]] = [(False, 0)] * len(items)
 
     def _one(i: int) -> None:
-        if deadline_ts is not None and time.time() >= deadline_ts:
-            skipped.append(str((items[i].get("row") or {}).get("code")
-                               or items[i].get("board") or f"#{i}"))
-            return
         try:
             results[i] = _label_one(db, col, date, items[i], sample_origin=sample_origin)
         except Exception as exc:
@@ -927,16 +931,11 @@ def _label_pool(db, col, date: str, items: list[dict], sample_origin: str,
 def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         max_leaders: int | None = None, force: bool = False,
         codes: set[str] | None = None, dataset_id: str = DEFAULT_DATASET_ID,
-        sample_origin: str | None = None,
-        dispatch_deadline_hm: str | None = None) -> dict:
+        sample_origin: str | None = None) -> dict:
     """当日晨间投喂主流程。dry_run 全程零 jev 调用零写入（含不补拉直播/不写归档）。
 
     sample_origin 缺省自动裁决：当日=live、历史日=backfill（防事后补跑混入 live 锚人群）；
     显式传入（rerun 路由保留原 origin）优先。
-
-    dispatch_deadline_hm（2026-11-24 用户裁决硬约束，CST "HH:MM[:SS]"，仅 live 生效）：
-    派发硬截止 09:30:00——每 doc 开火前检查，越线 doc 不开火（skippedDeadline 披露），
-    必须赶在连续竞价开始前完成派发；重跑（codes/force）不经调度传参不受限。
     """
     db = _db()
     if sample_origin is None:
@@ -970,16 +969,20 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     # C 冻结人群（2026-11-19 裁决 D3）：选择段前先读冻结档；有 → 直接以冻结 rows
     # 为人群（板籍/来源/trialStrength 快照原样，不重算排名），推送缺席不再
     # redefine 人群（只影响叙事注入，auctionPushState 披露）。
-    # force 绕过（可跑任意 code，披露 forcedOutsideSelection）；dry_run 不读不写。
+    # 单股重跑（codes+force，2026-11-30 用户裁决恢复盘后重跑）同样以冻结人群为
+    # 人群源：盘后重算出榜会拿终值数据重排人群——000158 11-27 16:20 重跑长出
+    # trial 标签案；全日 force（无 codes）仍绕过（有意重建）；dry_run 不读不写。
     frozen_doc: dict | None = None
     freeze_state: dict = {"state": "skipped_dry_run" if dry_run else "absent"}
-    if not dry_run and not force:
+    if not dry_run and (not force or codes):
         frozen_doc, freeze_state = load_frozen_selection(db, date)
     selection: dict = {}
+    population_rows: list[dict] = []
     if frozen_doc is not None:
         rows = [dict(r) for r in (frozen_doc.get("rows") or [])]
         selection = {**(frozen_doc.get("selection") or {}),
                      "selectionFrozen": True, "frozenAt": frozen_doc.get("frozenAt")}
+        population_rows = list(rows)
         if codes:
             rows = [r for r in rows if r["code"] in codes]
     # 试盘源（2026-11-17 正名，用户裁决）：**主链 = KPL socket 官方推送序列**
@@ -1022,6 +1025,15 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     lanes = ctx_holder["lanes"]
     forced_outside: list[str] | None = None
     trows: list[dict] = []
+    # 窗内人群外补标回退当日重算（09:25-09:30 数据仍处竞价冻结态，无终值泄漏）；
+    # 窗外人群外 code 不回退（rows 过滤后空 → no_leaders skip + 披露，路由层已先行拒绝）。
+    # 回退时 selection 一并复位（上段冻结分支已注入 selectionFrozen/frozenAt 键，
+    # 不复位则重算结果误标冻结）
+    if frozen_doc is not None and codes and _in_auction_window():
+        _have = {str(r.get("code")) for r in (frozen_doc.get("rows") or [])}
+        if set(codes) - _have:
+            frozen_doc = None
+            selection = {}
     if frozen_doc is None:
         # 选龙人群=竞价强度单源（2026-11-28 裁决）。09:25:40 硬闸门（2026-11-20
         # 任务 C）：窗内首跑睡到闸门再判口径；终值到（derive open0925TerminalN>0
@@ -1087,6 +1099,7 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             rows = [r for r in rows if not (r.get("boardSource") == BOARD_SOURCE_TRIAL
                                             and r["board"]
                                             and digest.is_not_a_theme(r["board"]))]
+        population_rows = list(rows)
         if codes:
             rows = [r for r in rows if r["code"] in codes]
         rows.sort(key=lambda r: (str(r.get("board") or ""), -(r.get("pct") or 0)))
@@ -1186,19 +1199,15 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     # 监管风险语料（2026-11-15 预登记）：T−1 收盘档（17:00 槽），晨间投喂消费
     reg_corpus = (fetch_regulatory_corpus(db, prev_date) if prev_date
                   else {"byCode": {}, "laneOk": False, "reason": "no_prev_date", "states": {}})
-    lhb_facts = None
-    if prev_date:
-        try:
-            lhb_facts = collect_lhb_facts(prev_date)
-        except Exception as exc:  # noqa: BLE001 — fail-visible 不阻断
-            lhb_facts = {"ok": False, "degraded": True, "reason": f"fetch_failed: {exc}"}
+    lhb_facts = ctx_holder.get("lhb_facts")   # bundle 线程并行取回；失败已结构化降级
     base_rate_stats = auction_seal_base_rate(db, before=date)
     push_entries = (push or {}).get("entries") or []
     by_board: dict[str, list[dict]] = {}
     by_board_trial: dict[str, list[dict]] = {}
-    for r in rows:
+    for r in population_rows:
         # 第三源口径隔离：root 回退 trial 不进 ABM sector doc/peers；ABM 口径 trial
-        # （t1_group 等）并入 by_board 同口径覆盖。
+        # （t1_group 等）并入 by_board 同口径覆盖。分组输入=人群全成员（codes 重跑
+        # 只过滤个股 todo；板块档成员资格不随单股重跑缩水——11-27 segmentN=1 案）。
         if r.get("boardSource") == BOARD_SOURCE_TRIAL and not _is_abm_trial(r):
             by_board_trial.setdefault(str(r.get("board") or "未归属"), []).append(r)
         else:
@@ -1212,18 +1221,22 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     if max_leaders is not None and len(todo) > max_leaders:
         print(f"{date} {len(todo)} 只超上限 {max_leaders}，截断（其余记账，fail-visible）")
         todo = todo[:max_leaders]
-    # 板块覆盖：推送源 + ABM 口径 trial（同口径）；root 回退 trial 不建板块档
-    todo_boards = ({str(r.get("board") or "未归属") for r in todo
-                    if r.get("boardSource") != BOARD_SOURCE_TRIAL or _is_abm_trial(r)}
-                   - (set() if force else done_boards))
-    if codes and not force:
-        # 单只重跑同时自愈该日 degraded 板块 doc（题材链 P2-4 同款：龙头全 ok 但
-        # 板块 degraded 的档 codes 也修得了）；范围=选中行所在板块
-        todo_boards |= {
+    # 板块覆盖：推送源 + ABM 口径 trial（同口径）；root 回退 trial 不建板块档。
+    # codes 重跑（2026-11-30 板块档保护）：ok 板块档不重建不覆写（板块判答注入
+    # 读既有档，盘后重判会拿盘后 lanes 重建叙事=look-ahead 且单股重跑曾产出
+    # 单成员板块档覆写——11-27 国产算力 segmentN=1 案）；仅缺档/降级板块以
+    # by_board 全成员重建一次（自愈语义同题材链 P2-4）。
+    if codes:
+        _rerun_boards = {str(r.get("board") or "未归属") for r in rows
+                         if r.get("boardSource") != BOARD_SOURCE_TRIAL or _is_abm_trial(r)}
+        todo_boards = (_rerun_boards - done_boards) | {
             str(d.get("board")) for d in col.find(
                 {"tradingDate": date, "docKind": DOC_KIND_SECTOR, "status": "degraded"})
-            if d.get("board") and str(d.get("board")) in
-            {str(r.get("board") or "未归属") for r in rows}}
+            if d.get("board") and str(d.get("board")) in _rerun_boards}
+    else:
+        todo_boards = ({str(r.get("board") or "未归属") for r in todo
+                        if r.get("boardSource") != BOARD_SOURCE_TRIAL or _is_abm_trial(r)}
+                       - done_boards)
     # v17 同款：板块判答预载（库读兜底；同轮新跑由标注循环先板块后个股注入）
     sector_answers: dict[str, dict] = {}
     for d in col.find({"tradingDate": date, "docKind": DOC_KIND_SECTOR, "status": "ok"}):
@@ -1243,9 +1256,11 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     for r in todo:
         board = str(r.get("board") or "未归属")
         is_trial = r.get("boardSource") == BOARD_SOURCE_TRIAL
-        # 〇 重跑语料冻结（2026-11-14b）：单只重跑（codes+force）复用晨间原件
-        # narrative/corpusState，防盘后重跑用当日 final 重建注入 look-ahead
-        # （天普 11-13 21:10 重跑教训）；全日 force 不受影响（有意重建）。
+        # 〇 重跑语料冻结（2026-11-14b；2026-11-30 扩展到降级档）：单只重跑
+        # （codes+force）复用晨间原件 narrative/corpusState，防盘后重跑用当日
+        # final 重建注入 look-ahead（天普 11-13 21:10 重跑教训）——降级档叙事
+        # 同为晨间真值，is_morning_original 判晨间落档/已冻结；盘后重建档不冻。
+        # 全日 force 不受影响（有意重建）。
         # 命名 rerun_doc：与外层 C 冻结人群档 frozen_doc（2026-11-19 裁决 D3）区分
         rerun_doc = col.find_one({"_id": f"{date}:{r['code']}"}) if (codes and force) else None
         trow = trial_rows.get(r["code"])
@@ -1267,8 +1282,8 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                           trial=trial, reg_corpus=reg_corpus,
                           mbl_state=mbl_state,
                           trial_strength=r.get("trialStrength") if is_trial else None)
-        if (rerun_doc and rerun_doc.get("status") == "ok"
-                and rerun_doc.get("narrative")):
+        if (rerun_doc and rerun_doc.get("narrative")
+                and is_morning_original(rerun_doc, date)):
             built["narrative"] = rerun_doc["narrative"]
             built["corpusState"] = rerun_doc.get("corpusState") or built["corpusState"]
             built["corpusFrozen"] = True
@@ -1327,18 +1342,11 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     # 先板块后个股（板块判答注入个股叙事，v17 同款）。两相各自有界并发派发
     # （_label_pool 单源）；板块相完成后个股相注入判答再派发（依赖序保留）。
     ok_n = degraded_n = tokens = 0
-    skipped_deadline: dict[str, list[str]] = {"sectors": [], "leaders": []}
     doc_errors: dict[str, str] = {}
-    deadline_ts = (_dispatch_deadline_ts(dispatch_deadline_hm)
-                   if (dispatch_deadline_hm and sample_origin == SAMPLE_ORIGIN_LIVE)
-                   else None)
     _label_t0 = time.monotonic()
-    sector_results = _label_pool(db, col, date, built_sectors, sample_origin,
-                                 deadline_ts, skipped_deadline["sectors"], doc_errors)
+    sector_results = _label_pool(db, col, date, built_sectors, sample_origin, doc_errors)
     timings["sector_label_s"] = round(time.monotonic() - _label_t0, 2)
     for b, res in zip(built_sectors, sector_results):
-        if res is None:   # 硬截止越线未开火（skippedDeadline 披露，不计 degraded）
-            continue
         ok, tk = res
         ok_n += 1 if ok else 0
         degraded_n += 0 if ok else 1
@@ -1373,23 +1381,16 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         b["chars"] = len(b["narrative"])
         b["estimatedTokens"] = estimate_tokens(b["chars"])
     _label_t0 = time.monotonic()
-    leader_results = _label_pool(db, col, date, built_leaders, sample_origin,
-                                 deadline_ts, skipped_deadline["leaders"], doc_errors)
+    leader_results = _label_pool(db, col, date, built_leaders, sample_origin, doc_errors)
     timings["leader_label_s"] = round(time.monotonic() - _label_t0, 2)
     leader_ok_n = leader_dispatched_n = 0
     for res in leader_results:
-        if res is None:   # 硬截止越线未开火
-            continue
         leader_dispatched_n += 1
         ok, tk = res
         ok_n += 1 if ok else 0
         leader_ok_n += 1 if ok else 0
         degraded_n += 0 if ok else 1
         tokens += tk
-    if skipped_deadline["sectors"] or skipped_deadline["leaders"]:
-        print(f"{date} 硬截止 {dispatch_deadline_hm} 后未开火：板块 "
-              f"{len(skipped_deadline['sectors'])} + 个股 "
-              f"{len(skipped_deadline['leaders'])} doc（fail-visible，宁缺不拖过窗上界）")
     timings["total_s"] = round(time.monotonic() - _t0, 2)
     # C 冻结落档（首跑即冻结，2026-11-19 裁决 D3）：成功执行后写；冻结命中重试/
     # 单股重跑（codes）/force 均不覆写（单写者=label run 全日跑，§1.2-1）。
@@ -1399,8 +1400,8 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     # force/load_failed/dry_run/codes 重跑不覆写）。
     selection_frozen = frozen_doc is not None or freeze_state.get("state") == "ok"
     # ok 语义：个股相有开火且零 ok → run 失败（ok=False）交调度快速重试（幂等只补
-    # 失败 doc）；部分降级仍 ok=True；硬截止全跳过 leader_dispatched=0 → ok=True
-    # 终态（宁缺不拖，skippedDeadline 披露，非失败不重试）。
+    # 失败 doc）；部分降级仍 ok=True；零开火（人群缺席/无候选）→ 调度层按零落档
+    # 不记终态（2026-11-30 裁决，重试自愈）。
     run_ok = not (leader_dispatched_n > 0 and leader_ok_n == 0)
     result = {"ok": run_ok, "date": date, "timings": timings,
               "leaders": len(todo), "docs": len(built_all),
@@ -1412,10 +1413,6 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
               "questionSetVersion": QUESTION_SET_VERSION_AUCTION_LEADER,
               "selectionFrozen": selection_frozen, "freezeState": freeze_state,
               "forcedOutsideSelection": forced_outside,
-              # 硬截止越线披露（fail-visible：09:30 后不开火，宁缺不拖，2026-11-24）
-              "skippedDeadline": (skipped_deadline
-                                  if (skipped_deadline["sectors"] or skipped_deadline["leaders"])
-                                  else None),
               # 单 doc 异常身份随 attemptHistory 落库，不依赖子进程 stderr 即可归因
               "docErrors": doc_errors or None}
     return result
@@ -1432,16 +1429,13 @@ def main() -> None:
     ap.add_argument("--codes", default=None, help="逗号分隔单只重跑")
     ap.add_argument("--sample-origin", default=None, choices=["live", "backfill"],
                     help="缺省自动：当日 live / 历史日 backfill")
-    ap.add_argument("--dispatch-deadline", default=None,
-                    help="派发硬截止 CST HH:MM[:SS]（仅当日 live 生效；越线 doc 不开火，用户裁决 09:30:00）")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO)
     result = run(args.date, dry_run=args.dry_run or args.estimate,
                  confirm_budget=args.confirm_budget, force=args.force,
                  max_leaders=args.max_leaders,
                  codes=set(args.codes.split(",")) if args.codes else None,
-                 sample_origin=args.sample_origin,
-                 dispatch_deadline_hm=args.dispatch_deadline)
+                 sample_origin=args.sample_origin)
     # 标记行统一在 main 打（覆盖 skip/失败外全部返回路径；调度只认标记行）
     if not (args.dry_run or args.estimate):
         print(RESULT_MARKER + json.dumps(result, ensure_ascii=False))

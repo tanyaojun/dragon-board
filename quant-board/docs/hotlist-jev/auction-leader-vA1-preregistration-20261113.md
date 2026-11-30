@@ -106,7 +106,13 @@ KPL 大盘直播每个交易日 09:15 推送「竞价看龙头：板块+个股�
   bid/zb/dt 已订阅零新增；LHB T−1 四端点：子进程冷缓存恒 HTTP（30s TTL），
   晨间链每日新增 ≤4 次既有端点请求（有界、非新源；2026-11-13 review 修订措辞）；
   无新增 socket 订阅、无新增轮询源；重试退避上限见 A1。
-- 结算零 token：16:10 挂链 `run_auction_leader_settle_once`（lookback 5 日自愈），
+- 结算零 token：~~16:10 挂链 `run_auction_leader_settle_once`（lookback 5 日自愈）~~
+  **16:10 结局回填与终值档自愈槽已拆除（2026-11-30 用户裁决：收盘后不再自动跑
+  竞价链，与结算解耦）**。结算改**读触发 write-behind**（`auction_leader_settle`
+  单源；竞价龙头读口对可结算日——date<当日或当日 ≥16:00 池档收全——存在待结算档
+  才结算，幂等覆写、失败/双缺结构化披露不阻断清单；单源共用
+  `scripts/auction_leader_pilot_eval.py --date X --write-outcome` 手动结算/出报告）；
+  终值档缺档=缺席披露不再盘后补档；原文：
   `outcomeSealedToday` = 当日 daban pool **pool_state=sealed** 成员（炸板 broken 不算封板，
   与 kpl_lead_service 权威口径同；2026-11-13 review major-2 修复）；THS `sealed_and_info`
   交叉披露 `outcomeSource`/`outcomeCross`；池/THS 双缺 → None 待结算（fail-visible）；

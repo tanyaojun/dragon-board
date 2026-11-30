@@ -596,10 +596,9 @@ def _settle_recent_theme_leader_days(today: str, lookback: int = 5) -> list[dict
 
 # ── 竞价龙头晨间链（vA1，2026-11-13 预登记 auction-leader-vA1；09:26 挂链） ──
 _AUCTION_LEADER_TIMEOUT_SECONDS = 900
-# 派发硬截止（2026-11-24 用户裁决：09:30:00 后不开火打标，必须赶在
-# 连续竞价开始前完成派发；越线 doc 宁缺不拖，skippedDeadline 披露）
-_AUCTION_LEADER_DISPATCH_DEADLINE = "09:30:00"
-_AUCTION_LEADER_SETTLE_TIMEOUT_SECONDS = 300
+# 派发硬截止 09:30 已拆除（2026-11-30 用户裁决：修复后正常日 ~09:27 前完成、
+# 异常日宁产不弃，越线档以 computedAt 自然披露——2026-11-24 版越线跳票致
+# 11-27 全日零档）
 
 
 def auction_leader_label_enabled() -> bool:
@@ -631,11 +630,7 @@ def run_auction_leader_label_once(today: str | None = None, *,
     try:
         proc = subprocess.run(
             [sys.executable, "-m", "backend.operations.auction_leader_label",
-             "--date", today, "--confirm-budget",
-             # 派发硬截止（2026-11-24 用户裁决）：09:30:00 后不开火打标，
-             # 必须赶在连续竞价开始前完成派发；越线 doc 宁缺不拖
-             # （skippedDeadline 披露，不烧 token）
-             "--dispatch-deadline", _AUCTION_LEADER_DISPATCH_DEADLINE],
+             "--date", today, "--confirm-budget"],
             cwd=str(Path(__file__).resolve().parents[2]),
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=_AUCTION_LEADER_TIMEOUT_SECONDS,
@@ -664,7 +659,11 @@ def run_auction_leader_label_once(today: str | None = None, *,
                    today, parse_error)
         return {"ok": False, "date": today,
                 "error": {"code": "auction_leader_parse_failed", "message": parse_error}}
-    return {"ok": bool(result.get("ok")), "date": today,
+    # 零个股落档 ≠ 成功终态（§3.1；2026-11-30 裁决落定）：选股缺席/全降级日
+    # 交 90s×3 窗内重试自愈（lastResult 可审计）。
+    # 旧语义 zero-dispatch 记 ok=true → 持久层终态不再重试（11-27 全日零档根因之一）。
+    leader_ok_n = int(result.get("leaderOkCount") or 0)
+    return {"ok": bool(result.get("ok")) and leader_ok_n > 0, "date": today,
             "leaders": result.get("leaders"), "okCount": result.get("okCount"),
             "leaderOkCount": result.get("leaderOkCount"),
             "leaderDispatched": result.get("leaderDispatched"),
@@ -675,7 +674,6 @@ def run_auction_leader_label_once(today: str | None = None, *,
             # 分段耗时透传（2026-11-24 延迟优化：run_state 审计面可诊断选股相/
             # 板块相/个股相耗时，不再只看 total）
             "timings": result.get("timings"),
-            "skippedDeadline": result.get("skippedDeadline"),
             "docErrors": result.get("docErrors"),
             # C 冻结披露透传（review 2026-11-19）：不透则 run_state.lastResult
             # 看不到冻结态，save_failed 无从在调度审计面暴露（fail-visible）
@@ -715,50 +713,13 @@ def run_auction_open_check_once(today: str | None = None,
                 "error": f"{type(exc).__name__}: {exc}"}
 
 
-def run_auction_leader_settle_once(today: str | None = None) -> dict[str, Any]:
-    """竞价龙头当日结局回填（16:10 挂链，零 token；lookback 5 日自愈）。
-
-    outcomeSealedToday = 当日 daban pool 封板成员（THS 交叉披露）；当日 + 历史
-    pending 日都补（进程重启/采集中断自愈）；单日失败只记该日结果（advisory）。
-    """
-    today = today or datetime.now(_TZ).strftime("%Y-%m-%d")
-    results: list[dict[str, Any]] = []
-    try:
-        db = repository_factory.get_runtime_mongodb_database()
-        from backend.operations.theme_leader_baseline import trading_dates
-        days = [d for d in trading_dates(db, "2000-01-01", today) if d <= today][-5:]
-        col = db["hotlist_jev_auction_leader_labels"]
-        for day in days:
-            pending = col.count_documents({"tradingDate": day, "docKind": "leader",
-                                           "outcomeSealedToday": None})
-            if not pending:
-                continue
-            proc = subprocess.run(
-                [sys.executable, "scripts/auction_leader_pilot_eval.py",
-                 "--date", day, "--write-outcome"],
-                cwd=str(Path(__file__).resolve().parents[2]),
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=_AUCTION_LEADER_SETTLE_TIMEOUT_SECONDS,
-            )
-            lines_ = [ln for ln in (proc.stdout or "").splitlines() if ln.strip()]
-            head = [ln for ln in lines_ if "→ 当日" in ln] or lines_[-1:]
-            results.append({"ok": proc.returncode == 0, "date": day, "pending": pending,
-                            "summary": head[0] if head else "",
-                            "error": ((proc.stderr or "")[-200:] or None)
-                            if proc.returncode else None})
-    except Exception as exc:  # noqa: BLE001 — advisory 步，失败结构化返回
-        results.append({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
-    return {"ok": all(r.get("ok") for r in results) if results else True,
-            "date": today, "settledDays": results}
-
-
 def run_auction_matched_gate_once(today: str | None = None) -> dict[str, Any]:
     """竞价撮合终值闸门槽（09:25:35，2026-11-20 任务 A/C，advisory 零 token）。
 
     硬约束：竞价龙头 09:26 前选出 → 09:25:40 硬闸门判终值到/未到。本槽在闸门前提前
     供给 matched：常态零外呼（kpl_mbl_series 撮合后帧投影，实测 09:25:34 帧终值
     89/89 吻合冻结档）；无撮合后帧 → 直采兜底 ≤1 发（同参数，无新源）。
-    09:26 早盘槽随后用 raw 冻结下界档（09:26:20）零外呼升级覆写（upgrade_gate）。
+    09:26 早盘槽随后用 raw 冻结下界档（09:26:00 起）零外呼升级覆写（upgrade_gate）。
     """
     today = today or datetime.now(_TZ).strftime("%Y-%m-%d")
     try:
@@ -775,9 +736,8 @@ def run_auction_matched_gate_once(today: str | None = None) -> dict[str, Any]:
 
 
 def run_auction_matched_once(today: str | None = None, *,
-                             refresh_partial: bool = False,
                              upgrade_gate: bool = False) -> dict[str, Any]:
-    """竞价撮合终值采集（09:26 早盘槽 + 16:10 自愈，零 token；常态投影零外呼）。
+    """竞价撮合终值采集（09:26 早盘槽，零 token；常态投影零外呼）。
 
     2026-11-19 裁决②：终值权威=kpl_auction_matched。2026-11-20 App 源码定案：
     真源=MorningBiddingList 撮合后冻结快照（原盯盘 Type=7 幻影退役，水印占位行实证）；
@@ -786,9 +746,7 @@ def run_auction_matched_once(today: str | None = None, *,
     2026-11-20 用户裁决：腾讯补源=MBL 榜外股开盘撮合价（09:26 前终值口径补齐），
     仅 gate 槽/早盘 upgrade 槽启用（supplement_enabled=True，窗口门 [09:25,09:30)，
     预算 fix-plan §12）；16:10 自愈不启用（窗外零外呼，保留早盘档补源）。
-    2026-11-20 用户裁决：增挂 09:26 早盘槽——早盘即有终值权威，derive 不再独依赖
-    16:10 保留缺档自愈（refresh_partial=True：partial/truncated 档重采覆写）。
-    直采兜底每次运行只发 1 次请求，目标=最近一个缺档日；更早缺档日=缺席披露
+    2026-11-20 用户裁决：增挂 09:26 早盘槽——早盘即有终值权威。直采兜底每次运行只发 1 次请求，目标=最近一个缺档日；更早缺档日=缺席披露
     （2026-11-20 单主链裁决：TDX 应急链退役，无替代源；历史回填可走
     HisHomeDingPan MorningBiddingList&Date，另立预登记）。已有完好 matched 档不重采
     （零外呼）；失败结构化返回（advisory 不阻断）。
@@ -809,16 +767,15 @@ def run_auction_matched_once(today: str | None = None, *,
 
         def _needs_fetch(d: str) -> bool:
             doc = db[COLLECTION_AUCTION_MATCHED].find_one(
-                {"_id": d}, {"partial": 1, "truncated": 1, "mode": 1})
+                {"_id": d}, {"mode": 1})
             if doc is None:
                 return True
             # 09:26 早盘槽升级（upgrade_gate）：闸门帧投影档 → raw 冻结下界档
             # 零外呼覆写（净额/成交额更完整；collect 投影优先，raw 缺档才直采）
             if upgrade_gate and doc.get("mode") == "mbl_series_gate_projection":
                 return True
-            # 16:10 自愈槽：partial/truncated 档重采覆写；早盘槽不动既有完好档
-            return bool(refresh_partial
-                        and (doc.get("partial") or doc.get("truncated")))
+            # 早盘槽不动既有完好档（缺档日缺席披露，无盘后自愈）
+            return False
 
         missing = [d for d in days if _needs_fetch(d)]
         if not missing:

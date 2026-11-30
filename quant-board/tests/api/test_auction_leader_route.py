@@ -79,6 +79,14 @@ class FakeCol:
             return d
         return None
 
+    def count_documents(self, query=None):
+        return sum(1 for _ in self.find(query))
+
+    def update_one(self, flt, update, upsert=False):
+        d = self.docs.get(flt.get("_id"))
+        if d is not None:
+            d.update(update.get("$set") or {})
+
 
 class FakeDb:
     def __init__(self):
@@ -217,12 +225,36 @@ def test_rerun_bad_payload(client, monkeypatch):
         del os.environ["JEV_CF_TOKEN"]
 
 
-def test_rerun_outside_auction_window_rejected(client, monkeypatch):
-    """竞价窗门（2026-11-28 裁决：盘后重跑拆除）：窗外结构化拒绝，run 零调用零 token。"""
+def test_rerun_out_of_window_frozen_member_allowed(client, monkeypatch):
+    """盘后重跑恢复（2026-11-30 裁决）：窗外冻结人群内 code 照常重跑，晨间原件
+    档保留 live origin。"""
     c, db = client
     import backend.operations.auction_leader_label as AL
     monkeypatch.setenv("JEV_CF_TOKEN", "x")
     monkeypatch.setattr(AL, "_in_auction_window", lambda: False)
+    db[AL.SELECTION_FREEZE_COLLECTION].docs[DATE] = {
+        "_id": DATE, "rows": [{"code": "603135", "board": "机器人"}]}
+    seen = {}
+
+    def fake_run(date, **kw):
+        seen.update(kw)
+        db[AL.COLLECTION].docs[f"{date}:603135"]["computedAt"] = "2026-11-13T10:00:00.000"
+        return {"leaders": 1, "okCount": 1}
+
+    monkeypatch.setattr(AL, "run", fake_run)
+    r = c.post("/api/hotlist-jev/auction-leaders/rerun",
+               json={"date": DATE, "code": "603135"}).json()
+    assert r["ok"] and seen["sample_origin"] == "live"
+
+
+def test_rerun_out_of_window_non_member_rejected(client, monkeypatch):
+    """窗外人群外 code 结构化拒绝零 token（盘后重算出榜会拿终值数据——000158 案）。"""
+    c, db = client
+    import backend.operations.auction_leader_label as AL
+    monkeypatch.setenv("JEV_CF_TOKEN", "x")
+    monkeypatch.setattr(AL, "_in_auction_window", lambda: False)
+    db[AL.SELECTION_FREEZE_COLLECTION].docs[DATE] = {
+        "_id": DATE, "rows": [{"code": "999999", "board": "机器人"}]}
     called = []
 
     def fake_run(date, **kw):
@@ -232,7 +264,29 @@ def test_rerun_outside_auction_window_rejected(client, monkeypatch):
     monkeypatch.setattr(AL, "run", fake_run)
     r = c.post("/api/hotlist-jev/auction-leaders/rerun",
                json={"date": DATE, "code": "603135"}).json()
-    assert r["errorCode"] == "outside_auction_window" and not called
+    assert r["errorCode"] == "code_not_in_frozen_selection" and not called
+
+
+def test_rerun_out_of_window_rebuilt_doc_downgrades_backfill(client, monkeypatch):
+    """窗外重跑盘后重建档（非晨间原件）→ origin 降 backfill，不入 live 锚人群。"""
+    c, db = client
+    import backend.operations.auction_leader_label as AL
+    monkeypatch.setenv("JEV_CF_TOKEN", "x")
+    monkeypatch.setattr(AL, "_in_auction_window", lambda: False)
+    db[AL.SELECTION_FREEZE_COLLECTION].docs[DATE] = {
+        "_id": DATE, "rows": [{"code": "603135", "board": "机器人"}]}
+    db[AL.COLLECTION].docs[f"{DATE}:603135"]["computedAt"] = "2026-11-13T14:00:00.000"
+    seen = {}
+
+    def fake_run(date, **kw):
+        seen.update(kw)
+        db[AL.COLLECTION].docs[f"{date}:603135"]["computedAt"] = "2026-11-13T14:05:00.000"
+        return {"leaders": 1, "okCount": 1}
+
+    monkeypatch.setattr(AL, "run", fake_run)
+    r = c.post("/api/hotlist-jev/auction-leaders/rerun",
+               json={"date": DATE, "code": "603135"}).json()
+    assert r["ok"] and seen["sample_origin"] == "backfill"
 
 
 def test_rerun_success_summary_and_force(client, monkeypatch):
@@ -299,6 +353,19 @@ def test_rerun_backfill_origin_passthrough(client, monkeypatch):
     r = c.post("/api/hotlist-jev/auction-leaders/rerun",
                json={"date": DATE, "code": "603135"}).json()
     assert r["ok"] and seen["sample_origin"] == "backfill"
+
+
+def test_read_settles_pending_outcome_write_behind(client):
+    """结局结算 write-behind（2026-11-30 与 16:10 槽解耦）：读口对可结算历史日存在
+    待结算档 → 进程内结算落库（outcomeSealedToday），settleState 披露；结算异常
+    不阻断清单（fail-visible 由 settle_pending_dates 内部兜底）。"""
+    c, db = client
+    import backend.operations.auction_leader_label as AL
+    db["kpl_daban_pool"].docs[DATE] = {"_id": DATE, "items": [
+        {"stock_id": "603135", "pool_state": "sealed"}]}
+    r = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
+    assert r["ok"] and r["nodeFilter"]["settleState"]["settledDates"] == [DATE]
+    assert db[AL.COLLECTION].docs[f"{DATE}:603135"]["outcomeSealedToday"] is True
 
 
 def test_no_param_500_cap_truncated(client):

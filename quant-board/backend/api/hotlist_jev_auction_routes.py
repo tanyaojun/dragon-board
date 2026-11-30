@@ -251,6 +251,21 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
     dates = ({date} if date else
              {str(ld.get("_id")) for ld in live_docs}
              | {str(r.get("tradingDate")) for r in rows})
+    # 结局结算 write-behind（2026-11-30 裁决：与 16:10 自愈槽解耦）：查看本读口时
+    # 对可结算日存在待结算档才结算（单源 auction_leader_settle，零 token 零外呼，
+    # 当日需过 16:00 池档收全）；失败结构化披露不阻断清单（fail-visible）。
+    # 候选日只取本页 labels 行日期（leader 档只存在于 labels 日；live 归档日无档，
+    # 不做逐日空扫）
+    settle_err = None
+    settle_state = None
+    try:
+        from backend.operations.auction_leader_settle import settle_pending_dates
+        settle_state = settle_pending_dates(
+            db, {str(r.get("tradingDate")) for r in rows})
+        if settle_state.get("error"):
+            settle_err = settle_state["error"]
+    except Exception as exc:  # noqa: BLE001 — 结算异常不阻断清单
+        settle_err = f"{type(exc).__name__}: {exc}"
     seen = {(r["tradingDate"], r["code"]) for r in rows}
     # 试盘行同源加载（load_trial_rows 单实现，§7.17 raw 退役，与打标链/试盘读口
     # 同序，禁第二套）：一份派生行同供两用——①逐行对齐字段（竞价涨幅 pct0915/
@@ -314,6 +329,12 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
     except Exception as exc:  # noqa: BLE001 — join 失败不阻断 labels 清单
         open_check_error = f"{type(exc).__name__}: {exc}"
     nf: dict[str, Any] = {"labelMissingRows": missing}
+    if settle_state is not None and (settle_state.get("results")
+                                     or settle_state.get("error")):
+        nf["settleState"] = {"settledDates": settle_state["settledDates"],
+                             "results": settle_state["results"]}
+    if settle_err:
+        nf["settleError"] = settle_err
     if live_index_error:
         nf["liveIndexError"] = live_index_error
     if open_check_error:
@@ -353,19 +374,17 @@ class AuctionLeaderRerunPayload(BaseModel):
 def post_auction_leader_rerun(payload: AuctionLeaderRerunPayload) -> dict[str, Any]:
     """单只竞价龙头-日重跑（force 覆盖幂等；computedAt 真重判校验，F6 同款）。
 
-    竞价窗门（2026-11-28 用户裁决：盘后重跑拆除）：仅 [09:25,09:30) 可重跑，
-    窗外结构化拒绝零 token——盘后重跑以当日漂移库态重算选股字段会污染冻结
-    人群（11-27 000158 案：16:20 重跑长出 trial 标签）。
-    预算披露：force 下同板块 sector doc 一并重判（共 2 次 jev 调用，页内 confirm 同款文案）。
+    盘后重跑恢复（2026-11-30 用户裁决，替代 11-28 竞价窗硬限制）：叙事/人群/
+    板籍/强度一律取晨间冻结原件复用（runner 层 corpus freeze + 冻结人群档），
+    窗外仅限当日冻结人群内 code——人群外 code 盘后重算出榜会拿终值数据重排
+    人群（11-27 000158 案），结构化拒绝零 token，竞价窗内仍可补标。
+    预算披露：个股档 1 次 jev 调用；所属板块档仅缺档/降级时全成员重建（ok
+    板块档不重判不覆写）。
     """
     if not ((os.environ.get("JEV_TYPESAFE_KEY") or "").strip()
             or (os.environ.get("JEV_CF_TOKEN") or "").strip()):
         return {"ok": False, "errorCode": "missing_token",
                 "error": "JEV_TYPESAFE_KEY / JEV_CF_TOKEN not configured"}
-    from backend.operations.auction_leader_label import _in_auction_window
-    if not _in_auction_window():
-        return {"ok": False, "errorCode": "outside_auction_window",
-                "error": "竞价龙头重跑仅限竞价窗 09:25-09:30（盘后重跑已拆除）"}
     date = (payload.date or "").strip()
     code = (payload.code or "").strip()[-6:]
     if not date or not code:
@@ -377,13 +396,35 @@ def post_auction_leader_rerun(payload: AuctionLeaderRerunPayload) -> dict[str, A
     try:
         from backend.analysis.hotlist.jev_driver_ammo import DEFAULT_DATASET_ID
         from backend.operations.auction_leader_label import (
-            COLLECTION as COL, SAMPLE_ORIGIN_LIVE, run)
+            COLLECTION as COL, SAMPLE_ORIGIN_BACKFILL, SAMPLE_ORIGIN_LIVE,
+            SELECTION_FREEZE_COLLECTION, _in_auction_window, is_morning_original,
+            run)
         col = db[COL]
-        before = col.find_one({"_id": f"{date}:{code}"}, {"computedAt": 1, "sampleOrigin": 1})
+        in_window = _in_auction_window()
+        before = col.find_one({"_id": f"{date}:{code}"})
         before_at = (before or {}).get("computedAt")
+        # 冻结人群守卫（替代旧窗硬限制）：窗外非冻结人群 code 拒绝（fail-fast 零 token）
+        if not in_window:
+            frozen = db[SELECTION_FREEZE_COLLECTION].find_one({"_id": date})
+            frozen_codes = {str(r.get("code")) for r in ((frozen or {}).get("rows") or [])}
+            if code not in frozen_codes:
+                return {"ok": False, "errorCode": "code_not_in_frozen_selection",
+                        "error": (f"{code} 不在 {date} 晨间冻结人群"
+                                  f"（{len(frozen_codes)} 只出榜股）：盘后重算出榜会"
+                                  "引入终值数据，仅竞价窗 09:25-09:30 内可补标")}
+        # 样本 origin：已有档保留原值（晨间原件冻结复用=仍属晨间预测，可留 live；
+        # 旧档无 origin 键视同 live，base_rate 缺省同款）；盘后重建档（非晨间原件）
+        # 与全新盘后补档降 backfill——不入 live 锚人群
+        if before is not None:
+            origin = before.get("sampleOrigin") or SAMPLE_ORIGIN_LIVE
+        else:
+            origin = SAMPLE_ORIGIN_LIVE if in_window else SAMPLE_ORIGIN_BACKFILL
+        if origin == SAMPLE_ORIGIN_LIVE and not in_window \
+                and not is_morning_original(before, date):
+            origin = SAMPLE_ORIGIN_BACKFILL
         summary = run(date, confirm_budget=True, force=True, codes={code},
                       dataset_id=payload.datasetId or DEFAULT_DATASET_ID,
-                      sample_origin=(before or {}).get("sampleOrigin") or SAMPLE_ORIGIN_LIVE)
+                      sample_origin=origin)
         doc = col.find_one({"_id": f"{date}:{code}"})
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "degraded": True, "reason": f"auction_leader_rerun_failed: {exc}"}

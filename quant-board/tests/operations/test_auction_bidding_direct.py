@@ -362,6 +362,62 @@ def test_matched_terminal_contract_and_roundtrip():
     assert M.load_auction_matched(db, "2099-01-01") is None
 
 
+def test_matched_terminal_placeholder_col10_rescue():
+    """col7/col8 双 0=App 撮合后同屏掉池占位（掉池 0 是缺位非事实）→ 额=col10
+    撮合收敛兜底（撮合帧 col10=col8，603030/002685 锚）、换手=col10÷col12×100
+    派生；col8>0 公布行原值不动；col10 缺/0 保持原值（留池真 0 保留）。"""
+    rows = M.parse_mbl_rows([
+        ["603236", "移远通信", 91.19, 6.47, 1.0e8, 6.47, 3704129, 0, 0, 0,
+         106555515.0, "机器人", 29111282967.0, 0, 0, 0, "首板"],
+        ["600000", "真零股", 10.0, 1.0, 1e6, 1.0, 0, 0, 0, 0, 0, "银行", 1e9,
+         0, 0, 0, "首板"],
+        ["601138", "公布股", 20.0, 2.0, 1e6, 2.0, 5e6, 1.2, 3.0e7, 0, 3.0e7,
+         "电子", 2e9, 0, 0, 0, "首板"],
+    ])
+    out = M._matched_terminal_rows(rows)
+    assert out["603236"]["amount"] == 106555515.0
+    assert out["603236"]["turnover"] == round(106555515.0 / 29111282967.0 * 100, 4)
+    assert out["603236"]["pct"] == 6.47 and out["603236"]["price"] == 91.19
+    assert out["600000"]["amount"] == 0 and out["600000"]["turnover"] == 0
+    assert out["601138"]["amount"] == 3.0e7 and out["601138"]["turnover"] == 1.2
+
+
+def test_persist_preserves_open_price_across_post930_snapshot():
+    """≥09:30 快照 col2=实时价（priceValid=False）：既有 <09:30 快照开盘价逐股
+    保留不被覆盖，多次 ≥09:30 写档连击不清盘价；pct/amount/turnover 照新快照
+    刷新；<09:30 快照整档走新 col2。"""
+    db = FakeMblDb()
+    morning = {"state": "ok", "rows": M.parse_mbl_rows([_row("603324")]),
+               "n_rows": 1, "day": "2026-11-19", "priceValid": True,
+               "attempts": []}
+    M.persist_auction_matched(db, "2026-11-19", morning)
+    assert M.load_auction_matched(db, "2026-11-19")["603324"]["price"] == 11.0
+    late = {"state": "ok", "rows": M.parse_mbl_rows([_row("603324")]),
+            "n_rows": 1, "day": "2026-11-19", "priceValid": False,
+            "attempts": []}
+    M.persist_auction_matched(db, "2026-11-19", late)
+    r = M.load_auction_matched(db, "2026-11-19")["603324"]
+    assert r["price"] == 11.0
+    assert db.docs["2026-11-19"]["priceValid"] is False
+    # 第二次 ≥09:30 写档（True→False→False 连击）：开盘价仍保留，额/换手照刷新
+    late2_rows = M.parse_mbl_rows([
+        ["603324", "测试股", 12.0, 5.0, 2e6, 10, 500000.0, 0.9, 3000000.0,
+         800000.0, 3000000.0, "测试板块", 1e9, 0, 0, 0, "首板"]])
+    late2 = {"state": "ok", "rows": late2_rows,
+             "n_rows": 1, "day": "2026-11-19", "priceValid": False,
+             "attempts": []}
+    M.persist_auction_matched(db, "2026-11-19", late2)
+    r2 = M.load_auction_matched(db, "2026-11-19")["603324"]
+    assert r2["price"] == 11.0
+    assert r2["amount"] == 3000000.0 and r2["turnover"] == 0.9
+    # 新快照 <09:30：整档走新 col2 开盘价
+    fresh = {"state": "ok", "rows": M.parse_mbl_rows([_row("603324", extra=3.0)]),
+             "n_rows": 1, "day": "2026-11-19", "priceValid": True,
+             "attempts": []}
+    M.persist_auction_matched(db, "2026-11-19", fresh)
+    assert M.load_auction_matched(db, "2026-11-19")["603324"]["price"] == 13.0
+
+
 class _EmptyRaw:
     """raw 集合空视图（投影读 kpl_morning_bidding_raw 不得命中 matched 档）。"""
 
@@ -459,26 +515,18 @@ def test_run_matched_once_no_missing_zero_call(monkeypatch):
     assert calls == [] and out["ok"] is True and out["state"] == "no_missing"
 
 
-def test_run_matched_once_partial_refetch_only_with_flag(monkeypatch):
-    """2026-11-20 早盘槽：partial 档早盘槽不重采（零外呼）；16:10 自愈槽
-    refresh_partial=True 重采覆写；truncated 同规；完好档两槽都不动。"""
+def test_run_matched_once_partial_no_refetch_and_flag_retired(monkeypatch):
+    """partial/truncated 档早盘槽不重采（零外呼）；16:10 自愈槽已拆除（2026-11-30
+    裁决：收盘后不再自动跑竞价链，缺档日=缺席披露），refresh_partial 参数退役防复活。"""
+    import inspect
+
     from backend.operations import schedule as S
     db = FakeMatchedDb()
-    db.docs["2026-11-18"] = {"_id": "2026-11-18", "rows": {}}   # 完好档
     db.docs["2026-11-19"] = {"_id": "2026-11-19", "rows": {}, "partial": True}
-    calls = _patch_run(monkeypatch, db, ["2026-11-18", "2026-11-19"])
+    calls = _patch_run(monkeypatch, db, ["2026-11-19"])
     out = S.run_auction_matched_once(today="2026-11-19")
-    assert calls == [] and out["state"] == "no_missing", "早盘槽不动 partial 档"
-    out2 = S.run_auction_matched_once(today="2026-11-19", refresh_partial=True)
-    assert len(calls) == len(M.MBL_TABS) and out2["ok"] is True, "16:10 自愈槽重采 partial"
-    assert db.docs["2026-11-19"]["partial"] is False, "覆写后好档"
-    calls.clear()
-    db.docs["2026-11-19"] = {"_id": "2026-11-19", "rows": {}, "truncated": True}
-    S.run_auction_matched_once(today="2026-11-19", refresh_partial=True)
-    assert len(calls) == len(M.MBL_TABS), "truncated 档同规重采"
-    calls.clear()
-    S.run_auction_matched_once(today="2026-11-19", refresh_partial=True)
-    assert calls == [], "完好档零外呼"
+    assert calls == [] and out["state"] == "no_missing", "partial 档不重采"
+    assert "refresh_partial" not in inspect.signature(S.run_auction_matched_once).parameters
 
 
 def test_run_matched_once_today_not_in_calendar_still_targeted(monkeypatch):

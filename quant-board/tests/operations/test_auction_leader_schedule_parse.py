@@ -63,6 +63,40 @@ class _FakeProc:
         self.stderr = stderr
 
 
+def test_run_once_zero_leader_labeled_not_ok(monkeypatch):
+    """零个股落档 ≠ 成功终态（2026-11-30 裁决落定 a425e16f 遗留项）：零开火/
+    选股缺席日 wrapper ok=False，交 90s×3 窗内重试自愈（lastResult 原样透传）。"""
+    import subprocess as sp
+
+    stdout = (RESULT_MARKER
+              + '{"ok": true, "leaders": 16, "okCount": 0, "leaderOkCount": 0, '
+                '"leaderDispatched": 0, "tokensUsed": 0}\n')
+
+    def fake_run(*a, **kw):
+        return _FakeProc(returncode=0, stdout=stdout)
+
+    monkeypatch.setattr(sp, "run", fake_run)
+    monkeypatch.setattr(S, "is_trading_day_cached", lambda d: (True, "test"))
+    out = S.run_auction_leader_label_once("2026-11-24")
+    assert out["ok"] is False and out["leaderOkCount"] == 0
+
+
+def test_run_once_leader_labeled_ok(monkeypatch):
+    import subprocess as sp
+
+    stdout = (RESULT_MARKER
+              + '{"ok": true, "leaders": 2, "okCount": 2, "leaderOkCount": 2, '
+                '"leaderDispatched": 2, "tokensUsed": 8957}\n')
+
+    def fake_run(*a, **kw):
+        return _FakeProc(returncode=0, stdout=stdout)
+
+    monkeypatch.setattr(sp, "run", fake_run)
+    monkeypatch.setattr(S, "is_trading_day_cached", lambda d: (True, "test"))
+    out = S.run_auction_leader_label_once("2026-11-24")
+    assert out["ok"] is True
+
+
 def test_run_once_subprocess_failure_logs_stderr(monkeypatch, caplog):
     """子进程崩溃：ok=False + stderr 尾部进 error.message，且 logger.error
     留痕（launcher 日志可见，事后归因不查库）。"""
@@ -123,7 +157,7 @@ def test_run_once_success_surfaces_stderr_traceback(monkeypatch, caplog):
     launcher 日志（2026-11-25 复盘：原被丢弃致晨间全灭真凶不可考）。"""
     import subprocess as sp
 
-    stdout = RESULT_MARKER + '{"ok": true, "leaders": 9, "okCount": 9}\n'
+    stdout = RESULT_MARKER + '{"ok": true, "leaders": 9, "okCount": 9, "leaderOkCount": 9}\n'
     monkeypatch.setattr(sp, "run", lambda *a, **kw: _FakeProc(
         returncode=0, stdout=stdout, stderr="Traceback (most recent call last):\nAttributeError: x\n"))
     monkeypatch.setattr(S, "is_trading_day_cached", lambda d: (True, "test"))

@@ -87,9 +87,9 @@ class SnapshotCollectorScheduler:
         self._theme_leader_last: dict[str, Any] | None = None
         # 龙虎榜补齐（B，2026-11-11 用户裁决：00:30 凌晨/07:10 次晨两时点，零 token 探针+定向重跑）
         self._theme_leader_lhb_backfill_last: dict[str, Any] | None = None
-        # 竞价龙头晨间链（vA1，2026-11-13 预登记：09:26 投喂 + 16:10 结局回填）
+        # 竞价龙头晨间链（vA1，2026-11-13 预登记：09:26 投喂；16:10 结局回填/
+        # 自愈槽已拆除 2026-11-30 用户裁决——收盘后不再自动跑竞价链）
         self._auction_leader_last: dict[str, Any] | None = None
-        self._auction_leader_settle_last: dict[str, Any] | None = None
         self._auction_matched_last: dict[str, Any] | None = None
         self._auction_matched_gate_last: dict[str, Any] | None = None
         # 盘初确认观测面（2026-11-21 用户裁决 3；三槽最近一次结果）；
@@ -180,7 +180,6 @@ class SnapshotCollectorScheduler:
             "themeLeader": self._theme_leader_last,
             "themeLeaderLhbBackfill": self._theme_leader_lhb_backfill_last,
             "auctionLeader": self._auction_leader_last,
-            "auctionLeaderSettle": self._auction_leader_settle_last,
             "auctionMatched": self._auction_matched_last,
             "auctionMatchedGate": self._auction_matched_gate_last,
             "auctionOpenCheck": self._auction_open_check_last,
@@ -598,25 +597,25 @@ _THEME_LEADER_LHB_BACKFILL_SLOTS = (
 
 # 竞价龙头晨间投喂时点（vA1，2026-11-13 预登记 A1；2026-11-19 用户裁决 1+2 前移）：
 # 09:25:20 = 9:25 撮合冻结 + pid8 首帧实测 09:25:13 在库（3006 竞价 lane 已于
-# 2026-11-19 退役，时点依据=pid8 首帧 + MBL 撮合终值档）；run 内并行取数 + 40s join 预算保 09:26 deadline（实测旧 09:26 槽因 run 串行
-# 耗时投喂完成 09:28:28–09:29:14，见预登记增补三）。失败重试每日最多 3 次、间隔 90s
-# （赶在 09:30 派发硬截止前幂等补失败 doc；越截止重试全跳过即终态）。
+# 2026-11-19 退役，时点依据=pid8 首帧 + MBL 撮合终值档）。失败重试每日最多 3 次、
+# 间隔 90s（幂等只补失败 doc；09:30 派发硬截止已拆除 2026-11-30 用户裁决）。
 _AUCTION_LEADER_LABEL_AT = datetime.time(9, 25, 20)
-# 窗上界（B，2026-11-19 用户裁决）：窗外一律不跑（含重启后 first_run 场景），
-# 一次性落 abandoned_window 终态（fail-visible），杜绝 12:33 重启补跑类事故（D2）。
-_AUCTION_LEADER_WINDOW_END = datetime.time(9, 35)
+# 窗上界（B，2026-11-19 用户裁决；2026-11-30 裁决 09:35→09:45）：窗外一律不跑
+# （含重启后 first_run 场景），一次性落 abandoned_window 终态（fail-visible），
+# 杜绝午间重启补跑类事故（D2）；放宽给拆截止后的重试链让路（run 无内截止，
+# 长跑完成后仍有重试窗）。
+_AUCTION_LEADER_WINDOW_END = datetime.time(9, 45)
 _AUCTION_LEADER_MAX_ATTEMPTS = 3
 # 快速重试：retry_due 自 attempt 开始时刻（lastAt）+90s 到期，首跑耗时 ≥90s 则完成后
-# 的下一 tick 即重试，赶在 09:30 派发硬截止前；幂等只补失败 doc（done=status ok 跳过）；
-# 越截止后重试全跳过 → run_ok=True 终态停（宁缺不拖，skippedDeadline 披露）。
+# 的下一 tick 即重试；幂等只补失败 doc（done=status ok 跳过）。
 _AUCTION_LEADER_RETRY_AFTER = datetime.timedelta(seconds=90)
-# 当日结局回填时点（16:10 盘后：daban pool 日档已收全；零 token，lookback 自愈）
-_AUCTION_LEADER_SETTLE_AT = datetime.time(16, 10)
+# 16:10 结局回填/终值档自愈槽已拆除（2026-11-30 用户裁决：收盘后不再自动跑竞价链；
+# 结算转手动 scripts/auction_leader_pilot_eval.py --write-outcome，缺档=缺席披露）。
 # 竞价撮合终值早盘槽（2026-11-20 用户裁决 + App 源码定案）：09:25:00 撮合完成后
 # 09:26 采集 MorningBiddingList 撮合后冻结快照（原 Type=7 幻影退役）——常态零外呼
 # 投影 labeling 链 raw 快照，缺档直采兜底 ≤1 发；早盘即有终值权威，derive 开盘涨幅
 # 单主链=MBL（2026-11-20 用户裁决 TDX 应急退役）；非覆盖股开盘涨幅缺席披露。
-# 16:10 保留缺档/partial 档自愈（已有完好档跳过零外呼）；直采预算 ≤2 发/日，_post_form ≥2s 锁。
+# 直采预算 ≤2 发/日，_post_form ≥2s 锁。
 _AUCTION_MATCHED_MORNING_AT = datetime.time(9, 26)
 # 终值闸门槽（2026-11-20 任务 A/C）：09:25:35 供给 matched，保 09:25:40 硬闸门
 # （龙头 09:26 前选出硬约束）。常态零外呼=kpl_mbl_series 撮合后帧投影（archiver
@@ -775,7 +774,7 @@ async def _auction_leader_slot_tick(sched: "SnapshotCollectorScheduler",
     """竞价龙头晨间投喂槽决策（A 持久化 + B 窗上界，2026-11-19 用户裁决）。
 
     - first_run/retry_due/attempts 全走持久化日档，重启不再失忆补跑（D1）；
-    - 窗上界 09:35：窗外一律不跑（含重启 first_run 场景），一次性落
+    - 窗上界 09:45（2026-11-30 裁决，原 09:35）：窗外一律不跑（含重启 first_run 场景），一次性落
       abandoned_window 终态（D2，fail-visible）；
     - status 种子：持久化 attempt 回填 sched._auction_leader_last，status 端点
       attempt 跨重启不回退（§4 实弹判据）。
@@ -1041,37 +1040,6 @@ async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
                     logger.info("theme leader lhb backfill %s %s: %s", bf_slot, trading_date,
                                 json.dumps(bf_result, ensure_ascii=False, default=str)[:300])
                     break
-                # 竞价龙头当日结局回填（16:10，零 token；lookback 5 日自愈）
-                if now.time() >= _AUCTION_LEADER_SETTLE_AT:
-                    st_key = "auction_leader_settle"
-                    if st_key not in state["done"]:
-                        state["done"].add(st_key)
-                        from backend.operations.schedule import (
-                            run_auction_leader_settle_once, auction_leader_label_enabled)
-                        if auction_leader_label_enabled():
-                            st_result = await asyncio.to_thread(
-                                run_auction_leader_settle_once, trading_date)
-                            sched._auction_leader_settle_last = {
-                                **st_result, "at": now.isoformat(timespec="seconds")}
-                            logger.info("auction leader settle %s: %s", trading_date,
-                                        json.dumps(st_result, ensure_ascii=False,
-                                                   default=str)[:300])
-                # 竞价撮合终值（MBL 撮合后快照；2026-11-19 裁决②；2026-11-20 增挂 09:26 早盘槽，
-                # 16:10 降缺档/partial 档自愈，refresh_partial=True，advisory）
-                if now.time() >= _AUCTION_LEADER_SETTLE_AT:
-                    mt_key = "auction_matched"
-                    if mt_key not in state["done"]:
-                        state["done"].add(mt_key)
-                        from backend.operations.schedule import run_auction_matched_once
-                        mt_result = await asyncio.to_thread(
-                            run_auction_matched_once, trading_date,
-                            refresh_partial=True)
-                        sched._auction_matched_last = {
-                            **mt_result, "slot": "postclose",
-                            "at": now.isoformat(timespec="seconds")}
-                        logger.info("auction matched %s: %s", trading_date,
-                                    json.dumps(mt_result, ensure_ascii=False,
-                                               default=str)[:300])
             await asyncio.sleep(60)
         except asyncio.CancelledError:
             raise

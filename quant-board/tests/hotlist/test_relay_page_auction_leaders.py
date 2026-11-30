@@ -120,7 +120,9 @@ def test_status_bar_routing_and_nits(html):
     """2026-11-13 裁决 + review nits：报错收状态栏 / 页码重置 / 门中文 / 重跑预算披露。"""
     assert "STATE.alUi.page = 1" in _fn(html, "rangeRefresh")
     assert "TL_GATE_CN" in _fn(html, "alDetailHtml")
-    assert "2 次 jev 调用" in _fn(html, "alRerun"), "confirm 须披露板块连带重烧"
+    # 2026-11-30 裁决：重跑=1 次 jev 调用（ok 板块档不再连带重判），披露冻结语义
+    assert "1 次 jev 调用" in _fn(html, "alRerun"), "confirm 须披露冻结语义与预算"
+    assert "2 次 jev 调用" not in _fn(html, "alRerun")
 
 
 def test_dragon_source_removed_vA4(html):

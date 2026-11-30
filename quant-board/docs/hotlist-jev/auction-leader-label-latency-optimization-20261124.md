@@ -23,6 +23,7 @@
    `skippedDeadline` 披露、不计 degraded——未打标≠降级，不烧 token）。调度侧
    `schedule.py _AUCTION_LEADER_DISPATCH_DEADLINE="09:30:00"` 经
    `--dispatch-deadline` 传入。重跑路径（codes/force，不经调度传参）不受限。
+   **已拆除（2026-11-30 用户裁决，见 §8）**。
 2. **两相有界并发派发**：板块相/个股相各自经 `_label_pool`（单源）并发，
    `AUCTION_LEADER_LABEL_CONCURRENCY` 默认 4（上限 8）——jev 按调用计费无客户端
    频控，并发不增 token 只压墙钟；健康日 22 发 ≈1min→≈20s。板块判答注入个股
@@ -135,3 +136,69 @@ lastResult，被 run2 成功覆写（attemptHistory 当时不存在）；②调�
 
 注：晨间个股原始响应已湮灭（degraded 档才存 responseRaw，旧版崩溃零写入），
 具体畸形形态不可考；修复后同类畸形必落 responseRaw，下次可直接验形态。
+
+## 8. 2026-11-30 二轮：晨间连日失败四根因收口（生产库实况驱动）
+
+近几日实况（`hotlist_jev_label_run_state` + labels 集合）：11-23 整日 abandoned
+（一轮已修）；11-25 个股相 9 doc 全灭（§7 已修，午间人工恢复）；**11-27 全部
+24 doc（8 板块+16 个股）被派发硬截止跳过（tokens=0、run 标 ok=true→终态不再
+重试）→ 全日零档，09:41 人工 CLI 抢救**；11-30 roster 只出 2 只（中热额档硬门
+误挡主线板，同日用户裁决拆除、随 auction_strength 在途改动落地）且盘后重跑
+被窗硬限制拒绝。
+
+四根因与修复（全部生产证据，非猜测）：
+
+1. **零派发 → ok=true → 持久层终态不再重试**（§6「遗留待裁决」项，本日用户
+   裁决落定）：`run_auction_leader_label_once` 以 `leaderOkCount>0` 判 ok——
+   选股缺席/硬截止全跳/全降级日交 90s×3 窗内重试自愈；lastResult 原样透传。
+2. **重跑窗硬限制拆除（2026-11-30 用户裁决，替代 11-28 盘后重跑拆除）**：
+   叙事/人群/板籍/强度一律晨间冻结原件复用（`is_morning_original` 判
+   当日 09:40 前落档或 corpusFrozen；降级档叙事同为晨间真值一并冻结），
+   窗外仅限冻结人群内 code，人群外 code 结构化拒绝
+   （`code_not_in_frozen_selection`，防终值数据重排人群——11-27 000158 案），
+   竞价窗内仍可补标；盘后重建档与全新盘后补档 origin 降 backfill 不入 live 锚。
+3. **单股重跑板块档单成员覆写（数据破坏，11-27 归档实锤：国产算力/半导体
+   segmentN=1 多次覆写）**：codes 重跑不再重建 ok 板块档（判答注入读既有档，
+   预算 2 调用→1 调用）；仅缺档/降级板块以 `by_board`=人群全成员重建一次；
+   by_board 输入自 rows（codes 过滤后）改 population_rows（过滤前全量）。
+4. **关键路径压缩**（晨间子进程冷启动实测：market_facts_line≈62s[20 日历史
+   分位逐日重算] + 腾讯补源恒 ≈30s[urllib 走系统代理 Clash，实测代理 13.5s
+   vs 直连 6.7s，窗内撞 15s×2 超时] + lhb≈6s 串行 → 派发相位被推到
+   09:28:30-09:31 贴线即跳全日）：
+   - `kpl_ranking_service` HTTP 层改无代理 opener（项目 httpx trust_env=False
+     同款纪律，`_http_get_text`/`_post_form` 两处）；
+   - `market_facts_line` 增跨进程记忆档 `jev_market_facts_cache`（_FACTS_CACHE
+     的 Mongo 镜像，同 stamp 键字节级同输出；17:30 题材链先算则晨间直读；
+     读写失败回退重算）；
+   - 龙虎榜事实（T−1 外呼）并入 `_prev_context_bundle` 线程并行，退出 join 后
+     主线程串行段。
+
+二层实测追加（同日 cProfile 定案）：market_facts 记忆档命中后 bundle 仍 90s+，
+真凶两处——① `jev_label_jiuyan._div_event_list` 走 akshare 百度除权日程（上游
+404 死链 + AGENTS 红线 10 akshare 永久作废），52 个历史日期各试一次 ≈55s/进程，
+整链拆除、除权参考价因子回退原口径（恢复须新日程源用户裁决；`_adj_prev_series`
+恒空表=既有「无事件/取数失败回退原口径」语义）；② `tdx_daily_bars` 每股从池头
+重探节点（池头死节点每股白付 5s+10s 超时税）→ 健康节点粘滞（`_LAST_GOOD_HOST`
+优先复用）。bundle 实测 100s+ → **32.1s**（market_facts 0s + day_leader_rows
+25.8s + lhb 6.2s 并行段）。
+
+5. **09:30 派发硬截止门拆除（2026-11-30 用户裁决）**：修复后正常日投影
+   ~09:26-09:27 全部完成（bundle 32.1s 实测、端到端 dry-run prev_ctx 35.9s），
+   但 TDX 节点健康/roster 规模/tick 相位无法保证 100%——按裁决改「宁产不弃」：
+   deadline 机制整链删除（`--dispatch-deadline`/`skippedDeadline`），越线档以
+   `computedAt` 自然披露（fail-visible 审计面不丢）；数据面无现价污染
+   （腾讯补源仅 09:25-09:30 窗内、MBL 09:26:00 冻结地板）。调度窗上界
+   09:35→09:45：给无内截止的重试链让路，仍保留午间重启补跑防线（D2）。
+
+6. **MBL 冻结下界 09:26:20→09:26:00（2026-11-30 用户裁决）**：旧下界取实测冻结
+   边界帧（series 09:26:20 帧与 raw 逐值相等），但撮合后逐股公布的实测完成上界
+   更早——2026-11-19 `kpl_auction_matched` 净额最晚股 09:25:50 到齐（额/换手
+   ~09:25:13 起分批；09:25:30 早冻结已被同日数据证伪）。新下界=上界+10s 余量，
+   审计线程现采提前 20s，且与 join 预算终点（槽 09:25:20+40s=09:26:00）对齐；
+   更早帧仍盘前虚拟态（09:24:51 帧 75 行 vs 冻结 89 行），下界前不归档盘前态。
+   合同测试钉两侧：上界 ≤ 地板 ≤ 上界+10s。
+
+预期：正常日派发相位 ~09:26（原 ~09:28:30+）；异常日宁产不弃 + 90s×3 窗内
+自愈替代整日零档+人工抢救；盘后单股重跑随时可用且零 look-ahead。
+遗留登记：除权参考价因子（P1-1）现恒原口径，恢复须先接入新日程源；adj 参数面
+（ammo/shell 8 调用点）保留空表语义不扩 diff，整链退役另轮裁决。

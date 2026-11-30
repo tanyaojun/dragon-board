@@ -13,7 +13,7 @@
 | P1 | `sealedPrev` 池单源 → **池 ∪ 韭研+THS 交叉**（`sealed_and_info` 单一实现复用，纯 DB 读）：池漏档不得事实化成「昨日未封板」；冲突不伪造；来源留痕 `corpusState.prevPoolCross`；交叉证封板时首封时点取韭研补全（缺位省略） | `auction_leader_label.py` |
 | P4 | 板内解析 T−1 回退（晨间当日 final 未生成是常态 → 回退 `l2_fallback_date`，行内显式标注「{date} 榜单」，返回 `l2Date/l2FallbackUsed` 留痕）；待判龙头解析摘录 `leader_expound_chars=1200` 全文进窗（260 字截断丢控制权变更句） | `theme_event_digest.py`（可选参数，题材链零变化）+ `auction_leader_label.py` |
 | P1' | 结构行 `streak` 由 `jiuyan_streak_map` 兜底（非龙头入选股此前恒缺连板高度） | `auction_leader_label.py` |
-| 〇 | **单只重跑语料冻结**（codes+force）：复用晨间原件 `narrative`/`corpusState`（`corpusFrozen=true` 落库），判答仍重烧；杜绝盘后重跑用当日 final 重建注入 look-ahead（11-13 21:10 重跑教训）。全日 force 不受影响（有意重建） | `auction_leader_label.py` |
+| 〇 | **单只重跑语料冻结**（codes+force）：复用晨间原件 `narrative`/`corpusState`（`corpusFrozen=true` 落库），判答仍重烧；杜绝盘后重跑用当日 final 重建注入 look-ahead（11-13 21:10 重跑教训）。全日 force 不受影响（有意重建）。**2026-11-30 扩展**：冻结资格判据`is_morning_original`（当日 09:40 前落档含降级档，或 corpusFrozen 档）；盘后重建档不冻，origin 随降 backfill（latency 文档 §8） | `auction_leader_label.py` |
 
 复盘其余项顺延：P3（gene/notice/reason 键集与池 roster 解耦，需新预算登记）、
 P6（「当日题材事件」节名事实化，牵动题材链 ammo 换代）、P7（市场行跨源口径）、

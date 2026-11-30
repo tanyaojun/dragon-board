@@ -816,7 +816,7 @@ function alRerun(key) {
   const date = key.slice(0, idx),
     code = key.slice(idx + 1)
   const ok = window.confirm(
-    `重跑 ${date} ${code} 竞价龙头判定？\n\n将真实调用 jev 模型重新判定并覆盖当前存档；同板块板块级档将一并重判（共 2 次 jev 调用）。\n结局字段保留（当日收盘后自动补）。建议仅在数据异常或需要更新时使用。`,
+    `重跑 ${date} ${code} 竞价龙头判定？\n\n将真实调用 jev 模型重新判定并覆盖当前存档（1 次 jev 调用）；叙事与人群取晨间冻结原件，所属板块档仅缺档/降级时全成员重建。\n结局字段保留（读口按需回填，或脚本手动结算）。竞价窗外仅限晨间出榜股。`,
   )
   if (!ok) return
   STATE.rerunBusy = key

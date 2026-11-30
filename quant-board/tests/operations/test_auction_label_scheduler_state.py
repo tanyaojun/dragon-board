@@ -163,8 +163,8 @@ def test_b_out_of_window_abandons_once_and_never_runs(state_db):
 
     state = {"date": DATE, "done": set()}
     sched = _fake_sched()
-    # 重启后 09:36（首跑场景）→ 不执行 + abandoned_window 终态落库（D2 根治）
-    asyncio.run(S._auction_leader_slot_tick(sched, state, _now(9, 36), DATE, run_once))
+    # 重启后 09:46（窗上界 09:45 后首跑场景）→ 不执行 + abandoned_window 终态落库（D2 根治）
+    asyncio.run(S._auction_leader_slot_tick(sched, state, _now(9, 46), DATE, run_once))
     assert ran == []
     doc = state_db[RUN_STATE_COL].docs[f"{KEY}:{DATE}"]
     assert doc["abandonedWindow"] is True
@@ -195,7 +195,7 @@ def test_b_retry_inside_window_runs(state_db):
     assert doc["attempts"] == 2 and doc["lastOk"] is True
 
 
-def test_b_window_boundary_0935_exactly_abandons(state_db):
+def test_b_window_boundary_0945_exactly_abandons(state_db):
     ran: list[str] = []
 
     def run_once(date: str) -> dict:
@@ -203,7 +203,7 @@ def test_b_window_boundary_0935_exactly_abandons(state_db):
         return {"ok": True}
 
     state = {"date": DATE, "done": set()}
-    asyncio.run(S._auction_leader_slot_tick(_fake_sched(), state, _now(9, 35, 0),
+    asyncio.run(S._auction_leader_slot_tick(_fake_sched(), state, _now(9, 45, 0),
                                             DATE, run_once))
     assert ran == []
     assert state_db[RUN_STATE_COL].docs[f"{KEY}:{DATE}"]["abandonedWindow"] is True
@@ -212,7 +212,7 @@ def test_b_window_boundary_0935_exactly_abandons(state_db):
 def test_b_abandoned_terminal_guard_survives_restart(state_db):
     # 第一次 tick：窗外放弃落终态
     asyncio.run(S._auction_leader_slot_tick(_fake_sched(), {"date": DATE, "done": set()},
-                                            _now(9, 36), DATE, _no_run))
+                                            _now(9, 46), DATE, _no_run))
     assert state_db[RUN_STATE_COL].docs[f"{KEY}:{DATE}"]["abandonedWindow"] is True
     # 重启：全新 state dict（内存 abandoned 标记丢失），持久层终态守卫仍挡住
     # （不重复写、不执行）——直测 _label_state_terminal，不依赖内存守卫
@@ -224,16 +224,16 @@ def test_b_abandoned_terminal_guard_survives_restart(state_db):
 
 def test_b_window_constants_contract():
     assert S._AUCTION_LEADER_LABEL_AT == datetime.time(9, 25, 20)
-    assert S._AUCTION_LEADER_WINDOW_END == datetime.time(9, 35)
+    assert S._AUCTION_LEADER_WINDOW_END == datetime.time(9, 45)
     assert S._AUCTION_LEADER_MAX_ATTEMPTS == 3
     assert S._AUCTION_LEADER_RETRY_AFTER == datetime.timedelta(seconds=90)
 
 
 def test_matched_morning_slot_constants_contract():
-    """2026-11-20 用户裁决：Type=7 增挂 09:26 早盘槽（撮合 09:25:00 完成后）；
-    16:10 保留缺档/partial 自愈（与结局回填同时点）。"""
+    """2026-11-20 用户裁决：Type=7 增挂 09:26 早盘槽（撮合 09:25:00 完成后）。
+    16:10 结局回填/终值档自愈槽已拆除（2026-11-30 裁决：收盘后不自动跑竞价链）。"""
     assert S._AUCTION_MATCHED_MORNING_AT == datetime.time(9, 26)
-    assert S._AUCTION_LEADER_SETTLE_AT == datetime.time(16, 10)
+    assert not hasattr(S, "_AUCTION_LEADER_SETTLE_AT")
 
 
 def test_matched_gate_slot_constants_contract():
@@ -243,6 +243,16 @@ def test_matched_gate_slot_constants_contract():
     assert S._AUCTION_MATCHED_GATE_AT < S._AUCTION_MATCHED_MORNING_AT
     from backend.operations import auction_leader_label as L
     assert L._TERMINAL_GATE_HM == "09:25:40"
+
+
+def test_mbl_frozen_floor_contract():
+    """MBL 冻结下界两侧合同：≥ 撮合后逐股公布完成实测上界（更早=盘前虚拟态
+    入档风险），≤ 上界 + 10s 余量（过晚则审计档滞后、join 预算内更难赶上）。
+    实测上界 = 2026-11-19 净额最晚股 09:25:50 到齐（额/换手 ~09:25:13 起分批）。"""
+    h, m, s = (int(x) for x in L._MBL_FROZEN_FLOOR_HM.split(":"))
+    floor_s = h * 3600 + m * 60 + s
+    pub_done_ub_s = 9 * 3600 + 25 * 60 + 50
+    assert pub_done_ub_s <= floor_s <= pub_done_ub_s + 10
 
 
 # ── C：当日人群冻结 ──────────────────────────────────────────────────────────
@@ -323,6 +333,8 @@ def test_c_load_failed_never_overwrites_freeze(env):
 
 
 def test_c_force_bypasses_freeze_and_discloses_outside(env):
+    """2026-11-30 裁决修订：单股重跑人群源=冻结档（盘后重算出榜会拿终值数据——
+    000158 11-27 案），人群外 code 不重算（skip + 披露，窗内才回退重算）。"""
     db, calls = env
     db[FREEZE_COL].docs[DATE] = {
         "_id": DATE, "date": DATE, "unionN": 1, "slot": "s0925",
@@ -331,13 +343,14 @@ def test_c_force_bypasses_freeze_and_discloses_outside(env):
         "rows": [{"code": "603135", "name": "中重科技", "board": "机器人",
                   "boardSource": "auction_push", "pct": 3.0,
                   "selectionSources": ["auction_push"]}]}
-    # force 单股重跑任意 code（不在冻结人群）→ 不受限（重算人群），如实披露
+    # force 单股重跑任意 code（不在冻结人群）→ 以冻结档为人群源，过滤后空 skip 披露
     res = L.run(DATE, confirm_budget=True, force=True, codes={"600000"})
     assert res["forcedOutsideSelection"] == ["600000"]
-    assert res["selectionFrozen"] is False
+    assert res["skippedReason"] == "no_leaders"
+    assert res["selectionFrozen"] is True
     # force 不覆写冻结档（单写者=label run 全日跑）
     assert db[FREEZE_COL].docs[DATE]["rows"][0]["code"] == "603135"
-    assert calls == []   # 600000 不在重算人群 → 零 jev 调用（skip no_leaders）
+    assert calls == []   # 600000 不在冻结人群 → 零 jev 调用（skip no_leaders）
 
 
 # ── 盘初确认观测面槽位（2026-11-21 用户裁决 3）──────────────────────────────
@@ -487,11 +500,15 @@ def test_open_check_loop_task_wired_in_start_stop(monkeypatch):
 
 # ── 派发硬截止 + attempt 历史（2026-11-24 用户裁决/延迟优化）────────────────
 
-def test_dispatch_deadline_constants_contract():
-    """硬约束：09:30:00 后不开火打标（连续竞价开始前完成派发），早于窗上界。"""
+def test_dispatch_deadline_removed_contract():
+    """派发硬截止 09:30 已拆除（2026-11-30 用户裁决：11-27 全日零档根因之一，
+    正常日 ~09:27 前完成、异常日宁产不弃，越线档以 computedAt 自然披露）。"""
     from backend.operations import schedule as SCH
-    assert SCH._AUCTION_LEADER_DISPATCH_DEADLINE == "09:30:00"
-    assert S._AUCTION_LEADER_WINDOW_END == datetime.time(9, 35)
+    from backend.operations import auction_leader_label as L
+    import inspect
+    assert not hasattr(SCH, "_AUCTION_LEADER_DISPATCH_DEADLINE")
+    assert "dispatch-deadline" not in inspect.signature(L.run).parameters
+    assert "dispatch_deadline_hm" not in inspect.signature(L.run).parameters
 
 
 def test_attempt_history_append_not_overwritten(state_db):
@@ -516,10 +533,3 @@ def test_attempt_history_abandoned_also_recorded(state_db):
     assert doc["abandonedWindow"] is True
     assert len(doc["attemptHistory"]) == 1
     assert doc["attemptHistory"][0]["result"]["state"] == "abandoned_window"
-
-
-def test_dispatch_deadline_before_window_end_programmatic():
-    """程序化断言：派发硬截止严格早于窗上界（防两常量独立漂移）。"""
-    from backend.operations import schedule as SCH
-    hh, mm, ss = (int(x) for x in SCH._AUCTION_LEADER_DISPATCH_DEADLINE.split(":"))
-    assert datetime.time(hh, mm, ss) < S._AUCTION_LEADER_WINDOW_END

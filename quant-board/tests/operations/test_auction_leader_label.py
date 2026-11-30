@@ -126,6 +126,12 @@ def env(monkeypatch):
     monkeypatch.setattr(L, "_in_auction_window", lambda: False)
     monkeypatch.setattr(L, "get_daban_prev_day_basis",
                         lambda date, codes: {"basis": {}, "missing": list(codes)})
+    # MBL 审计线程离线化（review 2026-11-30 P2）：窗内用例仍走真线程生命周期
+    # （join/parallel_pending 语义），但地板睡眠与直采外呼不进测试（零网络纪律）；
+    # 审计采集专项用例自行覆盖还原
+    monkeypatch.setattr(L, "_sleep_until_mbl_floor", lambda: None)
+    monkeypatch.setattr(L, "collect_auction_bidding_direct",
+                        lambda db_, d: {"state": "skipped_offline_guard"})
     monkeypatch.setattr(L.digest, "build_theme_evidence_block",
                         lambda *a, **k: {"text": "题材证据块：测试", "state": {},
                                          "events": [], "news": []})
@@ -225,23 +231,26 @@ def test_fire_writes_docs_and_idempotent(env):
 
 
 def test_single_code_force_rerun(env):
+    """单股重跑（2026-11-30 板块档保护）：仅个股档 1 次调用；ok 板块档不重判
+    不覆写（判答注入读既有档），板块叙事原样。"""
     db, calls = env
     L.run(DATE, confirm_budget=True)
     before = db[L.COLLECTION].docs[f"{DATE}:603135"]["computedAt"]
+    sector_narrative = db[L.COLLECTION].docs[f"{DATE}:board:机器人"]["narrative"]
     n = len(calls)
     import time as _t
     _t.sleep(0.005)   # computedAt 毫秒位防同毫秒误报
     L.run(DATE, confirm_budget=True, force=True, codes={"603135"})
-    # force 含板块 doc 重标（v12 同款）：命中股 + 其板块 = 2 调用，非整日
-    assert len(calls) == n + 2
+    assert len(calls) == n + 1
     assert db[L.COLLECTION].docs[f"{DATE}:603135"]["computedAt"] != before
+    assert db[L.COLLECTION].docs[f"{DATE}:board:机器人"]["narrative"] == sector_narrative
 
 
 def test_force_rerun_archives_overwritten_doc(env, monkeypatch, tmp_path):
     """重跑覆盖前旧档必归档（2026-11-21 修复：11-20 晨间原版被覆盖不可审计事故）。
 
-    首跑无旧档不归档；force 重跑 leader+sector 旧档进 data/backups JSONL，
-    含旧 computedAt/narrative 全文；库内新档照常覆写。"""
+    首跑无旧档不归档；force 重跑 leader 旧档进 data/backups JSONL（ok 板块档
+    不重判无覆写），含旧 computedAt/narrative 全文；库内新档照常覆写。"""
     import json as _json
     db, calls = env
     arc = tmp_path / "arc"
@@ -249,7 +258,6 @@ def test_force_rerun_archives_overwritten_doc(env, monkeypatch, tmp_path):
     L.run(DATE, confirm_budget=True)
     assert not arc.exists() or not list(arc.glob("*.jsonl")), "首跑无旧档不归档"
     old_leader = dict(db[L.COLLECTION].docs[f"{DATE}:603135"])
-    old_sector = dict(db[L.COLLECTION].docs[f"{DATE}:board:机器人"])
     import time as _t
     _t.sleep(0.005)
     L.run(DATE, confirm_budget=True, force=True, codes={"603135"})
@@ -259,7 +267,6 @@ def test_force_rerun_archives_overwritten_doc(env, monkeypatch, tmp_path):
     by_id = {l["doc"]["_id"]: l["doc"] for l in lines}
     assert by_id[f"{DATE}:603135"]["computedAt"] == old_leader["computedAt"]
     assert by_id[f"{DATE}:603135"]["narrative"] == old_leader["narrative"]
-    assert by_id[f"{DATE}:board:机器人"]["computedAt"] == old_sector["computedAt"]
     assert all(l.get("collection") == L.COLLECTION for l in lines)
     assert db[L.COLLECTION].docs[f"{DATE}:603135"]["computedAt"] != old_leader["computedAt"]
 
@@ -274,7 +281,7 @@ def test_archive_failure_does_not_block_labeling(env, monkeypatch, tmp_path):
     import time as _t
     _t.sleep(0.005)
     res = L.run(DATE, confirm_budget=True, force=True, codes={"603135"})
-    assert res["ok"] and res["okCount"] == 2, "归档失败不得连带阻断打标链路"
+    assert res["ok"] and res["okCount"] == 1, "归档失败不得连带阻断打标链路"
 
 
 def test_base_rate_anchor_lookahead_safe(env):
@@ -304,16 +311,17 @@ def _load_eval_module():
 
 
 def test_settle_writes_outcome_from_pool(monkeypatch):
-    E = _load_eval_module()
+    """结算单源=auction_leader_settle（2026-11-30 拆解 16:10 绑定后）；双源一致
+    → cross 留痕 True，outcome 来源=pool 权威口径。"""
+    from backend.operations import auction_leader_settle as SL
     db = FakeDb()
-    db[E.COLLECTION].docs[f"{DATE}:603135"] = {
+    db[SL.COLLECTION].docs[f"{DATE}:603135"] = {
         "_id": f"{DATE}:603135", "tradingDate": DATE, "docKind": "leader",
         "code": "603135", "outcomeSealedToday": None}
-    monkeypatch.setattr(E, "_db", lambda: db)
-    monkeypatch.setattr(E, "sealed_sets", lambda db_, date: ({"603135"}, {"603135"}))
-    res = E.write_outcome(db, DATE)
+    monkeypatch.setattr(SL, "sealed_sets", lambda db_, date: ({"603135"}, {"603135"}))
+    res = SL.write_outcome(db, DATE)
     assert res["settled"] == 1 and res["crossMismatch"] == 0
-    doc = db[E.COLLECTION].docs[f"{DATE}:603135"]
+    doc = db[SL.COLLECTION].docs[f"{DATE}:603135"]
     assert doc["outcomeSealedToday"] is True and doc["outcomeSource"] == "daban_pool"
     assert doc["outcomeCross"] is True
 
@@ -652,6 +660,8 @@ def test_frozen_rerun_reuses_morning_narrative(env):
     db, calls = env
     L.run(DATE, confirm_budget=True)
     col = db[L.COLLECTION]
+    # 模拟晨间跑落档时刻（is_morning_original 判据：当日 09:40 前）
+    col.docs[f"{DATE}:603135"]["computedAt"] = f"{DATE}T09:26:00.000"
     original = col.docs[f"{DATE}:603135"]["narrative"]
     n = len(calls)
     import time as _t
@@ -660,7 +670,7 @@ def test_frozen_rerun_reuses_morning_narrative(env):
     doc = col.docs[f"{DATE}:603135"]
     assert doc["corpusFrozen"] is True
     assert doc["narrative"] == original
-    assert len(calls) == n + 2          # 冻结只冻语料，判答仍重烧（板块自愈+个股）
+    assert len(calls) == n + 1          # 冻结复用+判答重烧；ok 板块档不连带重判
     assert doc["sectorJudgmentState"] == "injected"
 
 
@@ -1305,6 +1315,97 @@ def test_codes_rerun_no_match_still_skips(env, monkeypatch):
             pass
 
 
+def test_codes_rerun_population_from_freeze_not_roster(env, monkeypatch):
+    """盘后重跑恢复（2026-11-30 裁决）：codes+force 人群取冻结档快照
+    （板籍/来源/强度原样），roster 不重算——盘后终值数据不进人群（000158 案）。"""
+    db, calls = env
+    L.run(DATE, confirm_budget=True)   # 首跑冻结人群=[603135]
+    assert db[L.SELECTION_FREEZE_COLLECTION].docs[DATE]["rows"]
+
+    def _boom(db_, date, trial_rows, **kw):
+        raise ValueError("frozen rerun must not recompute roster")
+
+    monkeypatch.setattr(L, "trial_strength_roster", _boom)
+    res = L.run(DATE, confirm_budget=True, force=True, codes={"603135"})
+    assert res["ok"] and res["selection"]["selectionFrozen"] is True
+
+
+def test_codes_rerun_outside_frozen_population_no_refire(env):
+    """窗外人群外 code：冻结档过滤后空 → no_leaders skip + forcedOutsideSelection
+    披露（零新调用；盘后重算出榜会拿终值数据——路由层已先行拒绝，此处锁 runner 兜底）。"""
+    db, calls = env
+    L.run(DATE, confirm_budget=True)
+    n = len(calls)
+    res = L.run(DATE, confirm_budget=True, force=True, codes={"999999"})
+    assert res["ok"] and res["skippedReason"] == "no_leaders"
+    assert res["forcedOutsideSelection"] == ["999999"]
+    assert len(calls) == n
+
+
+def test_codes_rerun_in_window_outside_frozen_falls_back_recompute(env, monkeypatch):
+    """窗内人群外补标回退当日重算（09:25-09:30 数据仍处竞价冻结态）。"""
+    db, calls = env
+    L.run(DATE, confirm_budget=True)
+    n = len(calls)
+    monkeypatch.setattr(L, "_in_auction_window", lambda: True)
+    res = L.run(DATE, confirm_budget=True, force=True, codes={"999999"})
+    assert res["ok"] and res["skippedReason"] == "no_leaders"   # roster 无此股
+    assert not res["selection"].get("selectionFrozen")
+    assert len(calls) == n
+
+
+def test_codes_rerun_degraded_sector_rebuilt_full_membership(env, monkeypatch):
+    """降级板块档随单股重跑自愈：by_board=人群全成员，segmentRows 不缩水
+    （11-27 国产算力 segmentN=1 案守卫）。"""
+    db, calls = env
+
+    def _roster2(db_, date, trial_rows, **kw):
+        cal = kw.get("caliber") or "process"
+        return ([{"code": "603135", "name": "中重科技", "board": "机器人",
+                  "trialStrength": {"rank": 1, "boardTrialN": 2, "caliber": cal,
+                                    "peakRatio": 60.0, "boardAmt": 2e8, "pct0925": 3.0}},
+                 {"code": "603906", "name": "另一股", "board": "机器人",
+                  "trialStrength": {"rank": 2, "boardTrialN": 2, "caliber": cal,
+                                    "peakRatio": 70.0, "boardAmt": 2e8, "pct0925": 2.0}}],
+                {"state": "ok", "date": date, "mappedN": 2, "unmappedN": 0,
+                 "selectedN": 2, "caliber": cal})
+
+    monkeypatch.setattr(L, "trial_strength_roster", _roster2)
+    L.run(DATE, confirm_budget=True)
+    col = db[L.COLLECTION]
+    assert len(col.docs[f"{DATE}:board:机器人"]["segmentRows"]) == 2
+    col.docs[f"{DATE}:board:机器人"]["status"] = "degraded"
+    n = len(calls)
+    L.run(DATE, confirm_budget=True, force=True, codes={"603135"})
+    assert len(calls) == n + 2          # 降级板块档全成员重建 + 个股档
+    sec = col.docs[f"{DATE}:board:机器人"]
+    assert sec["status"] == "ok" and len(sec["segmentRows"]) == 2
+
+
+def test_rerun_freezes_degraded_morning_narrative_not_rebuilt(env):
+    """降级晨间档叙事同为晨间真值：重跑冻结复用（判答重烧恢复 ok）；盘后重建档
+    （非晨间原件）不冻结，重跑照旧重算叙事。"""
+    db, calls = env
+    L.run(DATE, confirm_budget=True)
+    col = db[L.COLLECTION]
+    d = col.docs[f"{DATE}:603135"]
+    d["status"] = "degraded"
+    d["computedAt"] = f"{DATE}T09:26:30.000"
+    morning_narrative = d["narrative"]
+    L.run(DATE, confirm_budget=True, force=True, codes={"603135"})
+    d2 = col.docs[f"{DATE}:603135"]
+    assert d2["corpusFrozen"] is True and d2["narrative"] == morning_narrative
+    assert d2["status"] == "ok"
+    # 盘后重建档：非晨间原件 → 重跑不冻结（叙事照旧重算，不二次冻结污染链）
+    d2["status"] = "degraded"
+    d2["corpusFrozen"] = False
+    d2["computedAt"] = f"{DATE}T14:00:00.000"
+    L.run(DATE, confirm_budget=True, force=True, codes={"603135"})
+    d3 = col.docs[f"{DATE}:603135"]
+    assert not d3.get("corpusFrozen")
+    assert d3["status"] == "ok"
+
+
 def test_trial_strength_roster_failure_skips_day(env, monkeypatch):
     """人群=trial 单源（2026-11-28 裁决）：roster 异常 → absent/roster_failed
     留痕，当日无人群可标（零调用零写，fail-visible）。"""
@@ -1507,7 +1608,7 @@ def test_label_pool_bounded_concurrency(env, monkeypatch):
     monkeypatch.setattr(L, "_label_one", fake_label)
     monkeypatch.setenv(L._LABEL_CONCURRENCY_ENV, "4")   # 专项用例自设覆盖夹具默认串行
     items = [{"row": {"code": f"60010{i}"}} for i in range(4)]
-    r = L._label_pool(db, None, DATE, items, "backfill", None, [])
+    r = L._label_pool(db, None, DATE, items, "backfill")
     assert all(ok for ok, _ in r) and active["max"] >= 2
     monkeypatch.setenv(L._LABEL_CONCURRENCY_ENV, "1")
     active2 = {"n": 0, "max": 0}
@@ -1519,20 +1620,8 @@ def test_label_pool_bounded_concurrency(env, monkeypatch):
         return True, 1
 
     monkeypatch.setattr(L, "_label_one", fake_label_serial)
-    L._label_pool(db, None, DATE, items, "backfill", None, [])
+    L._label_pool(db, None, DATE, items, "backfill")
     assert active2["max"] == 1
-
-
-def test_label_pool_hard_deadline_blocks_all(env, monkeypatch):
-    """硬截止（09:30:00 后不开火，用户裁决）：越线 doc 全部不开火，计 skipped
-    （fail-visible 宁缺不拖，不烧 token）。"""
-    db, calls = env
-    monkeypatch.setattr(L, "_label_one", lambda *a, **k: (True, 1))
-    items = [{"row": {"code": f"60010{i}"}} for i in range(3)]
-    skipped: list[str] = []
-    r = L._label_pool(db, None, DATE, items, "live", 0.0, skipped)   # deadline=epoch0 已过
-    assert r == [None, None, None]   # 越线未开火（不计 degraded）
-    assert skipped == ["600100", "600101", "600102"]
 
 
 def test_label_pool_exception_isolated(env, monkeypatch, capsys):
@@ -1547,23 +1636,11 @@ def test_label_pool_exception_isolated(env, monkeypatch, capsys):
     monkeypatch.setattr(L, "_label_one", fake_label)
     items = [{"row": {"code": c}} for c in ("600100", "600101", "600102")]
     errors: dict = {}
-    r = L._label_pool(db, None, DATE, items, "backfill", None, [], errors)
+    r = L._label_pool(db, None, DATE, items, "backfill", errors)
     assert r == [(True, 1), (False, 0), (True, 1)]
     assert "boom" in capsys.readouterr().err   # traceback 留痕 fail-visible
     # 异常身份进 errors（随 run 结果落 attemptHistory，不依赖 stderr，2026-11-25）
     assert errors == {"600101": "RuntimeError: boom"}
-
-
-def test_run_dispatch_deadline_skips_all_dispatch(env):
-    """run 硬截止（仅 live）：全部 doc 越线→零 jev 调用 + skippedDeadline 披露，
-    okCount=0 degraded=0（不烧 token，宁缺不拖过连续竞价开始）。"""
-    db, calls = env
-    res = L.run(DATE, confirm_budget=True, sample_origin="live",
-                dispatch_deadline_hm="00:00:00")
-    assert res["ok"] and calls == []
-    assert res["okCount"] == 0 and res["degraded"] == 0
-    assert res["skippedDeadline"]["sectors"] and res["skippedDeadline"]["leaders"]
-    assert res["timings"]["sector_label_s"] is not None
 
 
 def test_label_concurrency_env_cap(env, monkeypatch):
@@ -1572,16 +1649,6 @@ def test_label_concurrency_env_cap(env, monkeypatch):
     assert L._label_concurrency() == 8
     monkeypatch.setenv(L._LABEL_CONCURRENCY_ENV, "abc")
     assert L._label_concurrency() == L._LABEL_CONCURRENCY_DEFAULT
-
-
-def test_run_backfill_ignores_dispatch_deadline(env):
-    """backfill（历史日补跑）不受墙钟硬截止限（仅当日 live 生效）：
-    传 deadline 照常派发。"""
-    db, calls = env
-    res = L.run(DATE, confirm_budget=True, sample_origin="backfill",
-                dispatch_deadline_hm="00:00:00")
-    assert res["ok"] and len(calls) > 0
-    assert res["skippedDeadline"] is None
 
 
 def test_run_doc_errors_persisted_in_result(env, monkeypatch):
@@ -1638,16 +1705,6 @@ def test_run_partial_leader_degraded_stays_ok(env, monkeypatch):
     res = L.run(DATE, confirm_budget=True)
     assert res["leaderDispatched"] >= 2
     assert res["ok"] is True and res["leaderOkCount"] >= 1
-
-
-def test_run_deadline_all_skipped_stays_ok(env):
-    """硬截止全跳过（leader_dispatched=0）→ ok=True 终态停（宁缺不拖，非失败
-    不重试，skippedDeadline 披露）——防越截止后重试空转再判失败循环。"""
-    db, calls = env
-    res = L.run(DATE, confirm_budget=True, sample_origin="live",
-                dispatch_deadline_hm="00:00:00")
-    assert res["ok"] is True and res["leaderDispatched"] == 0
-    assert res["skippedDeadline"]["leaders"]
 
 
 def test_run_malformed_upstream_writes_degraded_not_crash(env, monkeypatch):
@@ -1759,6 +1816,7 @@ def test_frozen_rerun_abm_trial_backfills_sector_judgment(env, monkeypatch):
         # 模拟晨间缺陷冻结档：删 trial-only 板块档，叙事剔板块判定行、状态置 sector_missing
         del col.docs[f"{DATE}:board:物理AI"]
         d = col.docs[f"{DATE}:600102"]
+        d["computedAt"] = f"{DATE}T09:26:00.000"   # 晨间原件时刻（is_morning_original 判据）
         d["narrative"] = "\n".join(ln for ln in d["narrative"].split("\n")
                                    if not ln.startswith("板块判定："))
         d["sectorJudgmentState"] = "sector_missing"
