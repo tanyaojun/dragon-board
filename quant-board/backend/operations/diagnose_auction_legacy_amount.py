@@ -3,11 +3,9 @@
 竞价金额方案」）。
 
 旧判据合同源=git ad957d26^（form_tag 重写前 production 版，研究层复活纯函数，
-**不进生产**——生产单主链=板块均值门+帧指纹硬剔六条+peakRatio 升序
-（中热额档与金额地板硬门均拆 2026-11-30：量能中枢上移误挡主线板，
-①排单组/⑥假吃穿回归帧层），红线 1；
-本脚本 row_basis/tier_jj/posture 第二套实现系历史回放豁免，
-与 auction_strength"禁第二套"不冲突）：
+**不进生产**——生产单主链=中热额档[1e8,5e8)+帧指纹硬剔+peakRatio 升序
+（2026-11-21 裁决链 §12→§20），红线 1；本脚本 row_basis/tier_jj/posture
+第二套实现系历史回放豁免，与 auction_strength"禁第二套"不冲突）：
 - 板块门①：board_amt=板块 Σjj_amount ∈ 中热 [2e8,5e8)（BOARD_TIERS 五档）
 - 板块门②：板块 jp 均值>0（公共均值门，三档共用；**旧判据本就有板块均值门**）
 - 个股门：tier_jj=mid50_95（jp/denom×100∈[50,95)，denom=preseal?pre_percent:limit；
