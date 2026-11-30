@@ -71,9 +71,21 @@ def test_detail_card_and_rerun(html):
 
 
 def test_absence_badges_fail_visible(html):
+    """2026-11-30 用户裁决：板块格徽章整排拆除——推送缺席/竞价缺行内徽章不再渲染
+    （状态仍随 corpusState/auctionPushState 投影与明细卡原始 JSON 可审计）；
+    结局 null=待结算不伪装未封（结局列保留）。守卫防徽章回潮。"""
     row = _fn(html, "alRowHtml")
-    assert "推送缺席" in row and "竞价缺" in row
-    assert "待结算" in row                        # 结局 null=待结算，不伪装未封
+    assert "推送缺席" not in row and "竞价缺" not in row
+    assert "待结算" in row
+
+
+def test_board_cell_badges_removed_20261130(html):
+    """2026-11-30 用户裁决：板块格只留板块名——竞价强度/未打标/盘初确认三徽章
+    整链拆除（选股来源/打标态/盘初观测仍由读口投影与明细卡 JSON 供审计）。"""
+    row = _fn(html, "alRowHtml")
+    assert "竞价强度" not in row and "trialBad" not in row
+    assert "未打标" not in row and "unlabelBad" not in row
+    assert "盘初" not in row and "ocBad" not in row and "openCheck" not in row
 
 
 def test_morning_badge_removed_20261115(html):
@@ -112,22 +124,44 @@ def test_status_bar_routing_and_nits(html):
 
 
 def test_dragon_source_removed_vA4(html):
-    """vA4（2026-11-15 用户裁决）：韭研龙序第二源退役——韭研龙徽章/龙序/领涨列移除；
-    推送缺席徽章保留（仅推送源行）。守卫防回潮。"""
+    """vA4（2026-11-15 用户裁决）：韭研龙序第二源退役——韭研龙徽章/龙序/领涨列移除
+    （推送缺席徽章后续亦随 2026-11-30 板块格徽章整排拆除）。守卫防回潮。"""
     body = _fn(html, "alRowHtml")
     assert "jiuyan_dragon_t1" not in body and "韭研龙" not in body
     assert "dragonBad" not in body and "r.dragonRoles" not in body
     assert "alLeadRole" not in body and "leadCell" not in body
-    assert "srcs.includes('auction_push')" in body
+    assert "srcs" not in body and "推送缺席" not in body
 
 
 def test_auction_column_count_vA4(html):
-    """vA4 删领涨列 + vA7 删身位列后竞价表 13 列：colspan 同步 13（防列数漂移）。"""
+    """vA4 删领涨列 + vA7 删身位列 + 2026-11-30 增连板列后竞价表 14 列：
+    colspan 同步 14（防列数漂移）。"""
     head = _fn(html, "alRenderRows")
     assert "th('领涨'" not in head
-    assert 'colspan="13"' in head and 'colspan="14"' not in head
+    assert 'colspan="14"' in head and 'colspan="13"' not in head
     row = _fn(html, "alRowHtml")
-    assert 'colspan="13"' in row and 'colspan="14"' not in row
+    assert 'colspan="14"' in row and 'colspan="13"' not in row
+
+
+def test_lb_open_pct_columns_aligned_20261130(html):
+    """2026-11-30 用户裁决三件：①连板列进场（lbState，KPL 竞价通道连板状态）；
+    ②实时涨幅改名开盘涨幅；③竞价涨幅/开盘涨幅与竞价试盘页同字段同值
+    （竞价涨幅=pct0915 序列首帧、开盘涨幅=pct0925 撮合终值；旧档无试盘行
+    回落落库 09:15 推送值/09:25 竞价通道值，语义同列不串位）。"""
+    head = _fn(html, "alRenderRows")
+    assert "th('连板', 'lb')" in head
+    assert "th('开盘涨幅', 'open')" in head
+    assert "实时涨幅" not in head
+    row = _fn(html, "alRowHtml")
+    assert "r.pct0915 != null ? r.pct0915 : r.realtimePct" in row, "竞价涨幅=pct0915（旧档回落推送值）"
+    assert "r.pct0925 != null ? r.pct0925 : r.auctionPct" in row, "开盘涨幅=pct0925（旧档回落竞价通道值）"
+    assert "r.lbState || '-'" in row, "连板格读 lbState，缺位显 -"
+    assert "09:15 竞价（与竞价试盘页同字段" in row and "09:25 撮合" in row, "两列 title 业务语义"
+    sort = _fn(html, "alSorted")
+    assert "lb: (r) => r.lbState || ''" in sort
+    assert "rpct" not in sort, "旧 rpct 排序键退役"
+    assert "r.pct0915 != null ? r.pct0915" in sort and "r.pct0925 != null ? r.pct0925" in sort, "排序键与显示值同源"
+    assert "key === 'lb'" in _fn(html, "alSortBy"), "连板字符串列默认升序"
 
 
 def test_auction_seat_column_removed_vA7(html):
@@ -156,15 +190,11 @@ def test_event_cell_single_source_with_theme(html):
 
 
 def test_trial_strength_source_badge_20261115(html):
-    """第三源徽章（预登记 auction-leader-trial-strength-source-preregistration-20261115）：
-    「竞价强度」源徽章 title 披露撮合涨幅/全局强度升序名次（esc 注入）；
-    推送缺席徽章仅推送源行（trial 单源股推送缺席是预期态）。"""
+    """第三源徽章已随 2026-11-30 用户裁决拆除（板块格只留板块名；原披露语义：
+    撮合涨幅/全局强度升序名次——仍随 trialStrength 投影与明细卡 JSON 可审计）。
+    守卫防徽章回潮。"""
     body = _fn(html, "alRowHtml")
-    assert "auction_trial_strength" in body and "竞价强度" in body
-    assert "全局强度升序" in body, "title 必须披露全局升序名次语义（非板内排名）"
-    assert "r.trialStrength" in body, "title 必须由 trialStrength 拼装撮合涨幅/全局强度升序名次"
-    assert "esc(trialTxt" in body, "title 注入前必须 esc"
-    assert "trialBad" in body
+    assert "trialBad" not in body and "竞价强度" not in body
 
 
 def test_at_live_is_today_backfill_not_history(html):

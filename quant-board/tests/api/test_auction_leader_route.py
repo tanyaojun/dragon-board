@@ -132,6 +132,35 @@ def test_get_single_date_merges_sector_and_roster(client):
     assert doc["sectorCount"] == 1
 
 
+def test_leaders_rows_aligned_with_trial_fields(client):
+    """2026-11-30 裁决：读口逐行透出试盘同源字段——竞价涨幅 pct0915（09:15 序列
+    首帧）/开盘涨幅 pct0925（09:25 撮合终值）/分源 open0925Src/连板 lbState
+    （KPL 竞价通道 state），与竞价试盘页同字段同值；试盘行缺席 → None（前端显 -）。"""
+    c, db = client
+    seed_series(_series_col(db), DATE, [
+        {"ts": _cst_ts(DATE, "09:15:06"),
+         "it": [{"s": "603135", "zt_buy_amount": 1.2e7, "bidding_pct": 9.97,
+                 "price": 10.5}]},
+        {"ts": _cst_ts(DATE, "09:25:00"),
+         "it": [{"s": "603135", "zt_buy_amount": 1.2e7, "bidding_pct": 6.14,
+                 "price": 10.0}]}])
+    db["kpl_auction_matched"].docs[DATE] = {
+        "_id": DATE, "state": "ok",
+        "rows": {"603135": {"pct": 6.14, "price": 10.0, "amount": 5e7, "turnover": 2.0}}}
+    db["kpl_daban_pool"].docs[DATE] = {
+        "_id": DATE, "bid_items": [{"stock_id": "603135", "plate": "机器人",
+                                    "state": "昨日首板"}]}
+    doc = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
+    row = next(x for x in doc["leaders"] if x["code"] == "603135")
+    assert row["pct0915"] == 9.97, "竞价涨幅=序列首帧（与试盘页 pct0915 同源）"
+    assert row["pct0925"] == 6.14 and row["open0925Src"] == "mbl_terminal"
+    assert row["lbState"] == "昨日首板", "连板=KPL 竞价通道 state"
+    # 无试盘行的档（旧档日）→ 字段缺位 None，前端显 '-'（不串列不伪装）
+    doc2 = c.get("/api/hotlist-jev/auction-leaders", params={"date": "2026-11-12"}).json()
+    for x in doc2["leaders"]:
+        assert x.get("pct0915") is None and x.get("lbState") is None
+
+
 def test_get_selection_caliber_disclosure(client):
     """分层出榜（2026-11-20 任务 C）：selection 口径/硬闸门态自冻结档透传；
     缺档=None 不渲染（fail-visible）；relay alCaliberChip 消费此字段。"""

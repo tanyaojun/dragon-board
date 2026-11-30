@@ -252,9 +252,11 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
              {str(ld.get("_id")) for ld in live_docs}
              | {str(r.get("tradingDate")) for r in rows})
     seen = {(r["tradingDate"], r["code"]) for r in rows}
-    # 竞价强度 roster 缺档行（第三源 2026-11-15 预登记：同一 trial_strength_roster
-    # 实现按需计算；trial_rows=官方序列派生单主链（load_trial_rows 单实现，§7.17
-    # raw 退役，与打标链/试盘读口同序，禁第二套）；失败留痕不阻断）
+    # 试盘行同源加载（load_trial_rows 单实现，§7.17 raw 退役，与打标链/试盘读口
+    # 同序，禁第二套）：一份派生行同供两用——①逐行对齐字段（竞价涨幅 pct0915/
+    # 开盘涨幅 pct0925+分源/连板 state，与竞价试盘页同名字段同值）②竞价强度
+    # roster 缺档行补行（同一 trial_strength_roster 实现按需计算；失败留痕不阻断）
+    trial_by_date: dict[str, dict[str, dict]] = {}
     trial_roster_error = None
     try:
         from backend.analysis.hotlist.auction_strength import trial_strength_roster
@@ -263,6 +265,8 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
             if not d0:
                 continue
             trial_rows0, _src_state = load_trial_rows(db, d0)
+            trial_by_date[d0] = {str(k)[-6:]: (v or {})
+                                 for k, v in (trial_rows0 or {}).items()}
             # 分层出榜（2026-11-20 任务 C）：与打标链同口径判定（终值在场→
             # 终值口径榜；读口无闸门睡眠，纯库读确定性）
             _cal = ("terminal" if int(_src_state.get("open0925TerminalN") or 0) > 0
@@ -280,8 +284,16 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
                              "selectionSources": [SOURCE_TRIAL_STRENGTH],
                              "trialStrength": tr["trialStrength"],
                              "labelMissing": True})
-    except Exception as exc:  # noqa: BLE001 — trial roster 计算失败不阻断 labels/推送 roster
+    except Exception as exc:  # noqa: BLE001 — trial roster 计算失败不阻断 labels 清单
         trial_roster_error = f"{type(exc).__name__}: {exc}"
+    # 试盘同源字段逐行对齐（labels 行与 roster 行同构；trial 行缺席=None，前端显 '-'）
+    for r in rows:
+        tr0 = (trial_by_date.get(str(r.get("tradingDate") or "")) or {}).get(
+            str(r.get("code") or "")[-6:])
+        r["pct0915"] = (tr0 or {}).get("pct0915")
+        r["pct0925"] = (tr0 or {}).get("pct0925")
+        r["open0925Src"] = (tr0 or {}).get("open0925Src")
+        r["lbState"] = (tr0 or {}).get("state")
     rows.sort(key=lambda r: (str(r.get("tradingDate") or ""), str(r.get("board") or ""),
                              str(r.get("code") or "")), reverse=False)
     rows.sort(key=lambda r: str(r.get("tradingDate") or ""), reverse=True)

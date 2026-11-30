@@ -344,6 +344,8 @@ def archive_bidding_series(db: Any, snapshot: dict[str, Any], *, now: Optional[d
     不变）、结构化跳过不落库 + meta out_window_n 计数留痕（fail-visible，
     不是丢弃原始事件而是持久化策略，用户裁决）；窗口内语义仍由消费层
     derive_trial_rows_from_series 双重防御（early/lateTicksFiltered 计数）。
+    错日帧门（2026-11-30 用户裁决）：快照打点日期≠页面交易日（非交易日服务端
+    重推历史终态页）不落桶，meta stale_date_n 计数留痕。
     - tick 内容 = 合并快照压缩行（仅具名竞价字段短键，不全量 quotas）；
     - 2026-11-19 逐 tick 文档化：insert_one(tick 文档) + update_one(日 meta
       `$set` last_* / `$inc` tick_n, upsert)；无读改写、无 $slice、无上限；
@@ -356,6 +358,20 @@ def archive_bidding_series(db: Any, snapshot: dict[str, Any], *, now: Optional[d
         return {"ok": False, "reason": "empty_snapshot" if not items else "no_date",
                 "date": date or None}
     ts = float(snapshot.get("ts") or time.time())
+    # 错日帧门：快照打点日期≠页面交易日 = 服务端重推的历史终态页（非交易日/
+    # 节假日上午会话照常推昨日页，打点=接收时刻）→ 落桶会把错日帧混进历史日档。
+    # 推送照收、不落桶；meta 在场才累计 stale_date_n（同 out_window_n：不为纯
+    # 跳过日凭空建 meta）
+    ts_date = datetime.fromtimestamp(ts, TZ_SHANGHAI).strftime("%Y-%m-%d")
+    if ts_date != date:
+        try:
+            if db[_SERIES_COLLECTION].find_one({"_id": date}, {"_id": 1}):
+                db[_SERIES_COLLECTION].update_one(
+                    {"_id": date}, {"$inc": {"stale_date_n": 1}})
+        except Exception:   # noqa: BLE001 — 计数失败不影响跳过决策
+            pass
+        return {"ok": True, "skipped": True, "reason": "stale_date",
+                "date": date, "ts_date": ts_date}
     local = datetime.fromtimestamp(ts, TZ_SHANGHAI).time()
     if not (SERIES_WINDOW[0] <= local < SERIES_WINDOW[1]):
         # 落库窗门外（2026-11-23 用户裁决）：推送照收、不落库；仅当该日
@@ -1672,7 +1688,8 @@ def derive_stock_series_facts(ticks: list[dict]) -> dict[str, dict]:
     return out
 
 
-from backend.services.kpl_series_compaction import load_series_ticks_from_archive
+from backend.services.kpl_series_compaction import (
+    filter_series_ticks_by_date, load_series_ticks_from_archive)
 
 
 def load_bidding_series(db: Any, date: str, *, codes_only: bool = False) -> dict[str, Any] | None:
@@ -1684,6 +1701,12 @@ def load_bidding_series(db: Any, date: str, *, codes_only: bool = False) -> dict
     meta 与 ticks 皆无 → None。
     codes_only=True：轻量宇宙读 find({date},{it.s:1}) 聚合 codes（避免全量 it
     传输，supplement universe 专用），返回 {**meta, "codes": [...]}。
+    分层合并读：hot 残留 tick 与压缩档并存（压缩后回补/重推）→ 有效 blob 帧 ∪
+    hot 帧（同帧重复条目 hot 后置后写覆盖），blobTicksMerged 计数留痕；blob
+    跨日帧（ts 日期≠日档键）剔除 offDateTicksFiltered 计数，全跨日且无 hot 帧
+    → RuntimeError（fail-visible，不伪装空档）；provenance=meta["storage"]
+    （hot/compressed/r2，blob 参与合并时取 blob 层）；解压/sha 失败抛
+    RuntimeError（fail-visible，由派生层结构化留痕）。
     """
     col = db[_SERIES_COLLECTION]
     meta = col.find_one({"_id": date}) or {}
@@ -1703,11 +1726,15 @@ def load_bidding_series(db: Any, date: str, *, codes_only: bool = False) -> dict
             return out_meta
         return meta
     q = {"date": date, "it": {"$exists": True}}   # 排除日 meta（meta 无 it 字段）
-    # 分层读穿（2026-11-23）：tick 文档缺席（已压缩/R2 冷归档）→
-    # 压缩档解压回放（kpl_series_compaction，进程 LRU+TTL），消费合同同形；
-    # provenance=meta["storage"]（hot/compressed/r2）；解压/sha 失败抛
-    # RuntimeError（fail-visible，由派生层结构化留痕，不伪装空档）
-    storage = "hot"
+    arc = load_series_ticks_from_archive(db, date)
+    blob_valid: list[dict] = []
+    blob_off_n = 0
+    blob_storage = None
+    if arc:
+        valid_raw, blob_off_n = filter_series_ticks_by_date(arc["ticks"], date)
+        blob_valid = [{"ts": t.get("ts"), "n": t.get("n"), "it": t.get("it")}
+                      for t in valid_raw]
+        blob_storage = arc["storage"]
     if codes_only:
         codes: set[str] = set()
         for t in col.find(q, {"it.s": 1, "_id": 0}):
@@ -1715,29 +1742,37 @@ def load_bidding_series(db: Any, date: str, *, codes_only: bool = False) -> dict
                 c = str(it.get("s") or "")[-6:]
                 if c:
                     codes.add(c)
-        if not codes:
-            arc = load_series_ticks_from_archive(db, date)
-            if arc:
-                for t in arc["ticks"]:
-                    for it in t.get("it") or []:
-                        c = str(it.get("s") or "")[-6:]
-                        if c:
-                            codes.add(c)
-                storage = arc["storage"]
+        for t in blob_valid:
+            for it in t.get("it") or []:
+                c = str(it.get("s") or "")[-6:]
+                if c:
+                    codes.add(c)
+        if blob_off_n and not blob_valid and not codes:
+            raise RuntimeError(f"series_blob_date_mismatch:{date}:{blob_off_n}")
         if not meta and not codes:
             return None
-        return {**meta, "codes": sorted(codes), "storage": storage}
+        out = {**meta, "codes": sorted(codes),
+               "storage": blob_storage if blob_valid else "hot"}
+        if blob_valid:
+            out["blobTicksMerged"] = len(blob_valid)
+        if blob_off_n:
+            out["offDateTicksFiltered"] = blob_off_n
+        return out
     ticks = list(col.find(q, {"ts": 1, "n": 1, "it": 1, "_id": 0})
                  .sort([("ts", 1), ("_id", 1)]))
-    if not ticks:
-        arc = load_series_ticks_from_archive(db, date)
-        if arc:
-            ticks = [{"ts": t.get("ts"), "n": t.get("n"), "it": t.get("it")}
-                     for t in arc["ticks"]]
-            storage = arc["storage"]
+    if blob_off_n and not blob_valid and not ticks:
+        raise RuntimeError(f"series_blob_date_mismatch:{date}:{blob_off_n}")
+    if blob_valid:
+        ticks = blob_valid + ticks
+        ticks.sort(key=lambda t: (t.get("ts") is None, t.get("ts") or 0))
     if not meta and not ticks:
         return None
-    return {**meta, "ticks": ticks, "storage": storage}
+    out = {**meta, "ticks": ticks, "storage": blob_storage if blob_valid else "hot"}
+    if blob_valid:
+        out["blobTicksMerged"] = len(blob_valid)
+    if blob_off_n:
+        out["offDateTicksFiltered"] = blob_off_n
+    return out
 
 
 # 逐 tick 日档集合名（新形态写路径唯一集合；读走 load_bidding_series）

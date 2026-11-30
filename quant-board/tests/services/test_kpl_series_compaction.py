@@ -112,11 +112,16 @@ class _FakeStore:
         return _Client()
 
 
-def _ticks():
-    return [{"ts": 1795400000.0, "it": [{"s": "605255", "zt_buy_amount": 5.0e6,
-                                          "bidding_pct": 4.0}]},
-            {"ts": 1795400030.0, "it": [{"s": "605255", "zt_buy_amount": 6.5e6,
-                                          "bidding_pct": 4.2}]}]
+def _cst_ts(date: str, hm: str) -> float:
+    return dt.datetime.strptime(f"{date} {hm}", "%Y-%m-%d %H:%M:%S").replace(
+        tzinfo=_TZ).timestamp()
+
+
+def _ticks(date: str):
+    return [{"ts": _cst_ts(date, "09:15:10"), "it": [{"s": "605255", "zt_buy_amount": 5.0e6,
+                                                      "bidding_pct": 4.0}]},
+            {"ts": _cst_ts(date, "09:15:40"), "it": [{"s": "605255", "zt_buy_amount": 6.5e6,
+                                                      "bidding_pct": 4.2}]}]
 
 
 @pytest.fixture(autouse=True)
@@ -129,7 +134,7 @@ def _clear_cache():
 def test_compress_day_and_readthrough_contract():
     """压缩：blob 建档+回读验证+删 tick 文档留 meta；读穿合同同形
     （ticks ts/n/it 与热读逐字段相等），provenance storage=compressed。"""
-    db = _FakeArchiveDb("2026-11-20", _ticks())
+    db = _FakeArchiveDb("2026-11-20", _ticks("2026-11-20"))
     hot = load_bidding_series(db, "2026-11-20")
     assert hot["storage"] == "hot" and len(hot["ticks"]) == 2
     r = M.compress_series_day(db, "2026-11-20")
@@ -154,7 +159,7 @@ def test_compress_day_and_readthrough_contract():
 
 def test_compress_verify_mismatch_keeps_source(monkeypatch):
     """回读验证失败：删档不删源（红线 4 安全序），结构化返回 verify_mismatch。"""
-    db = _FakeArchiveDb("2026-11-20", _ticks())
+    db = _FakeArchiveDb("2026-11-20", _ticks("2026-11-20"))
     monkeypatch.setattr(M, "bson_docs_equal", lambda a, b: False)
     r = M.compress_series_day(db, "2026-11-20")
     assert r["ok"] is False and r["reason"] == "verify_mismatch"
@@ -166,7 +171,7 @@ def test_compress_verify_mismatch_keeps_source(monkeypatch):
 def test_r2_offload_after_retention(monkeypatch):
     """压缩档超 7 天 → R2 上传+sha 回读复核+manifest 台账+stub；读穿走 R2
     下载路径（storage=r2）；7 天内 skip；R2 关闭 skip。"""
-    db = _FakeArchiveDb("2026-11-16", _ticks())
+    db = _FakeArchiveDb("2026-11-16", _ticks("2026-11-16"))
     assert M.compress_series_day(db, "2026-11-16")["ok"] is True
     fake_store = _FakeStore()
     monkeypatch.setattr("backend.core.settings.get_settings",
@@ -195,7 +200,7 @@ def test_r2_offload_after_retention(monkeypatch):
 
 def test_r2_disabled_skip(monkeypatch):
     """object_backup 关闭：offload 结构化 skip，blob 保留。"""
-    db = _FakeArchiveDb("2026-11-16", _ticks())
+    db = _FakeArchiveDb("2026-11-16", _ticks("2026-11-16"))
     M.compress_series_day(db, "2026-11-16")
     monkeypatch.setattr("backend.core.settings.get_settings",
                         lambda: types.SimpleNamespace(object_backup_enabled=False))
@@ -210,8 +215,8 @@ def test_run_series_maintenance_two_layers(monkeypatch):
     today = dt.datetime.now(_TZ).date()
     hot = today.isoformat()
     archived = (today - dt.timedelta(days=7)).isoformat()
-    db = _FakeArchiveDb(archived, _ticks())
-    seed_series(db.series, hot, _ticks())            # 今日热档
+    db = _FakeArchiveDb(archived, _ticks(archived))
+    seed_series(db.series, hot, _ticks(hot))            # 今日热档
     fake_store = _FakeStore()
     monkeypatch.setattr("backend.core.settings.get_settings",
                         lambda: types.SimpleNamespace(object_backup_enabled=True))
@@ -227,3 +232,71 @@ def test_run_series_maintenance_two_layers(monkeypatch):
         {"_id": archived}, {"$set": {"compressed_at": old}})
     r2 = M.run_series_maintenance(db, store=fake_store)
     assert archived in r2["offloaded"] and fake_store.put_n == 1
+
+
+def test_compress_rejects_offdate_ticks():
+    """压缩跨日帧门：ts 日期≠日档键的 tick（页重推错标帧）拒绝压缩——不写
+    blob、不删源，offdate_n 结构化留痕（fail-visible），当日帧不受影响。"""
+    db = _FakeArchiveDb("2026-11-20", _ticks("2026-11-20") + [
+        {"ts": _cst_ts("2026-11-19", "09:16:00"),
+         "it": [{"s": "605255", "zt_buy_amount": 1.0e6, "bidding_pct": 3.0}]}])
+    r = M.compress_series_day(db, "2026-11-20")
+    assert r["ok"] is False and r["reason"] == "tick_date_mismatch" and r["offdate_n"] == 1
+    assert db["kpl_bidding_series_archive"].find_one({"_id": "2026-11-20"}) is None
+    assert db["kpl_bidding_series"].count_documents(
+        {"date": "2026-11-20", "it": {"$exists": True}}) == 3   # 源未动
+
+
+def _seed_offdate_blob(db, date: str, off_date: str, n: int = 2) -> None:
+    """直写跨日 blob（模拟页重推错标帧冻结成的压缩档）。"""
+    blob = M.encode_series_blob([
+        {"ts": _cst_ts(off_date, "09:16:00"), "it": [{"s": "300999", "zt_buy_amount": 9e6}]},
+        {"ts": _cst_ts(off_date, "09:16:30"), "it": [{"s": "300998", "zt_buy_amount": 8e6}]},
+    ][:n])
+    db["kpl_bidding_series_archive"].replace_one({"_id": date}, {
+        "_id": date, "date": date, "blob": blob, "blob_sha256": M._sha256(blob),
+        "tick_n": n, "storage": "compressed_mongo", "schema": 1}, upsert=True)
+
+
+def test_readthrough_merges_hot_renant_with_blob():
+    """hot 残留 + blob 并存（压缩后回补）→ 合并读不丢帧：blob 帧 ∪ hot 帧、
+    storage 取 blob 层、blobTicksMerged 留痕；codes_only 宇宙同样合并。"""
+    db = _FakeArchiveDb("2026-11-20", _ticks("2026-11-20"))
+    assert M.compress_series_day(db, "2026-11-20")["ok"] is True
+    db["kpl_bidding_series"].insert_one({
+        "date": "2026-11-20", "ts": _cst_ts("2026-11-20", "09:16:30"), "n": 1,
+        "it": [{"s": "000001", "zt_buy_amount": 2.0e6, "bidding_pct": 5.0}]})
+    doc = load_bidding_series(db, "2026-11-20")
+    assert [t["ts"] for t in doc["ticks"]] == [
+        _cst_ts("2026-11-20", "09:15:10"), _cst_ts("2026-11-20", "09:15:40"),
+        _cst_ts("2026-11-20", "09:16:30")]
+    assert doc["storage"] == "compressed" and doc["blobTicksMerged"] == 2
+    assert "offDateTicksFiltered" not in doc
+    codes = load_bidding_series(db, "2026-11-20", codes_only=True)
+    assert codes["codes"] == ["000001", "605255"] and codes["storage"] == "compressed"
+
+
+def test_readthrough_offdate_blob_filtered_with_hot():
+    """blob 跨日帧读侧门：与 hot 并存 → 只回 hot 帧（污染帧不混入），
+    offDateTicksFiltered 计数留痕（fail-visible 不伪装）；codes_only 同门。"""
+    date, off = "2026-11-20", "2026-11-19"
+    db = _FakeArchiveDb(date, _ticks(date))
+    _seed_offdate_blob(db, date, off)
+    doc = load_bidding_series(db, date)
+    assert [t["ts"] for t in doc["ticks"]] == [t["ts"] for t in _ticks(date)]
+    assert doc["storage"] == "hot" and doc["offDateTicksFiltered"] == 2
+    assert "blobTicksMerged" not in doc
+    codes = load_bidding_series(db, date, codes_only=True)
+    assert codes["codes"] == ["605255"] and codes["offDateTicksFiltered"] == 2
+
+
+def test_readthrough_all_offdate_blob_without_hot_raises():
+    """blob 全跨日帧且无 hot 帧 → RuntimeError（fail-visible，不伪装空档）。"""
+    date, off = "2026-11-20", "2026-11-19"
+    db = _FakeArchiveDb(date, _ticks(date))
+    _seed_offdate_blob(db, date, off, n=1)
+    db["kpl_bidding_series"].delete_many({"date": date, "it": {"$exists": True}})
+    with pytest.raises(RuntimeError, match="series_blob_date_mismatch"):
+        load_bidding_series(db, date)
+    with pytest.raises(RuntimeError, match="series_blob_date_mismatch"):
+        load_bidding_series(db, date, codes_only=True)

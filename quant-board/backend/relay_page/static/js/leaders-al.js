@@ -110,8 +110,10 @@ function alSorted(list) {
     code: (r) => r.code || '',
     name: (r) => r.name || '',
     board: (r) => r.board || '',
-    pct: (r) => (r.auctionPct == null ? -999 : r.auctionPct),
-    rpct: (r) => (r.realtimePct == null ? -999 : r.realtimePct),
+    pct: (r) =>
+      r.pct0915 != null ? r.pct0915 : r.realtimePct != null ? r.realtimePct : -999,
+    open: (r) => (r.pct0925 != null ? r.pct0925 : r.auctionPct == null ? -999 : r.auctionPct),
+    lb: (r) => r.lbState || '',
     prob: (r) => alProb(r).val,
   }
   if (!kv[st.key]) return list
@@ -148,7 +150,7 @@ function alSortBy(key) {
   if (st.key === key) st.dir = -st.dir
   else {
     st.key = key
-    st.dir = key === 'code' || key === 'name' || key === 'board' ? 1 : -1
+    st.dir = key === 'code' || key === 'name' || key === 'board' || key === 'lb' ? 1 : -1
   }
   STATE.alUi.page = 1
   alRefresh()
@@ -373,14 +375,15 @@ function alRenderRows() {
     th('代码', 'code') +
     th('名称', 'name') +
     th('板块', 'board') +
+    th('连板', 'lb') +
     th('竞价涨幅', 'pct') +
-    th('实时涨幅', 'rpct') +
+    th('开盘涨幅', 'open') +
     th('封板概率', 'prob') +
     '<th>档位</th><th>催化</th>' +
     '<th>题材深度</th><th>延续性</th><th title="事件/新闻/题材证据与监管风险徽章（昨收盘数据；悬停看明细）">事件</th><th>结局</th></tr>' +
     (pg.rows.length
       ? pg.rows.map((r) => alRowHtml(r, f)).join('')
-      : '<tr><td class="empty" colspan="13">无匹配竞价龙头（调整区间或筛选条件）</td></tr>')
+      : '<tr><td class="empty" colspan="14">无匹配竞价龙头（调整区间或筛选条件）</td></tr>')
   const ph = $('alPagerHost')
   if (ph) ph.innerHTML = alPager(pg.page, pg.total)
   regEnsureDates(
@@ -465,61 +468,21 @@ function alRowHtml(r, f) {
     AL_CONT_CN[r.themeContinuation] || r.themeContinuation || '-',
     AL_CONT_BADGE[r.themeContinuation] || 'b-gray',
   )
-  const pctTxt = alPctTxt(
-    r.auctionPct != null ? r.auctionPct : r.trialStrength ? r.trialStrength.pct0925 : null,
-  ) // 缺档兜底取撮合终值涨幅
-  const rpctTxt = alPctTxt(r.realtimePct) // 实时涨幅（推送芯片 pct）
+  // 涨幅两列与竞价试盘页同字段同值：竞价涨幅=pct0915（09:15 序列首帧）、
+  // 开盘涨幅=pct0925（09:25 撮合终值）；无试盘行的旧档回落落库值
+  // （realtimePct=旧档 09:15 竞价推送值、auctionPct=09:25 竞价通道值，语义同列）
+  const pctTxt = alPctTxt(r.pct0915 != null ? r.pct0915 : r.realtimePct)
+  const openSrcNote =
+    r.open0925Src === 'tencent_open'
+      ? '；来源：腾讯开盘价补充'
+      : r.open0925Src === 'tencent_live'
+        ? '；来源：腾讯实时快照'
+        : r.open0925Src === 'series_last'
+          ? '；来源：序列末帧观测'
+          : ''
+  const openTxt = alPctTxt(r.pct0925 != null ? r.pct0925 : r.auctionPct)
+  const lbTxt = r.lbState || '-'
   const evid = evidenceCellHtml(r, (r.corpusState || {}).prevDate) // 监管徽章=T−1 收盘档
-  const srcs = r.selectionSources || ['auction_push']
-  // trial 单源股推送缺席是预期态（pushBad 仅推送源行）
-  const trialTxt = r.trialStrength
-    ? '竞价强度入选：撮合 ' +
-      (r.trialStrength.pct0925 != null ? r.trialStrength.pct0925 + '%' : '-') +
-      '，全局强度升序第 ' +
-      r.trialStrength.rank +
-      '（每板前三入选）'
-    : ''
-  const trialBad = srcs.includes('auction_trial_strength')
-    ? ' <span class="badge b-green" title="' +
-      esc(trialTxt || '竞价试盘强度板块前三（peakRatio 升序）') +
-      '">竞价强度</span>'
-    : ''
-  const pushBad =
-    srcs.includes('auction_push') && r.auctionPushState && r.auctionPushState.entryN === 0
-      ? ' <span class="badge b-amber" title="当日 09:15 竞价推送缺失">推送缺席</span>'
-      : ''
-  const unlabelBad = r.labelMissing
-    ? ' <span class="badge b-amber" title="jev 模型不可用/未打标：仅试盘选股与竞价数据，判答缺席">未打标</span>'
-    : ''
-  const bidBad =
-    r.corpusState && String(r.corpusState.bidLane || '').startsWith('missing')
-      ? ' <span class="badge b-amber" title="当日竞价数据缺失">竞价缺</span>'
-      : ''
-  // unconfirmed 红/absent 灰；tooltip 三帧明细+结论原因
-  const ocBad = (() => {
-    const oc = r.openCheck
-    if (!oc) return ''
-    const c = oc.conclusion || 'absent'
-    const cls = c === 'confirmed' ? 'b-green' : c === 'unconfirmed' ? 'b-red' : 'b-gray'
-    const mark = c === 'confirmed' ? '✓' : c === 'unconfirmed' ? '✗' : '−'
-    const frames = (oc.frames || [])
-      .map(
-        (f) =>
-          (f.slot || '') +
-          ' 价' +
-          (f.price != null ? f.price : '-') +
-          '/买一' +
-          (f.buy1Amount != null ? (f.buy1Amount / 1e4).toFixed(0) + '万' : '-'),
-      )
-      .join('；')
-    const tip =
-      '盘初60秒确认［' +
-      ({ confirmed: '确认', unconfirmed: '未确认', absent: '无观测' }[c] || c) +
-      '］' +
-      (oc.conclusionReason ? '：' + oc.conclusionReason : '') +
-      (frames ? '；' + frames : '；无有效观测')
-    return ' <span class="badge ' + cls + '" title="' + esc(tip) + '">盘初' + mark + '</span>'
-  })()
   const dkey = js(r.tradingDate || '')
   return (
     '<tr class="lg-row' +
@@ -542,17 +505,17 @@ function alRowHtml(r, f) {
     '</td>' +
     '<td>' +
     esc(r.board || '未归属') +
-    trialBad +
-    unlabelBad +
-    pushBad +
-    bidBad +
-    ocBad +
     '</td>' +
-    '<td class="num" title="竞价涨幅（09:25 撮合价）">' +
+    '<td class="num" title="连板状态（KPL 竞价通道；带「昨」为昨日口径）">' +
+    esc(lbTxt) +
+    '</td>' +
+    '<td class="num" title="竞价涨幅＝09:15 竞价（与竞价试盘页同字段）">' +
     pctTxt +
     '</td>' +
-    '<td class="num" title="实时涨幅（09:15 竞价推送）">' +
-    rpctTxt +
+    '<td class="num" title="开盘涨幅＝09:25 撮合（与竞价试盘页同字段' +
+    openSrcNote +
+    '）">' +
+    openTxt +
     '</td>' +
     '<td class="num" title="封板概率＝模型四档概率加权换算"><b>' +
     p.text +
@@ -571,7 +534,7 @@ function alRowHtml(r, f) {
     '</td><td>' +
     outcome +
     '</td></tr>' +
-    (open ? '<tr class="lg-detail"><td colspan="13">' + alDetailHtml(r) + '</td></tr>' : '')
+    (open ? '<tr class="lg-detail"><td colspan="14">' + alDetailHtml(r) + '</td></tr>' : '')
   )
 }
 function alOpenRow() {

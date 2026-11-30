@@ -9,14 +9,19 @@
   gzip(自界 BSON 流)——bson 文档自前 4 字节长度自界，无需分隔符；压缩比
   实测 ~1:10。安全序=红线 4：先建 blob → 回读验证（逐条 bson 相等+tick_n 对齐）
   → 才删 tick 文档（留日 meta 供日期索引/口径字段）；验证失败不删不删源。
+  跨日帧门=ts 日期≠日档键的 tick 拒绝压缩（页重推错标帧不冻结成档，
+  不写不删源，结构化计数留痕）。
 - **冷层**（R2）：压缩档超 7 天 → 单对象上传（sha256 复核回读）→ manifest
   台账（archive_manifests，scope=kpl_series_archive）→ Mongo 留 stub
   （r2_key/sha/tick_n，blob $unset）。复用既有 ObjectBackupStore（boto3）。
-- **读穿透明层**：唯一读口 load_bidding_series 在 tick 文档缺席时按
-  Mongo blob → R2 下载（进程内 LRU+TTL）回放，消费合同同形（ticks/codes），
-  provenance=meta["storage"]（hot/compressed/r2）。读历史档代价=一次解压
-  ~1-2s（进程缓存内零成本）；sha 不符/解耦失败抛 RuntimeError（fail-visible，
-  由各消费方派生层结构化留痕，不伪装空档）。
+- **读穿透明层**：唯一读口 load_bidding_series 合并读 hot 残留 tick 与压缩档
+  （压缩后回补/重推并存不丢帧；同帧重复条目 hot 后置后写覆盖），消费合同
+  同形（ticks/codes），provenance=meta["storage"]（hot/compressed/r2，blob
+  参与合并时取 blob 层）+blobTicksMerged 计数；blob 跨日帧（ts 日期≠日档键）
+  剔除并 offDateTicksFiltered 计数，全跨日且无 hot 帧 → RuntimeError
+  （fail-visible，由各消费方派生层结构化留痕，不伪装空档）。读历史档代价=
+  一次解压 ~1-2s（进程缓存内零成本）；sha 不符/解耦失败抛 RuntimeError
+  （fail-visible）。
 
 触发：serve_kpl_socket（8002，数据属主）startup 维护循环（KPL_SERIES_COMPACTION
 门控，默认开；30min 周期+启动 5min 首跑）；压缩门=date < today（冻结档 09:26
@@ -88,6 +93,23 @@ def _cache_put(date: str, ticks: list[dict], storage: str) -> None:
     _BLOB_CACHE[date] = (_time.monotonic() + _BLOB_CACHE_TTL, ticks, storage)
 
 
+# ── 跨日帧校验（ts 属期=日档键合同，压缩写侧与读穿读侧共用）──────────────
+
+def filter_series_ticks_by_date(ticks: list[dict], date: str) -> tuple[list[dict], int]:
+    """ts 日期≠日档键的帧剔除并计数（页重推错标类污染帧不进压缩档不进读）；
+    无 ts 帧不可判，原样保留（时间窗过滤交由派生层）。返回 (有效 ticks, 剔除数)。"""
+    valid: list[dict] = []
+    off_n = 0
+    for t in ticks or []:
+        ts = t.get("ts")
+        if (isinstance(ts, (int, float)) and not isinstance(ts, bool)
+                and _dt.datetime.fromtimestamp(ts, _TZ).strftime("%Y-%m-%d") != date):
+            off_n += 1
+            continue
+        valid.append(t)
+    return valid, off_n
+
+
 # ── 压缩层 ────────────────────────────────────────────────────────────────
 
 def compress_series_day(db: Any, date: str, *, delete_ticks: bool = True) -> dict:
@@ -100,6 +122,10 @@ def compress_series_day(db: Any, date: str, *, delete_ticks: bool = True) -> dic
                 .sort([("ts", 1), ("_id", 1)]))
     if not docs:
         return {"ok": False, "reason": "no_tick_docs", "date": date}
+    off_n = filter_series_ticks_by_date(docs, date)[1]
+    if off_n:
+        return {"ok": False, "reason": "tick_date_mismatch", "date": date,
+                "tick_n": len(docs), "offdate_n": off_n}
     # 剥 _id 入 blob（读穿侧合同同形只投影 ts/n/it，_id 不需要）：
     # 兼容 ObjectId 与测试假库自定义 id 类型，bson 编码恒可编码
     raw_docs = [{k: v for k, v in d.items() if k != "_id"} for d in docs]

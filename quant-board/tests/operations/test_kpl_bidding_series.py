@@ -88,6 +88,30 @@ def test_out_of_window_skipped_with_counter():
     assert db.col.find_one({"_id": "2026-11-17"})["out_window_n"] == 1
 
 
+def test_stale_date_page_skipped_with_counter():
+    """错日帧门（2026-11-30 用户裁决）：快照打点日期≠页面交易日（非交易日服务端
+    重推历史终态页，打点=接收时刻）→ 推送照收、不落桶；meta 在场才累计
+    stale_date_n，last_ts/tick_n 不被错日帧顶掉；纯错日不凭空建 meta。"""
+    db = FakeDb()
+    sat_ts = _in_window(datetime(2026, 11, 28, 9, 16)).timestamp()   # 周六窗内时刻
+    r = archive_bidding_series(db, _snap(sat_ts, date="2026-11-27"),
+                               now=_in_window(datetime(2026, 11, 28, 9, 16)))
+    assert r["ok"] is True and r["skipped"] is True
+    assert r["reason"] == "stale_date" and r["ts_date"] == "2026-11-28"
+    assert db.col.find_one({"_id": "2026-11-27"}) is None, "错日帧不为历史日建 meta"
+    # 真实 11-27 窗内 tick 在档 → 错日帧只计数，桶内容不动
+    real_ts = _in_window(datetime(2026, 11, 27, 9, 20)).timestamp()
+    archive_bidding_series(db, _snap(real_ts, date="2026-11-27"),
+                           now=_in_window(datetime(2026, 11, 27, 9, 20)))
+    r2 = archive_bidding_series(db, _snap(sat_ts + 30, date="2026-11-27"),
+                                now=_in_window(datetime(2026, 11, 28, 9, 16, 30)))
+    assert r2["skipped"] is True and r2["reason"] == "stale_date"
+    meta = db.col.find_one({"_id": "2026-11-27"})
+    assert meta["last_ts"] == real_ts and meta["tick_n"] == 1
+    assert meta["stale_date_n"] == 1
+    assert db.col.count_documents({"date": "2026-11-27", "it": {"$exists": True}}) == 1
+
+
 def test_in_window_append_and_compact():
     db = FakeDb()
     r = archive_bidding_series(db, _snap(_TS0920),
@@ -343,7 +367,8 @@ def test_trial_route_dates_excludes_tick_docs(monkeypatch):
     t = _in_window(datetime(2026, 11, 17, 9, 20))
     archive_bidding_series(mdb, _snap(_TS0920, date="2026-11-17"), now=t)
     archive_bidding_series(mdb, _snap(_TS0920 + 6, date="2026-11-17"), now=t)
-    archive_bidding_series(mdb, _snap(_TS0920, date="2026-11-18"), now=t)
+    ts18 = _in_window(datetime(2026, 11, 18, 9, 20)).timestamp()
+    archive_bidding_series(mdb, _snap(ts18, date="2026-11-18"), now=t)
     r = get_auction_trial("2026-11-17")
     assert r["ok"] is True
     assert "2026-11-17" in r["dates"] and "2026-11-18" in r["dates"]

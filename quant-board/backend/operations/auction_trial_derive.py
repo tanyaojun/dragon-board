@@ -534,6 +534,8 @@ def derive_trial_rows_from_series(db: Any, date: str) -> tuple[dict[str, dict], 
            "tencentLive": live_state}
     if plate_source_error:
         out["plateSourceError"] = plate_source_error
+    if sdoc.get("offDateTicksFiltered"):
+        out["offDateTicksFiltered"] = sdoc["offDateTicksFiltered"]
     out["plateSrcN"] = plate_src_n   # 逐股板块源计数（裁决 1+2 披露）
     if not plates:
         out["plateMissing"] = True   # 同日 MBL raw 缺席（回退链仍可用，见 plateSrcN）
