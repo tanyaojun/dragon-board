@@ -372,6 +372,24 @@
     border:1px solid var(--border2);background:#fff;color:var(--muted);cursor:pointer;white-space:nowrap}
   .kpl-modebtn:hover{border-color:var(--blue);color:var(--blue)}
   .kpl-modebtn.on{background:var(--blue-bg);border-color:var(--blue);color:var(--blue);font-weight:600}
+  /* 竞价试盘：筛选行 / 页签下拉 / 底部工具条 */
+  .at-fbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 8px}
+  .at-fbar select{border:1px solid var(--border2);border-radius:8px;padding:4px 8px;font:inherit;font-size:12px;background:#fff;color:var(--text);max-width:180px}
+  .at-fbar button{padding:4px 12px;font-size:12px;border-radius:8px}
+  .at-dd{position:relative;display:inline-flex}
+  .at-dd-btn{border:1px solid var(--border2);background:#fff;border-radius:8px;padding:4px 10px;font:inherit;font-size:12px;color:var(--text);cursor:pointer;white-space:nowrap}
+  .at-dd-btn:hover,.at-dd-btn.on{border-color:var(--blue);color:var(--blue)}
+  .at-dd-btn.on{background:var(--blue-bg);font-weight:600}
+  .at-dd-menu{display:none;position:absolute;top:calc(100% + 4px);left:0;z-index:30;min-width:210px;background:#fff;border:1px solid var(--border2);border-radius:8px;box-shadow:0 8px 24px rgba(15,23,42,.12);padding:6px}
+  .at-dd-menu.open{display:block}
+  .at-dd-item{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:6px;font-size:12px;color:var(--text);cursor:pointer;white-space:nowrap}
+  .at-dd-item:hover{background:#f5f8ff}
+  .at-dd-item.disabled{color:var(--muted2);cursor:default}
+  .at-dd-cnt{margin-left:auto;color:var(--muted2)}
+  .at-bottombar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0 2px;min-height:28px}
+  .at-pick-btn{background:var(--cf-blue);border-color:var(--cf-blue);color:#fff;font-weight:600}
+  .at-pick-btn:disabled{opacity:.45;cursor:default}
+  .at-pick-btn:not(:disabled):hover{background:#1d4ed8;border-color:#1d4ed8}
   .kpl-note{background:var(--amber-bg);color:var(--amber);border:1px solid #fde68a;
     border-radius:8px;padding:7px 12px;font-size:12px;line-height:1.5;margin-bottom:10px}
   .kpl-sub{font-size:11px;color:var(--muted2);line-height:1.5}

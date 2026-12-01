@@ -50,7 +50,8 @@ async function fkLoad(){
   FK.loading = false;
   FK.doc = r || null;
   FK.error = (r && (r.ok === false || r.degraded)) ? (r.error || r.reason || '数据暂不可用') : null;
-  if (!date && r && r.ok && r.day) $('fkDate').value = r.day;
+  // 服务日只进 tooltip：写回日期输入框会把「回最新」态钉成历史日，轮询随后按历史日取数
+  $('fkDate').title = (!date && r && r.ok && r.day) ? '实际数据交易日：' + r.day : '';
   if (FK.sel && !fkBoardModel().some(b => b.name === FK.sel)) FK.sel = '';
   fkRender();
 }
