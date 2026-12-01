@@ -175,6 +175,53 @@ def test_settle_day_tolerance_rebound_event(monkeypatch):
     assert len(tol) == 1 and tol[0]["subtype"] == "rebound"
 
 
+def test_settle_day_stale_local_bars_suspension_no_false_tolerance(monkeypatch):
+    """锚命运与叙事同棒源（settle_day 在 bars_need_upto 上下文内取数）：
+    本地末棒止于 D、锚 D 封板 → Y 停牌 T 复牌回封。上下文内 Y 线上补停牌伪棒判
+    suspended（停牌不算断板），E4 反包型不虚发；未声明补尾日期时 Y 判
+    unknown→broken，反包型虚发——上下文缺失即复现误判。"""
+    import backend.operations.jev_label_jiuyan as label
+    import backend.operations.jev_relay_index as jr
+    from backend.analysis.hotlist import market_cycle as mc
+
+    D = "2026-11-10"
+    monkeypatch.setattr(omc, "compute_anchor",
+                        lambda db, d, ds=None, **kw:
+                        ({"main": {"code": "600111", "name": "今龙", "segment": "main",
+                                   "streak": 5, "leaderSealedToday": True,
+                                   "poolDay": None}}, {"status": "ok"}))
+    monkeypatch.setattr(omc, "jiuyan_streak_map", lambda db, d, ds=None: {})
+    monkeypatch.setattr(omc, "_ceiling_window", lambda db, d, ds=None: [])
+    monkeypatch.setattr(omc, "trading_dates_before",
+                        lambda db, d, n, ds=None: [D, Y])
+    monkeypatch.setattr(omc, "_breakthrough_stocks", lambda db, d, st, mx: [])
+    # THS 池：Y 停牌无封板、T 复牌回封；本地 vipdoc 末棒止于 D
+    monkeypatch.setattr(jr, "_sealed_codes",
+                        lambda db, d, touch, ds=None:
+                        ({"600951"}, True) if d == T else (set(), True))
+
+    def bars(code):
+        if code != "600951":
+            return []
+        local = [{"date": D, "high": 10.0, "close": 10.0, "amount": 1e6}]
+        if label._BARS_NEED_UPTO.get() == T:
+            return local + [{"date": Y, "high": 10.0, "close": 10.0, "amount": 1e-39},
+                            {"date": T, "high": 11.0, "close": 11.0, "amount": 5e7}]
+        return local
+
+    monkeypatch.setattr(jr, "_daily_bars", bars)
+    anchors_prev = {"main": {"code": "600951", "name": "停龙", "poolDay": D,
+                             "segment": "main"}}
+    doc = omc.settle_day(FakeDb(), T, prev_anchors=anchors_prev)
+    assert {e["type"] for e in doc["events"]} == set()   # 停牌≠断板反包，E3/E4 均不触发
+    # 对照：同一棒源未声明补尾日期（上下文缺失）→ Y 误判 broken，反包型虚发
+    fates = omc._anchor_fates(FakeDb(), T, anchors_prev, [D, Y, T], "dragonboard_live")
+    assert fates["main"]["fate_yesterday"]["status"] == "broken"
+    ev = mc.detect_tolerance(T, "main", fates["main"]["anchor"],
+                             fates["main"]["fate_today"], None)
+    assert ev is not None and ev["subtype"] == "rebound"
+
+
 # ══ P2 状态机集成（state/transition/daysInState/reference）══
 def _no_bt(monkeypatch):
     # 抬高天花板 → 无突破，隔离 E3/E4/无事件场景

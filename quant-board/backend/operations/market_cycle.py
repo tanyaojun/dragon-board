@@ -22,6 +22,7 @@ from backend.analysis.hotlist import market_cycle as mc
 from backend.analysis.hotlist.theme_leader_ammo import segment_of
 from backend.data.repositories.repository_factory import get_runtime_mongodb_database
 from backend.operations.jev_label_jiuyan import (_jiuyan_days_boards,
+                                                 bars_need_upto,
                                                  day_status_of,
                                                  jiuyan_streak_map,
                                                  trading_dates_before)
@@ -268,7 +269,24 @@ def settle_day(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID, *,
 
     prev_anchors 缺省 → 现算昨日龙一（单日运行）；回填逐日携带前一日 anchor 省重算。
     降级（THS 池缺失等）也落痕：status=degraded + reason（fail-visible，不静默跳过）。
+
+    棒源单源：锚命运日线在 bars_need_upto(date) 上下文内取棒，本地末棒滞后时线上
+    补尾，停牌/复牌判定与本地棒覆盖期同口径（未声明补尾日期时停牌锚兜底判 broken：
+    E4 反包误判、E3 漏判）。
     """
+    with bars_need_upto(date):
+        return _settle_day_inner(db, date, dataset_id, gain_fetcher=gain_fetcher,
+                                 day_change_fetcher=day_change_fetcher,
+                                 prev_anchors=prev_anchors, prev_state=prev_state,
+                                 prev_days_in_state=prev_days_in_state,
+                                 force=force, defer_reference=defer_reference)
+
+
+def _settle_day_inner(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID, *,
+                      gain_fetcher=None, day_change_fetcher=None,
+                      prev_anchors: dict | None = None, prev_state: str | None = None,
+                      prev_days_in_state: int = 0, force: bool = False,
+                      defer_reference: bool = False) -> dict:
     anchors, ameta = compute_anchor(db, date, dataset_id,
                                     gain_fetcher=gain_fetcher,
                                     day_change_fetcher=day_change_fetcher)

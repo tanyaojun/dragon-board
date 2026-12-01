@@ -584,7 +584,7 @@ def test_run_relay_index_day_writes_doc(monkeypatch):
     assert "anchorGaps" in doc and isinstance(doc["anchorGaps"], list)
     assert anchor_gaps(doc["narrative"]) == doc["anchorGaps"]
     assert doc["anchorGapsDerived"] == anchor_gaps_derived(doc["narrative"])
-    assert doc["questionSetVersion"] == "v11"
+    assert doc["questionSetVersion"] == "v12"
     # v8 市场周期融合题答案抽取 + 缺语料标记（本夹具无 market_cycle 档→True）；v10 删 cycleIntensity
     assert doc["turnQuality"] == "pending"
     assert doc["riskAhead"] == "none" and doc["cycleCorpusMissing"] is True
@@ -1594,6 +1594,81 @@ def test_leader_succession_suspended(monkeypatch):
     assert "旧龙头今日停牌跳过" in "\n".join(relay.leader_structure_lines(s))
 
 
+def _suspended_prev_leader_db():
+    boards = {
+        _D2: {"甲板块": [{"code": "600951", "name": "停", "num": "3天3板", "time": "09:30"}]},
+        _D1: {"甲板块": [{"code": "600951", "name": "停", "num": "3天3板", "time": "09:30"}]},
+        _D0: {"甲板块": [{"code": "600952", "name": "新", "num": "5天5板", "time": "09:30"}]},
+    }
+    return FakeDb({
+        "snapshot_frames": _frames([_D2, _D1, _D0]),
+        "jiuyan_action": FakeCol([_final_multi(d, boards[d]) for d in (_D2, _D1, _D0)]),
+        "snapshot_stock_rows": FakeCol([]),
+        "hotlist_jev_driver_labels": FakeCol([]),
+    })
+
+
+def _stale_local_bars(code):
+    """停牌股本地末棒止于 D-1；声明补尾日期后补入 D0 停牌伪棒（成交额≈0）。"""
+    import backend.operations.jev_label_jiuyan as label
+    base = [{"date": _D2, "high": 10.0, "close": 10.0, "amount": 1e6},
+            {"date": _D1, "high": 10.0, "close": 10.0, "amount": 1e6}]
+    if code != "600951":
+        return []
+    if label._BARS_NEED_UPTO.get() == _D0:
+        return base + [{"date": _D0, "high": 10.0, "close": 10.0, "amount": 1e-39}]
+    return base
+
+
+def test_leader_succession_stale_local_bars_needs_tail_context(monkeypatch):
+    """本地末棒落后于叙事日时，停牌旧龙头状态依赖补尾上下文：
+    relay_structure 壳内自带声明→补入停牌伪棒判 suspended；绕过壳（上下文缺失）
+    →日期超出末棒判 unknown→池权威兜底 broken，与叙事同篇矛盾。"""
+    monkeypatch.setattr(relay, "_daily_bars", _stale_local_bars)
+    db = _suspended_prev_leader_db()
+    s = relay.relay_structure(db, _D0)
+    assert s["succession"]["changed"] is True
+    assert s["succession"]["prevStatus"] == "suspended"
+    assert "旧龙头今日停牌跳过" in "\n".join(relay.leader_structure_lines(s))
+    assert "旧龙头今日断板" not in "\n".join(relay.leader_structure_lines(s))
+    # 对照：绕过壳（上下文缺失）→ 落 broken（即复现同篇矛盾路径）
+    s2 = relay._relay_structure_inner(db, _D0)
+    assert s2["succession"]["prevStatus"] == "broken"
+
+
+def test_run_relay_index_day_builds_struct_inside_bars_context(monkeypatch):
+    """run 入口经 relay_structure 壳取结构体（壳内自带补尾上下文，与叙事同棒源）。"""
+    import backend.operations.jev_label_jiuyan as label
+    seen = {}
+    real = relay.relay_structure
+
+    def spy(db, date, dataset_id=relay.DEFAULT_DATASET_ID):
+        seen["fn"] = real.__name__
+        return real(db, date, dataset_id)
+
+    def fake_dispatch(state, questions):
+        return ({"result": {"state": "Completed", "result": {
+            "model": "jev-test", "usage": {"input_tokens": 10},
+            "answers": {
+                "relay_phase": {"type": "choice", "choice": "relay_heat", "probabilities": {}},
+                "relay_momentum": {"type": "choice", "choice": "holding", "probabilities": {}},
+                "ladder_health": {"type": "choice", "choice": "pyramid", "probabilities": {}},
+                "money_effect": {"type": "choice", "choice": "strong", "probabilities": {}},
+                "relay_index": {"type": "score", "score": 6.5, "legend": list(range(11))},
+                "turn_quality": {"type": "choice", "choice": "pending", "probabilities": {}},
+                "risk_ahead": {"type": "choice", "choice": "none", "probabilities": {}},
+            }}}}, 123)
+
+    monkeypatch.setattr(relay, "relay_structure", spy)
+    monkeypatch.setattr(relay, "_dispatch_jev", fake_dispatch)
+    db = _db()
+    db.cols["snapshot_stock_rows"] = FakeCol([])
+    db.cols["hotlist_jev_sentiment"] = FakeCol([])
+    db.cols["hotlist_jev_driver_labels"] = FakeCol([])
+    run_relay_index_day(db, [_D0])
+    assert seen.get("fn") == "relay_structure", "run 必须经壳入口取结构体（补尾上下文内建）"
+
+
 def test_theme_ladder_includes_mainline_outside_top5():
     """主线板块不在家数 top5 时被强制纳入且置顶（家数多≠主线）。"""
     boards = {f"板块{i}": [{"code": f"6007{i:02d}", "name": f"S{i}", "num": "1天1板",
@@ -1669,7 +1744,7 @@ def test_relay_structure_narrative_and_doc_are_single_source(monkeypatch):
     assert "主线板块：" not in narrative
     assert "同桶隔日连板基线" not in narrative
     assert struct["mainline"].get("sustain") is not None   # 桶键结构化事实源仍在
-    assert doc["questionSetVersion"] == "v11"
+    assert doc["questionSetVersion"] == "v12"
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1799,18 +1874,51 @@ def test_relay_flow_line_money_percentile(monkeypatch):
     })
     hist = [{"date": f"2026-09-{d:02d}", "promo": 10.0 + d, "zhaban": 15 + d,
              "broken_median": -1.0 - (d % 3) * 0.5, "big": 1 + d % 4,
+             "big_share": 10 + (d % 4) * 5,
              "premium_median": -0.2 + (d % 5) * 0.1} for d in range(1, 21)]
     line = relay_flow_line(db, _D0, money_hist=hist)
     assert "钱效近20日分位（20 日）" in line
-    assert "断板中位 P" in line and "大面 P" in line and "隔日溢价 P" in line
+    assert "晋级率 P" in line and "断板中位 P" in line \
+        and "大面占比 P" in line and "隔日溢价 P" in line
+    assert "大面 P" not in line   # v12：家数分位随断板池规模放大，换占比分位
 
 
-def test_relay_flow_line_money_percentile_skipped_when_hist_short():
-    """D3 fail-visible：历史 <10 日 → 不输出分位（不伪刻度），叙事其余部分不受影响。"""
+def test_money_hist_series_big_share_matches_flow_line_caliber(monkeypatch):
+    """v12 供给：历史序列 big_share 与主行「大面占断板比」同式——分子=覆盖样本内大面、
+    分母=**全断板**（非覆盖样本）。D-1 断板 6 只：5 只有棒（4 只 ≤-5% 大面）+
+    1 只缺 D-2 棒（pct 缺不入覆盖、仍计分母）→ 4/6=67；误用覆盖分母会得 80。"""
+    bars = {
+        "600002": [{"date": _D2, "close": 10.0}, {"date": _D1, "close": 9.5}],   # -5% 大面
+        "600003": [{"date": _D2, "close": 20.0}, {"date": _D1, "close": 20.2}],  # +1%
+    }
+    yest_fillers = [{"code": f"6011{i}", "name": f"YF{i}", "num": "2天2板"} for i in range(1, 4)]
+    for s in yest_fillers:
+        bars[s["code"]] = [{"date": _D2, "close": 10.0}, {"date": _D1, "close": 9.5}]
+    # 缺 D-2 棒的断板股：有 D-1 棒判 broken，但 _close_pct 缺前棒返 None → 不入覆盖分子
+    hole = {"code": "60114", "name": "YH", "num": "2天2板"}
+    bars["60114"] = [{"date": "2026-09-25", "close": 10.0}, {"date": _D1, "close": 9.5}]
+    monkeypatch.setattr(relay, "_daily_bars", lambda code: bars.get(code, []))
+    db = FakeDb({
+        "snapshot_frames": _frames([_D2, _D1, _D0], failed_by_date={_D1: [], _D0: []}),
+        "jiuyan_action": FakeCol([_final(_D2, _STOCKS[_D2] + yest_fillers + [hole]),
+                                  _final(_D1, _STOCKS[_D1]),
+                                  _final(_D0, _STOCKS[_D0])]),
+    })
+    by_date = {r["date"]: r for r in relay._money_hist_series(db, _D0)}
+    assert by_date[_D1]["big"] == 4
+    assert by_date[_D1]["big_share"] == 67
+
+
+def test_relay_flow_line_money_percentile_no_fake_scale_when_hist_short(monkeypatch):
+    """D3 fail-visible：历史 <10 日 → 不出伪数值刻度，缺席项显「分位不可算」占位
+    （与「大面占比 分位不可算」同款风格）。"""
+    monkeypatch.setattr(relay, "_daily_bars", lambda code: [])   # 隔离本地 TDX
     hist = [{"date": f"2026-09-{d:02d}", "promo": 10.0, "zhaban": 15,
              "broken_median": -1.0, "premium_median": 0.1} for d in range(1, 4)]
     line = relay_flow_line(_db(), _D0, money_hist=hist)
-    assert "钱效近20日分位" not in line
+    assert "钱效近20日分位" in line
+    seg = line.split("钱效近20日分位", 1)[1]
+    assert "分位不可算" in seg and " P" not in seg
 
 
 def test_ladder_structure_prev_layers():
@@ -2006,7 +2114,7 @@ def test_questions_v7_criteria_revisions():
     assert "分位刻度" in QUESTIONS_RELAY["relay_index"]["instructions"]
     # 版本与题数：v10 精简+删 cycle_intensity；v11 匹配度修复（2026-11-17 用户裁决），题集 7
     from backend.analysis.hotlist.jev_relay_ammo import QUESTION_SET_VERSION_RELAY
-    assert QUESTION_SET_VERSION_RELAY == "v11"
+    assert QUESTION_SET_VERSION_RELAY == "v12"
     assert len(QUESTIONS_RELAY) == 7
 
 

@@ -22,7 +22,7 @@ def test_all_jev_lines_have_dedicated_version_stamps():
     assert jev_state.QUESTION_SET_VERSION == "v2.6"                    # 热榜情绪（日级判据删减）
     assert drv.QUESTION_SET_VERSION_DRIVER == "v4.0"                   # 个股打标+合并相位（v3.2 freshness 分界/v3.3 depth 联动判层/v4.0 驱动+买盘兑底选项，均 2026-10-22）
     assert drv.QUESTION_SET_VERSION_PHASE_BAND == "v1"                 # 相位带（复盘修复起戳）
-    assert relay.QUESTION_SET_VERSION_RELAY == "v11"                   # 连板指数（v11 匹配度修复：判据措辞三处+原料补供；阈值零变动）
+    assert relay.QUESTION_SET_VERSION_RELAY == "v12"                   # 连板指数（v12 实档核对校准：momentum/money/turn 三题措辞+大面占比供给；阈值除新增跨带线外零变动）
     assert relay.QUESTION_SET_VERSION_ZHABAN == "v1"                   # 炸板归因（已挂链）
     assert daily.QUESTION_SET_VERSION_DAILY_LINE == "v1"               # 日线一句话（复盘修复起戳）
 
@@ -217,3 +217,37 @@ def test_v11_criteria_wording_matches_corpus_supply():
     assert "高位分歧炸占比较昨日升高" in ph["divergence"]
     assert "见预注册" not in q["money_effect"]["instructions"]
     assert "占断板比" in q["money_effect"]["instructions"]
+
+
+def test_v12_calibration_criteria():
+    """v12（2026-12-01 实档核对校准，预登记 relay-v12-calibration-preregistration-20261201.md）：
+    momentum weakening/reversing 消重叠、money losing 三触发换 scale-free 分位、
+    turn_quality 亏钱侧证据放行【晋级与断板】行；题数/档位枚举/评分锚零变动。"""
+    from backend.analysis.hotlist import jev_relay_ammo as relay
+    from backend.analysis.hotlist.jev_state import SCORE_ANCHORS_10
+    q = relay.QUESTIONS_RELAY
+    assert list(q) == ["relay_index", "relay_phase", "relay_momentum", "ladder_health",
+                       "money_effect", "turn_quality", "risk_ahead"]
+    assert relay.QUESTIONS_RELAY["relay_index"]["criteria"] == list(SCORE_ANCHORS_10)
+    mo = q["relay_momentum"]
+    assert "逆转优先" in mo["instructions"]
+    assert "≥20pct" in mo["criteria"]["reversing"] and "断板中位较昨日变号" in mo["criteria"]["reversing"]
+    assert "水平带" not in mo["criteria"]["reversing"]
+    assert "未达跨带逆转条件" in mo["criteria"]["weakening"]
+    assert "尚未全面崩塌" not in mo["criteria"]["weakening"]
+    assert "未达跨带逆转条件" in mo["criteria"]["accelerating"]
+    losing = q["money_effect"]["criteria"]["losing"]
+    assert "大面家数处近20日分位高位" not in losing and "隔日溢价转负" not in losing
+    assert "大面占断板比处近20日分位高位（≥P80）" in losing
+    assert "隔日溢价处近20日分位低位（≤P20）" in losing
+    assert "晋级率处近20日分位低位（≤P20）" in losing
+    tq = q["turn_quality"]
+    ti = tq["instructions"]
+    assert "wzs/突破窗口" not in ti and "状态机" not in ti
+    assert "【晋级与断板】" in ti
+    assert "当前周期态非弱转强修复且当日无空间突破事件" in tq["criteria"]["not_in_window"]
+    # 其余四题判据 v11 原样（本轮零触碰）
+    assert "collapse > divergence > relay_heat" in q["relay_phase"]["instructions"]
+    assert "fracture > inverted > balanced" in q["ladder_health"]["instructions"]
+    assert "崩塌看1天或2天" in q["risk_ahead"]["criteria"]["high_collapse"]
+    assert "真转折" in q["turn_quality"]["criteria"]["confirmed"]

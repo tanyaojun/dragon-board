@@ -311,7 +311,8 @@ def _money_hist_series(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID,
             continue
         promoted, broken = set(stats["promoted"]), set(stats["broken"])
         row: dict[str, Any] = {"date": d, "promo": None, "zhaban": None,
-                               "broken_median": None, "big": None, "premium_median": None}
+                               "broken_median": None, "big": None, "big_share": None,
+                               "premium_median": None}
         row["promo"] = stats["rate"]
         items, found = _ths_failed_items(db, d, dataset_id)
         if found:
@@ -321,6 +322,8 @@ def _money_hist_series(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID,
             if _tdx_sample_ok(len(pcts), len(broken)):
                 row["broken_median"] = _median(pcts)
                 row["big"] = sum(1 for p in pcts if p <= -5)
+                # 占比与主行同式：分子=覆盖样本内大面、分母=全断板（部分覆盖时为下界）
+                row["big_share"] = round(row["big"] / len(broken) * 100)
         elig = sorted(promoted | broken)
         prem = [p for p in (_close_pct(c, prev, d) for c in elig) if p is not None]
         if _tdx_sample_ok(len(prem), len(elig)):
@@ -449,9 +452,13 @@ def relay_flow_line(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID,
     if money_hist is None:
         money_hist = _money_hist_series(db, date, dataset_id)
     pct_items = []
+    if rate is not None:
+        p = percentile_fraction([r.get("promo") for r in money_hist], rate)
+        pct_items.append(f"晋级率 P{round(p * 100)}" if p is not None
+                         else "晋级率 分位不可算")
     if cur_stats_ok:
         for label, cur, key in (("断板中位", cur_stats["median"], "broken_median"),
-                                ("大面", cur_stats["big"], "big")):
+                                ("大面占比", big_share, "big_share")):
             p = percentile_fraction([r.get(key) for r in money_hist], cur)
             pct_items.append(f"{label} P{round(p * 100)}" if p is not None
                              else f"{label} 分位不可算")
@@ -1054,7 +1061,14 @@ def relay_structure(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID) ->
     """板块接力链 + 龙头结构：v6 **唯一计算入口**（叙事渲染与文档落库共用，防三处漂移）。
 
     结构见预注册 §二；fail-visible：任一段不可算落 `degraded` 并写明原因，不伪造 0。
+    棒源单源：上下文内声明补尾日期，本地末棒滞后时线上补尾，停牌/复牌判定与
+    本地棒覆盖期同口径（未声明时停牌兜底判 broken，与叙事同篇矛盾）。
     """
+    with bars_need_upto(date):
+        return _relay_structure_inner(db, date, dataset_id)
+
+
+def _relay_structure_inner(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID) -> dict[str, Any]:
     axis_prev = trading_dates_before(db, date, 2, dataset_id=dataset_id)
     axis = list(axis_prev) + [date]
     dates = {"d2": axis[-3] if len(axis) >= 3 else None,
