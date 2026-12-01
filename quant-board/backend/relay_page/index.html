@@ -387,24 +387,10 @@
               <option value="last">最终额&gt;2000万</option>
               <option value="both">两者同时</option>
             </select>
-            <select id="atAccSel" title="承接度＝竞价成交额÷峰值额×100%；承接度无数据的个股仅在「无数据」档显示" onchange="AT.acceptFilter=this.value;AT.stockPage=0;atRender()">
-              <option value="">承接度 · 全部</option>
-              <option value="lt10">&lt;10%</option>
-              <option value="10_30">10%~30%</option>
-              <option value="30_60">30%~60%</option>
-              <option value="ge60">&gt;60%</option>
-              <option value="na">无数据</option>
-            </select>
-            <select id="atOpenSel" title="开盘涨幅＝09:25 开盘涨幅；无数据的个股仅在「无数据」档显示" onchange="AT.openFilter=this.value;AT.stockPage=0;atRender()">
-              <option value="">开盘涨幅 · 全部</option>
-              <option value="lt0">&lt;0%（低开）</option>
-              <option value="0_3">0%~3%</option>
-              <option value="3_6">3%~6%</option>
-              <option value="6_9">6%~9%</option>
-              <option value="ge9">≥9%</option>
-              <option value="na">无数据</option>
-            </select>
-            <select id="atLbSel" title="连板数：取连板串板数（如 3天4板→4）；无连板数据的个股显 --" onchange="AT.lbFilter=this.value;AT.stockPage=0;atRender()"></select>
+            <span class="at-dd" id="atSrcDD"></span>
+            <span class="at-dd" id="atAccDD"></span>
+            <span class="at-dd" id="atOpenDD"></span>
+            <span class="at-dd" id="atLbDD"></span>
             <button id="atClearBtn" onclick="atClearFilters()" style="display:none">清除筛选</button>
           </div>
           <div id="atLiveHead" style="display:none;align-items:center;gap:8px;margin-bottom:6px">

@@ -15,7 +15,8 @@ def html(relay_html: str, relay_js: str) -> str:
 
 
 def test_tab_filter_container_replaces_pool_only(html):
-    assert 'id="atTabFilters"' in html
+    assert 'id="atTabDD"' in html, "页签筛选容器=多选下拉"
+    assert "atDDMount('tab', 'atTabDD', '页签'" in html, "下拉开合在册（通用多选组件）"
     assert "atPoolOnly" not in html, "单页签在池勾选退役"
     assert "AT.poolOnly" not in html
 
@@ -24,7 +25,6 @@ def test_five_app_tabs_defined(html):
     for label in ("涨停委买", "撮合成交>2000w", "近期热门股", "主力净额>1000w", "竞价砸盘"):
         assert label in html, f"缺页签 {label}"
     assert "const MBL_TAB_DEFS" in html
-    assert "function atToggleTab(" in html
     assert "function atRenderTabFilters(" in html
 
 
