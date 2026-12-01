@@ -165,7 +165,13 @@ def test_source_column_and_filter_multisource(html):
     # 初始态与视图切换守卫（core.js alUi / atSetView 冻结列与提交条显隐）
     assert "hard: '', source: ''" in html, "alUi 初始结构含 source 键"
     assert "frzPin($('atStockTable'), [0, 1, 2])" in _fn(html, "atSetView")
-    assert "atPickBar" in _fn(html, "atSetView"), "切实时视图须隐藏提交条"
+    sv = _fn(html, "atSetView")
+    assert "$('atBottomBar')" in sv, "底部条绑定在册"
+    assert ("bottomBar.style.display = trial ? 'flex' : 'none'" in sv), \
+        "切实时视图须隐藏底部条"
+    bb = html.index('id="atBottomBar"')
+    assert bb < html.index('id="atPickBar"') < html.index('</div>', bb), \
+        "提交条内嵌底部条，随视图切换整条显隐"
     assert "auction-leaders/picks" in _fn(html, "atLoad"), "勾选态回读名单读口"
 
 
