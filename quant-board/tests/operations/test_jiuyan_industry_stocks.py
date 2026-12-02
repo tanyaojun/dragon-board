@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -240,6 +241,31 @@ def test_collect_stock_tree_resume_skips_done(fake_env, monkeypatch):
     monkeypatch.setattr(F, "fetch_industry_stock_tree", counting)
     out = C.collect_stock_tree(fetch_date="2026-10-25", date="2026-10-25")
     assert out["pending"] == 0 and calls == []      # 断点：全部当日成功 → 零调用
+
+
+def test_collect_stock_tree_network_error_degrades_node(fake_env, monkeypatch):
+    """网络层异常（超时/断连）按节点级失败降级，不终止整轮挂跑。"""
+    _mock_tree_fetch(monkeypatch, {"0120": {"ok": True, "root": None,
+                                            "industry": {"code": "0120", "name": "国产机器人",
+                                                         "stocks": _stocks(["600001"]),
+                                                         "invalidN": 0}}})
+
+    def boom(code, **kw):
+        if code == "0079":
+            raise requests.exceptions.ReadTimeout("read timed out")
+        return {"ok": True, "root": None,
+                "industry": {"code": code, "name": "x", "stocks": _stocks(["600002"]),
+                             "invalidN": 0}}
+
+    monkeypatch.setattr(F, "fetch_industry_stock_tree", boom)
+    out = C.collect_stock_tree(fetch_date="2026-10-25", date="2026-10-25")
+    assert out["ok"] is True                       # 部分网络失败不连坐
+    assert out["failedN"] == 1
+    assert out["failed"][0] == {"code": "0079", "name": "国产机器人",
+                                "error": "network:ReadTimeout"}
+    assert "0120" in fake_env[S.COLLECTION_INDUSTRY_STOCKS].docs   # 其余节点照常落库
+    # 失败节点不落假成功，断点续拉下一窗口补拉
+    assert "0079" not in fake_env[S.COLLECTION_INDUSTRY_STOCKS].docs
 
 
 def test_collect_stock_tree_empty_stocks_is_failure(fake_env, monkeypatch):

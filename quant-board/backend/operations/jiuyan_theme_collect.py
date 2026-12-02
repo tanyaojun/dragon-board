@@ -27,6 +27,8 @@ import json
 import logging
 import os
 import time
+
+import requests
 from datetime import datetime
 from typing import Any
 
@@ -235,13 +237,21 @@ def collect_stock_tree(*, codes: list[str] | None = None, fetch_date: str | None
     # errCode=110 连串）→ authFailed 时 force_refresh 重铸自愈续跑（限次防死循环）
     auth_refreshes = 0
     MAX_AUTH_REFRESHES = 5
+    def _fetch_node() -> dict[str, Any]:
+        # 网络层异常（超时/断连）按节点级失败返回，不终止整轮挂跑；
+        # 节点进 failed 清单与 RESULT 留痕，断点续拉在下一轮补拉。
+        try:
+            return F.fetch_industry_stock_tree(code, **kw)
+        except requests.RequestException as exc:
+            return {"ok": False, "error": f"network:{type(exc).__name__}"}
+
     for i, item in enumerate(pending, 1):
         code, name = item["code"], item.get("name") or ""
         retries = 0
         while True:
             time.sleep(INTER_CALL_DELAY_SECONDS)
             S.record_api_calls(db, fetch_date, ("industry_stock_tree",))
-            res = F.fetch_industry_stock_tree(code, **kw)
+            res = _fetch_node()
             if not res.get("rateLimited") or retries >= RATE_LIMIT_MAX_RETRIES:
                 break
             retries += 1
@@ -258,7 +268,7 @@ def collect_stock_tree(*, codes: list[str] | None = None, fetch_date: str | None
                 kw = {"session_cookie": fresh["session"], "token": fresh["token"],
                       "timestamp": fresh["timestamp"]}
                 S.record_api_calls(db, fetch_date, ("industry_stock_tree",))
-                res = F.fetch_industry_stock_tree(code, **kw)
+                res = _fetch_node()
         if not res.get("ok"):
             failed.append({"code": code, "name": name, "error": res.get("error")})
             logger.warning("[%d/%d] %s %s 失败: %s", i, len(pending), code, name,
