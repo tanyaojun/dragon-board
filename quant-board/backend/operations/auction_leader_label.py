@@ -54,6 +54,7 @@ from backend.analysis.hotlist.auction_leader_ammo import (
     auction_structure_line,
     auction_trial_line,
     auction_trial_peer_line,
+    auction_theme_library_line,
     build_auction_leader_narrative,
     build_auction_sector_narrative,
 )
@@ -295,12 +296,17 @@ def auction_seal_base_rate(db: Any, before: str,
 
 
 def _resolve_population_rows(db: Any, raw_rows: list[dict], bctx: dict,
-                             prev_date: str | None) -> list[dict]:
+                             prev_date: str | None, *,
+                             trial_rows: dict | None = None,
+                             kpl: dict | None = None) -> list[dict]:
     """注册表并集行 → 打标人群行（板籍解析 ABM 单源；名称补齐韭研股名字典）。
 
     板籍 = 主来源线索走 ABM.resolve_leader_board（T−1 涨停分组优先，miss 回退
     线索概念本身，boardSource 结构化留痕）；逐源线索分键保留（叙事口径桥：
     pushBoard=推送概念 / opportunityBoard=文章题材锚）；对比载荷 last_amount 透传。
+    线索为空且不在 T−1 分组时走 KPL 题材库兜底（kpl=ABM.build_kpl_context
+    产物；kpl_text=机会文章标题+说明文本，供四级序第②级）；kpl 字段随
+    boardMapping 落库（kplThemes/kplPickedBy/kplState/kplUpdatedAt/kplNewsOk）。
     """
     names: dict = {}
     try:
@@ -317,8 +323,21 @@ def _resolve_population_rows(db: Any, raw_rows: list[dict], bctx: dict,
         prim = primary_source(srcs)
         hints = r.get("hints") or {}
         hint = hints.get(prim)
-        res = ABM.resolve_leader_board(bctx, code, hint)
+        opp_payload = (r.get("sources") or {}).get(SOURCE_OPPORTUNITY) or {}
+        _opp_parts = [str(opp_payload.get(k) or "").strip()
+                      for k in ("title", "note")]
+        kpl_text = "；".join(p for p in _opp_parts if p) or None
+        res = ABM.resolve_leader_board(bctx, code, hint, kpl=kpl, kpl_text=kpl_text)
         push_payload = (r.get("sources") or {}).get(SOURCE_PUSH) or {}
+        bm = {"pickedBy": res["pickedBy"],
+              "candidates": res["candidates"],
+              "t1Final": res["t1Final"],
+              "t1Date": prev_date,
+              "sourceHint": hint,
+              "hintSource": prim if hint else None}
+        for k in ("kplThemes", "kplPickedBy", "kplState", "kplUpdatedAt", "kplNewsOk"):
+            if res.get(k) is not None:
+                bm[k] = res[k]
         out.append({"code": code,
                     "name": r.get("name") or names.get(code),
                     "board": res["board"],
@@ -326,12 +345,7 @@ def _resolve_population_rows(db: Any, raw_rows: list[dict], bctx: dict,
                     "selectionSources": srcs,
                     "primarySource": prim,
                     "boardSource": res["boardSource"],
-                    "boardMapping": {"pickedBy": res["pickedBy"],
-                                     "candidates": res["candidates"],
-                                     "t1Final": res["t1Final"],
-                                     "t1Date": prev_date,
-                                     "sourceHint": hint,
-                                     "hintSource": prim if hint else None},
+                    "boardMapping": bm,
                     "pushBoard": hints.get(SOURCE_PUSH),
                     "opportunityBoard": hints.get(SOURCE_OPPORTUNITY),
                     "sourcePayload": r.get("sources") or {},
@@ -583,6 +597,10 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
     _prim = row.get("primarySource") or primary_source(row.get("selectionSources"))
     _bucket_badge = badge_map().get(_prim)
     opportunity_payload = (row.get("sourcePayload") or {}).get(SOURCE_OPPORTUNITY)
+    # 题材库归属行：仅题材库兜底归属股出行（主板块+另属题材，人群构成事实）
+    _bm = row.get("boardMapping") or {}
+    theme_library_line = (auction_theme_library_line(_bm.get("kplThemes"), board)
+                          if row.get("boardSource") == ABM.SOURCE_KPL else None)
     # 2026-11-18a：涨停原因/热度排名共用条目（同源 reason_corpus，零新采集）
     reason_entries = reason_entries_for_leaders(rows, reason_corpus)
     narrative = build_auction_leader_narrative(
@@ -592,6 +610,7 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
         trial_board=(trial_strength or {}).get("board"),
         opportunity_board=row.get("opportunityBoard"),
         industry_name=(block.get("industry") or {}).get("name"),
+        theme_library_line=theme_library_line,
         source_line=selection_source_line(row.get("selectionSources")),
         opportunity_line=auction_opportunity_line(opportunity_payload,
                                                   board_hint=row.get("opportunityBoard")),
@@ -781,9 +800,13 @@ def _label_one(db, col, date: str, built: dict, *,
     answers_src = ({k: v for k, v in raw_answers.items() if isinstance(v, dict)}
                    if isinstance(raw_answers, dict) else {})
     answers, gate = apply_evidence_gate(answers_src, built.get("evidence") or {},
-                                        keys=tuple(questions),
+                                        keys=(("leader_catalyst_hardness",)
+                                              if doc_kind == DOC_KIND_LEADER
+                                              else tuple(questions)),
                                         prob_key="auction_leader_seal_today") \
         if parsed["ok"] else (answers_src, {"applied": False, "reason": None})
+    # 证据门范围：个股档只强制催化硬度题，封板/形态/
+    # 偏离依据三题交模型按竞价证据判（题材证据仅作封板题③背景）；板块档仍门两题。
     seal = answers.get("auction_leader_seal_today") or {}
     hard = answers.get("leader_catalyst_hardness") or {}
     pshape = answers.get("auction_process_shape") or {}
@@ -1139,6 +1162,30 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     prev_cross = ctx_holder["prev_cross"]
     streak_map = ctx_holder["streak_map"]
     lanes = ctx_holder["lanes"]
+    # KPL 题材库兜底上下文：纯库读零外呼；读口不可用 → 兜底跳过、kplState
+    # 留痕不阻断人群；同日主板块标签取试盘行 bk_name 首段。
+    try:
+        from backend.services.kpl_daban_archiver import load_theme_library
+        kpl_library = load_theme_library(db)
+    except Exception as exc:   # noqa: BLE001 — 读口异常折叠为不可用态
+        kpl_library = {"ok": False, "reason": f"read_error:{type(exc).__name__}"}
+    try:
+        from backend.operations import kpl_theme_store as _KTS
+        kpl_kwords = {str(n.get("kword") or "").strip()
+                      for n in _KTS.get_news_items(db, date=date,
+                                                   include_past_recent=3,
+                                                   window_days=0) if n.get("kword")}
+        kpl_news_ok = True
+    except Exception:          # noqa: BLE001 — 新闻标签读失败仅降级第③级活跃判定
+        kpl_kwords = set()
+        kpl_news_ok = False
+    kpl_ctx = ABM.build_kpl_context(
+        library=kpl_library,
+        t1_names=(bctx.get("groupN") or {}).keys(),
+        kwords=kpl_kwords,
+        labels={str(c)[-6:]: (t or {}).get("bk_name")
+                for c, t in (trial_rows or {}).items() if (t or {}).get("bk_name")},
+        news_ok=kpl_news_ok)
     forced_outside: list[str] | None = None
     # ── 人群相（多源注册表，2026-11-30 用户裁决）：手动/直播/机会并集 ──
     # C 冻结人群（2026-11-19 裁决 D3）：冻结命中 → 冻结 rows 为人群（板籍/来源/
@@ -1166,7 +1213,8 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             if outside:
                 extra_raw, extra_states = collect_population(
                     db, date, ctx=reg_ctx, codes=set(outside))
-                extra_rows = _resolve_population_rows(db, extra_raw, bctx, prev_date)
+                extra_rows = _resolve_population_rows(db, extra_raw, bctx, prev_date,
+                                          trial_rows=trial_rows, kpl=kpl_ctx)
                 population_rows = population_rows + extra_rows
                 rows = rows + extra_rows
                 selection["extendedCodes"] = outside
@@ -1185,7 +1233,8 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             if pick_codes_f:
                 mraw_f, mstates_f = collect_population(db, date, ctx=reg_ctx,
                                                        codes=set(pick_codes_f))
-                manual_rows_f = _resolve_population_rows(db, mraw_f, bctx, prev_date)
+                manual_rows_f = _resolve_population_rows(db, mraw_f, bctx, prev_date,
+                                          trial_rows=trial_rows, kpl=kpl_ctx)
                 population_rows = population_rows + manual_rows_f
                 rows = rows + manual_rows_f
                 selection["manualPicks"] = pick_codes_f
@@ -1195,7 +1244,8 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         raw_rows, source_states = collect_population(db, date, ctx=reg_ctx)
         auto_rows: list[dict] = []
         if raw_rows:
-            auto_rows = _resolve_population_rows(db, raw_rows, bctx, prev_date)
+            auto_rows = _resolve_population_rows(db, raw_rows, bctx, prev_date,
+                                      trial_rows=trial_rows, kpl=kpl_ctx)
         # 手动补投（全量跑收尾语义）：picks − auto 人群 → codes 限定收集即时入列
         # （manual 源 kind=manual 仅 codes 给出时参与；不进冻结档，单写者=pick 路由；
         # auto 源全缺席日 picks 仍独立成人群——三源之一，不因其余源缺席被吞）
@@ -1206,7 +1256,8 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         if pick_codes:
             mraw, mstates = collect_population(db, date, ctx=reg_ctx,
                                                codes=set(pick_codes))
-            manual_rows = _resolve_population_rows(db, mraw, bctx, prev_date)
+            manual_rows = _resolve_population_rows(db, mraw, bctx, prev_date,
+                                   trial_rows=trial_rows, kpl=kpl_ctx)
             selection["manualPicks"] = pick_codes
             selection["manualStates"] = mstates
         if not raw_rows and not manual_rows:

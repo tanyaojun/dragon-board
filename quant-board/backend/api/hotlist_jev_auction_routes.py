@@ -143,6 +143,10 @@ def _row_of(d: dict, sector: dict | None, with_narrative: bool,
     row = {
         "tradingDate": d.get("tradingDate"), "code": d.get("code"),
         "name": d.get("name"), "board": d.get("board"),
+        # 板籍口径留痕：boardSource（jiuyan_action_t1/push_concept/kpl_theme）
+        # 与 boardMapping（pickedBy/kpl 字段）；旧档缺 → None，前端徽章按值判
+        "boardSource": d.get("boardSource"),
+        "boardMapping": d.get("boardMapping"),
         "auctionPct": auction_pct,
         "realtimePct": realtime_pct,
         "choice": d.get("auctionSealToday"),

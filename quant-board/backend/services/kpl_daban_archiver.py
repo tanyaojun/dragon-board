@@ -691,7 +691,7 @@ def archive_theme_corpus(db: Any, snapshot: dict[str, Any], *,
 
 
 def _theme_items_from_mapping(db: Any, date: str) -> dict[str, Any]:
-    """theme_stock_mappings 集合 → theme_items 同合同构建（2026-11-17 P2 用户裁决）。
+    """theme_stock_mappings 集合 → theme_items 同合同构建（题材语料缺档兑底源）。
 
     集合 = {themeId, stockCode, stockTags, stockReason, stockHot, updatedAt}，每日
     00:30 由 longhuvip 题材 API 刷新（cli refresh-theme-mappings；独立源，不依赖
@@ -699,7 +699,7 @@ def _theme_items_from_mapping(db: Any, date: str) -> dict[str, Any]:
     ts, first_ts}}；题材名经 themes 集合 id→name（缺 → ""，不猜）；股票名取同日档
     rt/fc/zb/dt items（缺 → ""）。
     口径注：映射为日级快照（00:30 刷新），2013 推送为盘中实时——热度的盘中演进
-    不在此源覆盖（README §3.6 P2）。集合空/读失败 → ok=False（fail-visible）。"""
+    不在此源覆盖。集合空/读失败 → ok=False，不伪装空语料。"""
     try:
         mapping = list(db["theme_stock_mappings"].find({}))
         themes_rows = list(db["themes"].find({}))
@@ -758,9 +758,9 @@ def load_theme_corpus(db: Any, date: str) -> dict[str, Any]:
     """2013 题材库热度语料读口（jev 投喂原料）：{ok, date, items, count, ts, archived_at}。
 
     fail-visible：「日档不存在」（no_archive）与「日档在但语料未落库」（no_theme_corpus，
-    该日 collector 未开 2013 订阅或盘中未运行）严格分开，不伪装空语料。
-    2026-11-17 P2 裁决（用户）：池级 2013 订阅收敛后，题材语料改由
-    theme_stock_mappings 映射集供（corpus_source=theme_stock_mappings，日级快照）。
+    2013 订阅未开或盘中未到流）严格分开，不伪装空语料。题材语料以 2013 推送日档
+    为源（盘中实时热度）；缺档走 theme_stock_mappings 映射集兑底（日级快照，
+    热度盘中演进不覆盖）。
     """
     row = db[_COLLECTION].find_one({"_id": date})
     if row and (row.get("theme_items") or []):
@@ -774,14 +774,67 @@ def load_theme_corpus(db: Any, date: str) -> dict[str, Any]:
         return {"ok": True, "source": "theme_stock_mappings", "lane": _THEME_LANE,
                 "date": date, "items": fb["items"], "count": len(fb["items"]),
                 "ts": fb.get("ts"), "corpus_source": "theme_stock_mappings",
-                "note": "2013 池级订阅已收敛（P2）：题材语料改由 theme_stock_mappings 供（日级快照 00:30 刷新）"}
+                "note": "2013 题材库语料未落库，题材语料由 theme_stock_mappings 日级快照供（00:30 刷新）"}
     if not row:
         return {"ok": False, "degraded": True, "reason": "no_archive",
                 "date": date, "lane": _THEME_LANE, "mapping_reason": fb.get("reason")}
     return {"ok": False, "degraded": True, "reason": "no_theme_corpus",
             "date": date, "lane": _THEME_LANE, "item_n": 0,
             "mapping_reason": fb.get("reason"),
-            "note": "日档存在但 2013 题材库语料未落库且映射兑底不可用（KPL_THEME_SUBS=0 时预期走映射）"}
+            "note": "日档存在但 2013 题材库语料未落库且映射兑底不可用（2013 订阅未开或盘中未到流时预期走映射）"}
+
+
+def load_theme_library(db: Any) -> dict[str, Any]:
+    """KPL 题材库全库读口（`theme_stock_mappings` × `themes`；纯库读零外呼）。
+
+    板块归属 KPL 兜底专用读口，与题材语料读口 `load_theme_corpus`
+    消费合同独立：返回 {ok, updatedAt, stockThemes: {code6: [题材名…名称升序]},
+    themeMembers: {题材名: 去重成员数}, skippedUnnamed, reason}；题材 id 无名
+    （themes 集合缺档）条目跳过并计数；重复 (题材, 股) 映射行按一行计；
+    有名题材映射全部缺股码 → no_stock_code，无任何有名题材 → no_named_theme；
+    集合空/读失败 → ok=False 带原因，不抛异常，调用方照常走归属缺失路径。
+    """
+    try:
+        mapping = list(db["theme_stock_mappings"].find({}))
+        themes_rows = list(db["themes"].find({}))
+    except Exception as exc:      # noqa: BLE001 读失败如实降级，不阻断人群
+        return {"ok": False, "reason": f"read_error:{type(exc).__name__}"}
+    if not mapping:
+        return {"ok": False, "reason": "no_theme_mapping"}
+    names: dict[str, str] = {}
+    for t in themes_rows:
+        tid = str((t or {}).get("id") or "").strip()
+        nm = str((t or {}).get("name") or "").strip()
+        if tid and nm:
+            names[tid] = nm
+    stock: dict[str, list[str]] = {}
+    members: dict[str, int] = {}
+    skipped = 0
+    named_n = 0
+    seen: set[tuple[str, str]] = set()
+    for m in mapping:
+        nm = names.get(str((m or {}).get("themeId") or "").strip(), "")
+        if not nm:
+            skipped += 1
+            continue
+        named_n += 1
+        code = str((m or {}).get("stockCode") or "").strip()[-6:]
+        if not code:
+            continue
+        key = (nm, code)
+        if key in seen:
+            continue
+        seen.add(key)
+        members[nm] = members.get(nm, 0) + 1
+        lst = stock.setdefault(code, [])
+        if nm not in lst:
+            lst.append(nm)
+    stock = {c: sorted(v) for c, v in stock.items()}
+    updated = max((str((m or {}).get("updatedAt") or "") for m in mapping), default="")
+    return {"ok": bool(stock), "updatedAt": updated, "stockThemes": stock,
+            "themeMembers": members, "skippedUnnamed": skipped,
+            "reason": (None if stock else
+                       ("no_stock_code" if named_n else "no_named_theme"))}
 
 
 # ── 2112 上榜预测 / 3004-3101 实时龙虎榜语料通道（2026-11-11 ③）────────────

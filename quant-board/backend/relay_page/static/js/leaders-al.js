@@ -551,6 +551,11 @@ function alRowHtml(r, f) {
     '</td>' +
     '<td>' +
     esc(r.board || '未归属') +
+    (r.boardSource === 'kpl_theme'
+      ? ' ' + ((r.boardMapping || {}).pickedBy === 'kpl_theme_fallback'
+        ? badge('KPL', 'b-blue', '板块归属＝KPL题材库兜底（昨日涨停分组与来源线索均未命中）')
+        : badge('KPL', 'b-gray', '题材库兜底未解析（该股无题材映射或题材库读口不可用）'))
+      : '') +
     '</td>' +
     '<td class="num" title="连板状态（KPL 竞价通道；带「昨」为昨日口径）">' +
     esc(lbTxt) +
@@ -664,6 +669,13 @@ function alCopy(what, ev) {
   )
   copyText(txt, ev.currentTarget)
 }
+// 证据门原因标签：industry_tree_unmapped 且无板块＝旧口径误标，实为归属缺失；
+// 仅显示层映射不改库；其余照 TL_GATE_CN。
+function alGateLabel(r) {
+  const reason = (r.gate || {}).reason
+  if (reason === 'industry_tree_unmapped' && !r.board) return '板块归属缺失'
+  return TL_GATE_CN[reason] || reason || '-'
+}
 function alDetailHtml(r) {
   const ui = STATE.alUi
   const mode = ui.mode || 'detail'
@@ -750,7 +762,7 @@ function alDetailHtml(r) {
     '</div></div>' +
     (gated
       ? '<div><div class="k">证据门</div><div class="v" style="color:#a16207">' +
-        esc(TL_GATE_CN[(r.gate || {}).reason] || (r.gate || {}).reason || '-') +
+        esc(alGateLabel(r)) +
         '</div></div>'
       : '') +
     (r.errorCode

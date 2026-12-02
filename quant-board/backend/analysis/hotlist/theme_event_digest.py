@@ -1186,7 +1186,9 @@ def build_theme_evidence_block(db, *, board_name: str, date: str,
     if not include_l2:
         pass
     elif snap is None:
-        lines.append(f"板内解析：当日无「{board_name}」板块分组")
+        # 空板块名（归属缺失股）不出空名占位行：整段缺席，结构化字段留痕
+        if str(board_name or "").strip():
+            lines.append(f"板内解析：当日无「{board_name}」板块分组")
     else:
         board_stocks_n = snap["count"]
         stocks = snap["stocks"]
@@ -1230,16 +1232,21 @@ def build_theme_evidence_block(db, *, board_name: str, date: str,
     has_content = bool((node or {}).get("content")) and not _is_stub_content(node)
     missing_reason = None
     if include_l2:
-        # v4 口径：L3（产业树/KPL 事件·新闻·日历）与 L2（板内解析）**均无**可用证据才缺——
-        # 缺一层 ≠ 无证据（§4.0）。催化陈旧仍不算缺失（stale 是证据）。
-        l3_evidence = bool((match.get("matched") and has_content) or ev_hits
-                           or news_hits or cal_hits)
-        if not board_resolved and not (ev_hits or news_hits):
-            if not state.get("ok"):
-                missing_reason = "corpus_not_collected"
-            elif not l3_evidence:
-                missing_reason = ("industry_tree_unmapped" if not match.get("matched")
-                                  else "no_content_no_event")
+        # 板块归属缺失（空名）独立原因：不在 T−1 涨停分组、来源线索为空且
+        # 题材库无映射，名键证据层无从取数，不得并入「产业树未映射」。
+        if not str(board_name or "").strip():
+            missing_reason = "board_unresolved"
+        else:
+            # v4 口径：L3（产业树/KPL 事件·新闻·日历）与 L2（板内解析）**均无**可用证据才缺——
+            # 缺一层 ≠ 无证据（§4.0）。催化陈旧仍不算缺失（stale 是证据）。
+            l3_evidence = bool((match.get("matched") and has_content) or ev_hits
+                               or news_hits or cal_hits)
+            if not board_resolved and not (ev_hits or news_hits):
+                if not state.get("ok"):
+                    missing_reason = "corpus_not_collected"
+                elif not l3_evidence:
+                    missing_reason = ("industry_tree_unmapped" if not match.get("matched")
+                                      else "no_content_no_event")
     else:
         # relay 兼容口径（relay 不消费缺失标志，仅为形状稳定保留 v2 语义）
         if not state.get("ok"):

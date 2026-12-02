@@ -55,3 +55,7 @@
 - 测试全 mock（红线 7）：roster 排名、新叙事行、vA7 题面冻结、_label_one 字段、读口投影、投影旧档回退。
 - `--dry-run` 重放 2026-11-27 000889：逐行核对新叙事（零 jev 调用）。
 - 全量 `tests/hotlist + tests/operations + tests/api + backend/services/__tests__` 绿。
+
+## 7. 后续换代指针
+
+- vA8（2026-12-02，证据门收窄 + KPL 题材库兑底板块归属）：`auction-leader-vA8-kpl-theme-fallback-preregistration-20261202.md`；归因见 `auction-leader-insufficient-evidence-attribution-20261202.md`。

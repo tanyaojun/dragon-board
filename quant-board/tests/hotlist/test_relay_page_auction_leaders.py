@@ -121,9 +121,11 @@ def test_choice_cn_and_midpoints(html):
 
 def test_status_bar_routing_and_nits(html):
     """2026-11-13 裁决 + review nits：报错收状态栏 / 页码重置 / 门中文 / 重跑预算披露。"""
-    # 2026-12-02 区间改相位局部：页码重置在各自清除筛选（alClear 对象字面量 page: 1）
+    # 2026-12-02 页码重置在各自清除筛选（alClear 对象字面量 page: 1）
     assert "page: 1" in _fn(html, "alClear")
-    assert "TL_GATE_CN" in _fn(html, "alDetailHtml")
+    # vA8：证据门标签抽到 alGateLabel（历史档显示层映射板块归属缺失），alDetailHtml 调它
+    assert "alGateLabel(r)" in _fn(html, "alDetailHtml")
+    assert "TL_GATE_CN" in _fn(html, "alGateLabel")
     # 2026-11-30 裁决：重跑=1 次 jev 调用（ok 板块档不再连带重判），披露冻结语义
     assert "1 次 jev 调用" in _fn(html, "alRerun"), "confirm 须披露冻结语义与预算"
     assert "2 次 jev 调用" not in _fn(html, "alRerun")
@@ -361,3 +363,15 @@ def test_tencent_open_supplement_disclosure_20261120(html):
     # a435f0e1 后 SRC 映射 wording=腾讯开盘价补充；页头计数=腾讯补 N
     assert "tencent_open:'腾讯开盘价补充'" in html and "腾讯补 " in html
     assert "open0925SupN" in html
+
+
+def test_board_source_chip_and_gate_label_wiring(html):
+    """题材库兜底股板名带 KPL 徽章（兜底未解析股灰徽章区分）；证据门标签历史档
+    显示层映射（industry_tree_unmapped + 无板块 → 板块归属缺失）。"""
+    assert "r.boardSource === 'kpl_theme'" in html
+    assert "pickedBy === 'kpl_theme_fallback'" in html
+    assert "b-gray" in html
+    assert "boardSource" in _fn(html, "alRowHtml")
+    fn = _fn(html, "alGateLabel")
+    assert "industry_tree_unmapped" in fn and "板块归属缺失" in fn
+    assert "board_unresolved: '板块归属缺失'" in html

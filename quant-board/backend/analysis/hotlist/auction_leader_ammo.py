@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
-"""竞价龙头链 vA4 题集 + 叙事行（预登记 auction-leader-vA2-preregistration-20261114，
-基线 vA1）。选龙人群=多源注册表并集（2026-11-30 用户裁决：手动/直播/机会三源
+"""竞价龙头链题集 + 叙事行。选龙人群=多源注册表并集（2026-11-30 用户裁决：手动/直播/机会三源
 共存、选股源注册表见 auction_selection_sources；硬编码资格门链退役——
 2026-11-15 试盘强度源、2026-11-28 推送源退出选股、韭研龙序源均转历史档）；
 身位题措辞「同板推送股」→「同板入选股」（B5 换代）。
@@ -28,8 +27,8 @@ from backend.analysis.hotlist.theme_leader_ammo import (
     _questions_hash,
 )
 
-QUESTION_SET_VERSION_AUCTION_LEADER = "vA7"   # 2026-11-28 过程形态换代（预登记 auction-leader-vA7-process-shape-seat-retirement-20261128，用户裁决）：身位题退役（85 份已结算档 core/contested 差 4.6pp 且必引证据 0 在场）、trial_settlement_pattern 换 auction_process_shape（一字/非一字 72%/48% 主轴保留、时点轴退役）、封板题竞昨比改正+催化升档确证删除（soft_meme 73%>hard_fact 36% 反直觉）+偏离依据结构化小题 seal_deviation_basis。前版 vA6 = f945412269fd（跨代不可比）
-AMMO_VERSION_AUCTION_LEADER = "2026-11-30b"   # 多源选股换代（预登记 auction-leader-multi-source-selection-preregistration-20261130，用户裁决）：入选来源行（主来源徽章）+盘前机会早知道行（文章标题/时点/题材锚/个股说明）+基础率锚按主来源分桶（行带来源徽章）+口径桥增机会概念；「竞价强度入选」行随资格门链退役删除。前版 2026-11-30a = 盘前机会早知道栏目节接入（题材证据块 include_article 可选节，窗口/匹配口径同快讯，题面 hash 不动）。再前 2026-11-28b = B2 竞价事实行整理：试盘行只留委买额轨迹（成交/换手归竞价行单一事实源）+过程事实行按维度分组并给首帧→撮合差读数+板块归属行口径桥（推送概念/试盘板块/产业树各轨异名才出）。更前 2026-11-28a = vA7 同批：同板试盘对比行（板内排位单源）+当日涨跌幅限制行+试盘行「撮合涨幅」正名（值自 2026-11-18c 起源=MBL 撮合冻结）+竞价链金额刻度统一（≥1亿 亿/否则 万，消 652万→0.07亿 误导）。最早 2026-11-19a = 竞价三字段单一投影层
+QUESTION_SET_VERSION_AUCTION_LEADER = "vA8"   # 2026-12-02 证据门收窄换代（预登记 auction-leader-vA8-kpl-theme-fallback-preregistration-20261202，用户裁决）：封板题④「三层题材证据缺失判 insufficient」改为「竞价三类证据行全部缺席判 insufficient，题材证据缺席不是 insufficient 理由」（题材证据仅作③背景，与门控收窄同口径；程序门只强制催化硬度题）；板块归属增 KPL 题材库兜底（叙事新增题材库归属行，题面不变）。前版 vA7 = 2026-11-28 过程形态换代（预登记 auction-leader-vA7-process-shape-seat-retirement-20261128，用户裁决）：身位题退役（85 份已结算档 core/contested 差 4.6pp 且必引证据 0 在场）、trial_settlement_pattern 换 auction_process_shape（一字/非一字 72%/48% 主轴保留、时点轴退役）、封板题竞昨比改正+催化升档确证删除（soft_meme 73%>hard_fact 36% 反直觉）+偏离依据结构化小题 seal_deviation_basis。前版 vA6 = f945412269fd（跨代不可比）
+AMMO_VERSION_AUCTION_LEADER = "2026-12-02a"   # KPL 题材库兜底归属换代（预登记 auction-leader-vA8-kpl-theme-fallback-preregistration-20261202，用户裁决）：题材库归属行（仅题材库兜底归属股：主板块+另属题材清单，板内解析/产业树各轨归位不变）。前版 2026-11-30b = 多源选股换代（预登记 auction-leader-multi-source-selection-preregistration-20261130，用户裁决）：入选来源行（主来源徽章）+盘前机会早知道行（文章标题/时点/题材锚/个股说明）+基础率锚按主来源分桶（行带来源徽章）+口径桥增机会概念；「竞价强度入选」行随资格门链退役删除。再前 2026-11-30a = 盘前机会早知道栏目节接入（题材证据块 include_article 可选节，窗口/匹配口径同快讯，题面 hash 不动）。更前 2026-11-28b = B2 竞价事实行整理：试盘行只留委买额轨迹（成交/换手归竞价行单一事实源）+过程事实行按维度分组并给首帧→撮合差读数+板块归属行口径桥（推送概念/试盘板块/产业树各轨异名才出）。最早 2026-11-19a = 竞价三字段单一投影层
 
 # 板块级子集（原文复用 v17，一字不改）
 AUCTION_SECTOR_QUESTIONS = ("theme_speculation_depth", "theme_continuation")
@@ -60,8 +59,8 @@ QUESTIONS_AUCTION_LEADER = {
                         "结构事实（连板高度/首封时点/昨日封板与否）与涨停基因行（历史"
                         "打板画像）只作背景佐证——催化硬度与当日封板在已结算样本上无"
                         "稳定同向关系，不得以催化硬度或身位类结构特征升降档；④缺失门："
-                        "三层证据（产业树/题材事件·新闻/板内解析）同时缺失判 "
-                        "insufficient，不得用结构特征硬填空档。",
+                        "竞价行、竞价试盘行、竞价过程事实行全部缺席判 insufficient；"
+                        "题材证据缺席不是 insufficient 的理由，不得用结构特征硬填空档。",
         "criteria": {
             "high_ge65": "高概率≥65%：竞价放量高开且净额为正（承接强），或硬一字"
                          "（撮合≈限价且成交/换手为零、涨停委买额成封队）；同板试盘"
@@ -72,8 +71,9 @@ QUESTIONS_AUCTION_LEADER = {
                          "试盘对比全面落后且无独立承接证据",
             "verylow_lt25": "很低<25%：竞价大幅低开+净额大幅流出，且题材退潮（板块判定"
                             "=退潮期/临近结束）或昨日断板今日无承接",
-            "insufficient": "证据不足：三层证据（产业树/题材事件·新闻/板内解析）同时"
-                            "缺失；锚行缺席本身不是 insufficient 理由",
+            "insufficient": "证据不足：竞价行、竞价试盘行、竞价过程事实行全部缺席；"
+                            "题材证据缺席不是 insufficient 的理由；锚行缺席本身不是 "
+                            "insufficient 理由",
         },
     },
     # 方向解耦（vA3 裁决保留）：负面硬事实按硬事实计档，本题只判「有多可证实」不判方向。
@@ -456,6 +456,31 @@ def auction_trial_line(trial: dict | None) -> str | None:
     return head + "：" + body
 
 
+def auction_theme_library_line(themes: list | None, primary: str | None = None) -> str | None:
+    """KPL 题材库归属行（仅题材库兜底归属股出行；纯人群构成事实）。
+
+    themes = 该股题材库映射题材名全集（映射原序）；primary = 主板块名（板块归属
+    行已出示，不在另属重复）；另属最多列 6 个，余量以「等 N 个题材」计数披露。
+    全空 → None（整行缺席）。"""
+    names: list[str] = []
+    for t in (themes or []):
+        s = str(t or "").strip()
+        if s and s not in names:
+            names.append(s)
+    if not names:
+        return None
+    prim = str(primary or "").strip()
+    head = prim if prim in names else names[0]
+    others = [t for t in names if t != head]
+    seg = f"题材库归属：{head}"
+    if others:
+        body = "、".join(others[:6])
+        if len(others) > 6:
+            body += f" 等 {len(others)} 个题材"
+        seg += "；另属：" + body
+    return seg
+
+
 def auction_opportunity_line(payload: dict | None,
                              board_hint: str | None = None) -> str | None:
     """盘前机会早知道行（机会源入选股专属；纯数据事实）。
@@ -571,6 +596,7 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
                                    trial_board: str | None = None,
                                    opportunity_board: str | None = None,
                                    industry_name: str | None = None,
+                                   theme_library_line: str | None = None,
                                    evidence_block: str) -> str:
     """个股级晨间叙事（顺序固定，便于逐字复现与回归比对）。
 
@@ -599,6 +625,8 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
         if bridges:
             belong += f"（{'；'.join(bridges)}）"
         lines.append(belong)
+    if theme_library_line:
+        lines.append(theme_library_line)
     for ln in (source_line, push_line, opportunity_line, limit_line, trial_line,
                bidding_series_line, peer_line, bid_line, structure, ladder_line,
                base_rate, sector_judgment, theme_heat_line, gene_line, reason_line,

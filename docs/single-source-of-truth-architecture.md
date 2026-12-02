@@ -39,6 +39,7 @@
 | 9 | 题材热度 heat | `theme/ThemeHeatFeed.ts` 消费 `/api/themes/heat` | `analysis/theme/heat.py:8`（题材人气聚合） | ✅ 后端唯一 | 后端 | —（互补领域） |
 | 10 | 题材因子原料（breadth/crowding/fund）后端内双管线 | —（纯后端域） | `analysis/theme/heat.py`（瞬时口径，喂 v12 六维合成分）vs `analysis/theme/rotation/factors.py`（robust-z 口径，喂 rotationScore/rotationState） | ⚠️ 后端内双管线（2026-09-27 登记） | rotation 引擎（2026-09-27 因子口径收敛批裁决方向，终判归 Phase 4 先验通道 ablation） | `2026-09-27-factor-marginal-findings.md` §4 + `2026-09-27-themetrend-factor-convergence-design.md` §2.2：胜者占先验通道，败者降级诊断字段；heat.py 侧保留兼容展示、退役路径随裁决 |
 | 11 | 热榜情绪档位判定 | HotlistEmotionPanel 只读展示两轨结论（不自算） | 规则轨道 `analysis/hotlist/sentiment.py` vs jev 轨道 `services/jev/jev_sentiment_compute.py`（2026-10-08 登记） | 🔵 保留面（并列观察者） | **未定（无预设权威）**：两轨从未进入回测验证，golden 不当 ground truth（2026-10-08 用户裁决）；裁决方式=用户在面板盘中对照论证，采用后另立收敛立项 | `quant-board/docs/hotlist-jev/hotlist-jev-emotion-observe-design.md`：jev 轨道纯原始证据（零规则输出）落 `hotlist_jev_sentiment`，只展示不回写不进信号；前端并列展示供论证 |
+| 12 | 竞价龙头板块归属 | —（纯后端域） | 兜底序：T−1 涨停分组（`jiuyan_action_t1`）→ 来源线索（`push_concept`）→ KPL 题材库主题材（`kpl_theme`，`auction_board_map.resolve_kpl_primary` 四级序，2026-12-02 登记） | 🔵 保留面（同域兑底序，非双源） | 韭研涨停分组名（证据层单一口径，2026-11-13 用户裁决不变）；KPL 题材库仅在前两级皆空时供主板块，`kplState`/`kplPickedBy` 逐股留痕 | `quant-board/docs/hotlist-jev/auction-leader-vA8-kpl-theme-fallback-preregistration-20261202.md`；韭研/KPL 分工评估见 `auction-leader-insufficient-evidence-attribution-20261202.md` |
 
 补注：
 
@@ -50,6 +51,7 @@
 
 - **实时行情 WS 链**（python-bridge → 前端）：秒级渲染时效 vs 研究链批量用途不同；market_proxy HTTP 作为兜底与采集源，两者同源不同链，长期保留。
 - **降级只读观察面**：后端 8000 不可用时前端回退（如热榜合并池），必须 provenance 打标 + 注脚如实透出 + 恢复后切回权威源（09-21 池源替换实现即为范式）。
+- **竞价龙头板块归属兑底序**（2026-12-02 登记，表 #12）：韭研涨停分组名仍是证据层权威口径；KPL 题材库仅作前两级皆空时的主板块兑底（非并列第二权威），逐股 `kplPickedBy`/`kplState` 结构化留痕可审计。
 - 保留面新增必须登记本表并说明用途差异理由；「临时先在前端算一版」不是保留面。
 
 ## 5. 收敛路线图

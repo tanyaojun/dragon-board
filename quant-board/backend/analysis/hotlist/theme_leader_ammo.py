@@ -786,6 +786,8 @@ GATE_REASON_LABELS = {
     "board_unmapped": "板块未映射（产业树无同名/包含节点，不代表无催化）",
     "industry_tree_unmapped": "产业树未映射且题材事件/板内解析均无可用证据",
     "no_content_no_event": "已映射但正文为空且无可用事件",
+    # 板块归属缺失独立原因（不在 T−1 涨停分组、来源线索为空且题材库无映射）
+    "board_unresolved": "板块归属缺失",
 }
 
 

@@ -1595,3 +1595,38 @@ def test_regulatory_lane_partial_endpoint_failure_still_writes(monkeypatch):
     assert row["reg_states"]["severe"]["ok"] is False
     assert row["reg_groups"]["today"] is None      # 缺失≠真零
     assert row["reg_groups"]["monitor_current"]   # 成功组照落
+
+
+def test_load_theme_library_reads_mappings_and_counts_members():
+    """KPL 题材库全库读口（板块归属兜底专用，与 load_theme_corpus 合同独立）。"""
+    from backend.services.kpl_daban_archiver import load_theme_library
+    db = _FakeDb()
+    # 空映射集 → fail-visible 不伪装
+    r = load_theme_library(db)
+    assert r["ok"] is False and r["reason"] == "no_theme_mapping"
+    db["themes"].rows["t1"] = {"id": "111", "name": "稀土永磁"}
+    db["themes"].rows["t2"] = {"id": "222", "name": "涨价概念"}
+    for i, (tid, code, upd) in enumerate([
+            ("111", "600520", "2026-11-13 00:30:00.419000"),
+            ("100", "600520", "2026-11-13 00:31:00.000000"),   # 无名题材 → 跳过计数
+            ("222", "600520", "2026-11-13 00:30:00.419000"),
+            ("111", "600521", "2026-11-13 00:30:00.419000"),
+            ("111", "600520", "2026-11-13 00:30:00.419000")]):   # 重复 (题材,股) 行按一行计
+        db["theme_stock_mappings"].rows[f"m{i}"] = {
+            "themeId": tid, "stockCode": code, "stockTags": "[]",
+            "stockReason": "", "stockHot": 5, "updatedAt": upd}
+    r = load_theme_library(db)
+    assert r["ok"] is True
+    assert r["skippedUnnamed"] == 1
+    assert r["updatedAt"] == "2026-11-13 00:31:00.000000"
+    assert sorted(r["stockThemes"]["600520"]) == ["涨价概念", "稀土永磁"]
+    assert r["stockThemes"]["600521"] == ["稀土永磁"]
+    assert r["themeMembers"] == {"稀土永磁": 2, "涨价概念": 1}
+    # 有名映射全部缺股码 → no_stock_code（与无名题材原因分开留痕）
+    db2 = _FakeDb()
+    db2["themes"].rows["t9"] = {"id": "999", "name": "稀土永磁"}
+    db2["theme_stock_mappings"].rows["m0"] = {
+        "themeId": "999", "stockCode": "  ", "stockTags": "[]",
+        "stockReason": "", "stockHot": 5, "updatedAt": "2026-11-13 00:30:00"}
+    r2 = load_theme_library(db2)
+    assert r2["ok"] is False and r2["reason"] == "no_stock_code"

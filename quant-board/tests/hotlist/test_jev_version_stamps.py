@@ -144,9 +144,9 @@ def test_auction_leader_vA5_dedicated_stamps():
     import inspect
     from backend.analysis.hotlist import auction_leader_ammo as al
     from backend.operations import auction_leader_label as ops
-    assert al.QUESTION_SET_VERSION_AUCTION_LEADER == "vA7"
-    assert al.AMMO_VERSION_AUCTION_LEADER == "2026-11-30b"   # 多源选股换代（入选来源行 + 盘前机会早知道行 + 基础率锚按主来源分桶 + 口径桥机会概念）；前版 2026-11-30a = 盘前机会早知道栏目节接入（题材证据块第 3 源，hash 不动）；再前 2026-11-28b = B2 竞价事实行整理（试盘行收窄 + 过程事实行分组差读数 + 归属口径桥）；更前 2026-11-28a = vA7 同批（同板试盘对比行 + 涨跌幅限制行 + 撮合涨幅正名 + 金额刻度统一）
-    assert al.QUESTION_SET_HASH_AUCTION_LEADER == "6a02fc6fcf53"   # vA7（过程形态换代 + 身位题退役 + 偏离依据小题）；前代 f945412269fd = vA6 / fb671c8f0223 = vA5（跨代不可比）
+    assert al.QUESTION_SET_VERSION_AUCTION_LEADER == "vA8"
+    assert al.AMMO_VERSION_AUCTION_LEADER == "2026-12-02a"   # KPL 题材库兑底换代（题材库归属行，仅兑底归属股）；前版 2026-11-30b = 多源选股换代（入选来源行 + 盘前机会早知道行 + 基础率锚按主来源分桶 + 口径桥机会概念）；再前 2026-11-28b = B2 竞价事实行整理（试盘行收窄 + 过程事实行分组差读数 + 归属口径桥）；更前 2026-11-28a = vA7 同批（同板试盘对比行 + 涨跌幅限制行 + 撮合涨幅正名 + 金额刻度统一）
+    assert al.QUESTION_SET_HASH_AUCTION_LEADER == "bc993bb9957f"   # vA8（封板题④改竞价三类证据行缺失门）；前代 6a02fc6fcf53 = vA7 / f945412269fd = vA6 / fb671c8f0223 = vA5（跨代不可比）
     assert al.QUESTION_SET_HASH_AUCTION_LEADER == al._questions_hash(al.QUESTIONS_AUCTION_LEADER)
     # vA7 题目结构：个股 4 题（身位题退役，过程形态+偏离依据进场）
     assert al.AUCTION_LEADER_QUESTIONS == (
@@ -168,6 +168,9 @@ def test_auction_leader_vA5_dedicated_stamps():
     assert "竞价成交量/昨日成交量×100" in seal["instructions"], "vA7 竞昨比量口径与代码一致"
     assert "同板试盘对比" in seal["instructions"], "vA7 同板试盘对比行进判据源"
     assert "涨停基因行" in seal["instructions"], "B3 基因行接为消费（背景佐证）"
+    # vA8：缺失门改竞价三类证据行（题材证据缺席不是 insufficient 理由，与门控收窄同口径）
+    assert "竞价行、竞价试盘行、竞价过程事实行全部缺席" in seal["instructions"]
+    assert "三层证据（产业树/题材事件·新闻/板内解析）同时缺失" not in seal["instructions"]
     ah = al.QUESTIONS_AUCTION_LEADER["leader_catalyst_hardness"]
     assert "爆发原因行" not in ah["instructions"] and "打标交叉行" not in ah["instructions"].split("③")[0], \
         "B5 证据清单收窄（竞价叙事无此两行，防悬空引用）"

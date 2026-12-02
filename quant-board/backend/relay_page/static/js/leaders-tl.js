@@ -307,7 +307,7 @@ const TL_CHOICE_RANGE = { high_ge65: '≥65%', mid_45_65: '45-65%', low_25_45: '
                           verylow_lt25: '<25%' };
 const TL_GATE_CN = { board_unmapped: '板块未归属', industry_tree_unmapped: '产业库未收录',
                      corpus_not_collected: '当日数据未采集', no_content_no_event: '无公告正文且无事件',
-                     not_a_theme_bucket: '非题材板块' };
+                     not_a_theme_bucket: '非题材板块', board_unresolved: '板块归属缺失' };
 const TL_STAGE_CN = { new_today: '今日新增', ongoing: '持续发酵', stale: '陈旧', none: '无催化',
                       insufficient: '证据不足' };
 const TL_DEPTH_CN = { igniting: '启动期', fermenting: '发酵期', climax: '高潮期', ebbing: '退潮期',

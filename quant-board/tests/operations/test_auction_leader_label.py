@@ -168,7 +168,7 @@ def env(monkeypatch):
     monkeypatch.setattr(L, "_acquire_run_lock", lambda: _FakeLock())
     # ABM 解析默认命中 T−1 分组（t1_group → ABM 口径 → 板块 doc 照建）
     monkeypatch.setattr(L.ABM, "resolve_leader_board",
-                        lambda ctx, code, push_board: {
+                        lambda ctx, code, push_board, kpl=None, kpl_text=None: {
                             "board": push_board, "boardSource": "jiuyan_action_t1",
                             "pickedBy": "t1_group", "pushBoard": push_board,
                             "candidates": ([{"name": push_board, "n": 1}]
@@ -275,7 +275,7 @@ def test_fire_writes_docs_and_idempotent(env):
     sector = col.docs[f"{DATE}:board:机器人"]
     assert leader["docKind"] == "leader" and leader["status"] == "ok"
     assert leader["auctionSealToday"] == "mid_45_65"
-    assert leader["questionSetVersion"] == "vA7"
+    assert leader["questionSetVersion"] == "vA8"
     assert leader["outcomeSealedToday"] is None
     assert "竞价看龙头推送（09:15 试盘价）：" in leader["narrative"]
     assert sector["docKind"] == "sector"
@@ -612,7 +612,8 @@ def test_sealed_prev_caliber():
 
 
 def test_gate_forces_seal_probabilities(env, monkeypatch):
-    """review minor：证据门强制 insufficient 时封板题概率分布与 gate 元数据不失真。"""
+    """vA8 门控收窄后：强制机制落在催化硬度题（choice=insufficient + gate 元数据
+    不失真）；封板题不再强制（模型原档与概率分布原样保留）。"""
     db, calls = env
     from backend.analysis.hotlist.theme_leader_ammo import apply_evidence_gate as real_gate
     monkeypatch.setattr(L, "apply_evidence_gate", real_gate)
@@ -623,11 +624,18 @@ def test_gate_forces_seal_probabilities(env, monkeypatch):
                                          "evidenceMissingReason": "corpus_not_collected"})
     L.run(DATE, confirm_budget=True)
     doc = db[L.COLLECTION].docs[f"{DATE}:603135"]
-    seal = doc["answers"]["auction_leader_seal_today"]
-    assert seal["choice"] == "insufficient"
-    assert seal["probabilities"] == {"insufficient": 1.0}
+    hard = doc["answers"]["leader_catalyst_hardness"]
+    assert hard["choice"] == "insufficient" and hard["confidence"] == 1.0
+    assert hard["gateReason"] == "corpus_not_collected"
+    assert doc["gate"]["forcedKeys"] == ["leader_catalyst_hardness"]
+    # gate 元数据 modelChoice = 概率题（封板）被门前的原答（apply_evidence_gate 共享语义）
     assert doc["gate"]["modelChoice"] == "mid_45_65"
-    assert doc["auctionSealProbabilities"] == {"insufficient": 1.0}
+    # 封板题不再强制：模型原档与概率分布保留，不写 insufficient 分布
+    seal = doc["answers"]["auction_leader_seal_today"]
+    assert seal["choice"] == "mid_45_65"
+    assert seal["probabilities"] == {"mid_45_65": 0.6}
+    assert doc["auctionSealProbabilities"] == {"mid_45_65": 0.6}
+    assert doc["leaderCatalystHardness"] == "insufficient"
 
 
 def test_sample_origin_auto_backfill_for_history(env):
@@ -1681,3 +1689,102 @@ def test_is_abm_trial_caliber_predicate():
     assert L._is_abm_trial({"boardSource": L.BOARD_SOURCE_TRIAL}) is False  # 缺 boardMapping
     assert L._is_abm_trial({"boardSource": "jiuyan_action_t1",
                             "boardMapping": {"pickedBy": "t1_group"}}) is False  # 非 trial
+
+
+# ── vA8：KPL 题材库兜底板块归属 + 证据门收窄（预登记 auction-leader-vA8-kpl-theme-fallback-preregistration-20261202）──
+
+def _seed_kpl_library(db, *, themes, mappings):
+    for i, t in enumerate(themes):
+        db["themes"].docs[f"t{i}"] = dict(t)
+    for i, m in enumerate(mappings):
+        db["theme_stock_mappings"].docs[f"m{i}"] = dict(m)
+
+
+def _seed_opportunity_no_anchor(db, *, code, name, title="机会文", hhmm="08:31",
+                                msg_id="ka1"):
+    """机会文章种子：正文只有个股锚、无【题材】锚（boardHint=None，走兜底）。"""
+    import datetime as _dt
+    from backend.operations.kpl_article_store import article_window_epochs
+    s, _e = article_window_epochs(DATE)
+    tz = _dt.timezone(_dt.timedelta(hours=8))
+    h, m = (int(x) for x in hhmm.split(":"))
+    ts = int(_dt.datetime.strptime(DATE, "%Y-%m-%d").replace(
+        hour=h, minute=m, tzinfo=tz).timestamp())
+    assert s < ts, "文章种子必须落在消费窗内"
+    db["kpl_article"].docs[f"{DATE}:{msg_id}"] = {
+        "_id": f"{DATE}:{msg_id}", "msgId": msg_id, "title": title,
+        "ctimeDate": DATE, "ctimeHHMM": hhmm, "createTime": ts,
+        "contentHtml": f'<p><a data-id="{code}" data-name="{name}">{name}</a>，说明文本</p>'}
+
+
+def test_kpl_theme_fallback_resolves_board_and_narrative_line(env, monkeypatch):
+    """线索为空 + 不在 T−1 分组 → 题材库兜底选主板块；题材库归属行入叙事；
+    板块档照建；直播源线索在场股不受影响（不出题材库归属行）。"""
+    db, calls = env
+    monkeypatch.setattr(L.ABM, "resolve_leader_board", _REAL_RESOLVE)
+    monkeypatch.setattr(L, "trading_dates_before", lambda *a, **k: ["2026-11-11", "2026-11-12"])
+    db["kpl_live_daily"].docs[DATE]["auctionPush"]["stocks"] = []
+    db["kpl_live_daily"].docs[DATE]["auctionPush"]["entries"] = []
+    _seed_opportunity_no_anchor(db, code="600520", name="机会股")
+    _seed_kpl_library(
+        db,
+        themes=[{"id": "99", "name": "稀土永磁"}, {"id": "100", "name": "涨价概念"}],
+        mappings=[{"themeId": "99", "stockCode": "600520", "stockHot": 5,
+                   "updatedAt": "2026-11-13 00:30:00"},
+                  {"themeId": "100", "stockCode": "600520", "stockHot": 5,
+                   "updatedAt": "2026-11-13 00:30:00"}])
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"]
+    d = db[L.COLLECTION].docs[f"{DATE}:600520"]
+    assert d["board"] == "涨价概念"           # 同成员数 → 名称升序（④ kpl_smallest）
+    assert d["boardSource"] == "kpl_theme"
+    assert d["boardMapping"]["pickedBy"] == "kpl_theme_fallback"
+    assert d["boardMapping"]["kplPickedBy"] == "kpl_smallest"
+    assert d["boardMapping"]["kplState"] == "ok"
+    assert sorted(d["boardMapping"]["kplThemes"]) == ["涨价概念", "稀土永磁"]
+    assert d["boardMapping"]["kplUpdatedAt"] == "2026-11-13 00:30:00"
+    assert "题材库归属：涨价概念；另属：稀土永磁" in d["narrative"]
+    sec = db[L.COLLECTION].docs[f"{DATE}:board:涨价概念"]
+    assert sec["docKind"] == "sector" and sec["boardSources"] == ["kpl_theme"]
+
+
+def test_kpl_library_unavailable_records_state_and_not_block(env, monkeypatch):
+    """题材库读口不可用：兜底跳过不阻断人群，board=None + kplState 留痕。"""
+    import backend.services.kpl_daban_archiver as ARCH
+    db, calls = env
+    monkeypatch.setattr(L.ABM, "resolve_leader_board", _REAL_RESOLVE)
+    monkeypatch.setattr(L, "trading_dates_before", lambda *a, **k: ["2026-11-11", "2026-11-12"])
+    monkeypatch.setattr(ARCH, "load_theme_library",
+                        lambda _db: {"ok": False, "reason": "read_error:OSError"})
+    db["kpl_live_daily"].docs[DATE]["auctionPush"]["stocks"] = []
+    db["kpl_live_daily"].docs[DATE]["auctionPush"]["entries"] = []
+    _seed_opportunity_no_anchor(db, code="600520", name="机会股")
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"]
+    d = db[L.COLLECTION].docs[f"{DATE}:600520"]
+    assert d["board"] is None and d["boardSource"] == "kpl_theme"
+    assert d["boardMapping"]["pickedBy"] == "kpl_unresolved"
+    assert d["boardMapping"]["kplState"] == "read_error:OSError"
+    assert "题材库归属" not in d["narrative"]
+
+
+def test_gate_narrowed_to_hardness_only(env, monkeypatch):
+    """vA8 门控收窄：证据缺失时个股档只强制催化硬度题，封板/形态/偏离交模型；
+    板块档仍门深度/延续两题。"""
+    db, calls = env
+    from backend.analysis.hotlist.theme_leader_ammo import apply_evidence_gate as real_gate
+    monkeypatch.setattr(L, "apply_evidence_gate", real_gate)
+    monkeypatch.setattr(L.digest, "build_theme_evidence_block",
+                        lambda *a, **k: {"text": "题材证据块：测试", "state": {},
+                                         "events": [], "news": [],
+                                         "evidenceMissing": True,
+                                         "evidenceMissingReason": "corpus_not_collected"})
+    L.run(DATE, confirm_budget=True)
+    d = db[L.COLLECTION].docs[f"{DATE}:603135"]
+    assert d["gate"]["forcedKeys"] == ["leader_catalyst_hardness"]
+    assert d["answers"]["auction_leader_seal_today"]["choice"] == "mid_45_65"
+    assert d["answers"]["auction_process_shape"]["choice"] == "steady_strong"
+    assert d["answers"]["seal_deviation_basis"]["choice"] == "anchor_aligned"
+    assert d["leaderCatalystHardness"] == "insufficient"
+    sec = db[L.COLLECTION].docs[f"{DATE}:board:机器人"]
+    assert set(sec["gate"]["forcedKeys"]) <= {"theme_speculation_depth", "theme_continuation"}

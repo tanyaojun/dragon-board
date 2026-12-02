@@ -833,3 +833,19 @@ def test_hygiene_auction_bid_line_state_gate_20261119():
         "bidding_net": 0.0, "zt_buy_amount": 5e6, "trio_state": "in_pool_matched"}}]
     _assert_clean(AL.auction_bid_line(true0), "auction_bid_line(留池真0)")
     assert "竞价净额 0.0万" in AL.auction_bid_line(true0)
+
+
+def test_hygiene_auction_theme_library_line():
+    """vA8 题材库归属行：黑名单/版本号缺席；空输入整行缺席；余量计数披露。"""
+    from backend.analysis.hotlist import auction_leader_ammo as AL
+    assert AL.auction_theme_library_line(["稀土永磁"], "稀土永磁") == "题材库归属：稀土永磁"
+    line = AL.auction_theme_library_line(["稀土永磁", "出口管制概念"], "稀土永磁")
+    assert line == "题材库归属：稀土永磁；另属：出口管制概念"
+    _assert_clean(line, "auction_theme_library_line")
+    many = [f"题材{i}" for i in range(9)]
+    line9 = AL.auction_theme_library_line(many, "题材0")
+    assert "等 8 个题材" in line9
+    _assert_clean(line9, "auction_theme_library_line(余量)")
+    _assert_absent(AL.auction_theme_library_line(None), "auction_theme_library_line(None)")
+    _assert_absent(AL.auction_theme_library_line([]), "auction_theme_library_line([])")
+    _assert_absent(AL.auction_theme_library_line(["", "  "]), "auction_theme_library_line(空白名)")

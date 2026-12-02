@@ -1451,3 +1451,17 @@ def test_dated_filters_unit_semantics():
     assert D._strip_stale_dated_sentences(sents, "2026-10-22",
                                           max_age_days=60) == "新签订单公告。"
     assert D._strip_stale_dated_sentences("", "2026-10-22", max_age_days=60) == ""
+
+
+# ── vA8：板块归属缺失独立原因（预登记 auction-leader-vA8-kpl-theme-fallback-preregistration-20261202）──
+
+def test_board_unresolved_reason_and_no_empty_placeholder():
+    """空板块名（归属缺失股）→ board_unresolved，且不出空名占位行。"""
+    out = D.build_theme_evidence_block(_db(), board_name="", date="2026-10-22",
+                                       leader_code=None, include_l2=True)
+    assert out["evidenceMissing"] is True
+    assert out["evidenceMissingReason"] == "board_unresolved"
+    assert "板内解析" not in out["text"] and "「」" not in out["text"]
+    assert out["text"] == ""          # 无内容行 → 整块缺席（含头）
+    from backend.analysis.hotlist.theme_leader_ammo import GATE_REASON_LABELS
+    assert GATE_REASON_LABELS["board_unresolved"] == "板块归属缺失"
