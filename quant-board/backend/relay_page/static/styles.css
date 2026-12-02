@@ -238,17 +238,15 @@
   .tabbar .tab{padding:7px 12px;margin:6px 0;font-size:13px;color:var(--muted);border-radius:7px;cursor:pointer;white-space:nowrap}
   .tabbar .tab:hover{background:#f8fafc;color:var(--text)}
   .tabbar .tab.on{background:#f1f5f9;color:var(--text);font-weight:600}
-  .tabbar .right{margin-left:auto;display:flex;align-items:center;gap:8px;padding:6px 0}
-  .tabbar .right #rangeBarHost{display:inline-flex;align-items:center;gap:6px}
-  #rangeBarHost{display:inline-flex;align-items:center;gap:6px}
-  #rangeBarHost input[type=date]{border:1px solid var(--border2);border-radius:7px;padding:4px 7px;
+  #phaseRangeBar{display:inline-flex;align-items:center;gap:6px}
+  #phaseRangeBar input[type=date]{border:1px solid var(--border2);border-radius:7px;padding:4px 7px;
     font:inherit;font-size:12px;color:var(--text);background:#fff;width:124px;line-height:1.3}
-  #rangeBarHost input[type=date]:focus{outline:none;border-color:var(--cf-blue)}
-  #rangeBarHost .sep{font-size:12px;color:var(--muted2)}
-  #rangeBarHost button{padding:4px 11px;font-size:12px;border-radius:7px}
+  #phaseRangeBar input[type=date]:focus{outline:none;border-color:var(--cf-blue)}
+  #phaseRangeBar .sep{font-size:12px;color:var(--muted2)}
+  #phaseRangeBar button{padding:4px 11px;font-size:12px;border-radius:7px}
   /* 当前区间=某预设时按钮亮蓝；再点回上次区间 */
-  #rangeBarHost button.on{background:var(--cf-blue);border-color:var(--cf-blue);color:#fff;font-weight:600}
-  #rangeBarHost button.on:hover{background:var(--cf-blue);color:#fff}
+  #phaseRangeBar button.on{background:var(--cf-blue);border-color:var(--cf-blue);color:#fff;font-weight:600}
+  #phaseRangeBar button.on:hover{background:var(--cf-blue);color:#fff}
   .dist-wrap{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:12px}
   @media (max-width:1000px){ .dist-wrap{grid-template-columns:1fr} }
   .dist-card{border:1px solid var(--border);border-radius:9px;padding:10px 12px;background:#fff}

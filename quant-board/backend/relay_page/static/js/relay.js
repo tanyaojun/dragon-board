@@ -271,7 +271,7 @@ function rankOf(xs){
 const spearmanOf = (xs, ys) => xs.length < 3 ? null : pearsonOf(rankOf(xs), rankOf(ys));
 // have 口径与脚本同式：premA!=null || promo!=null
 function bandAgg(rows){
-  rows = rows || winBandDays();
+  rows = rows || bandDays();   // 分带观察等聚合行源=全量分带日（日期区间仅相位分线消费）
   const have = rows.filter(o => o.premA != null || o.promo != null);
   const agg = (keyFn) => {
     const g = {};
@@ -613,27 +613,25 @@ function relayPager(page, total){
 }
 // series 客户端过滤；end=null 跟随最新
 function ymdLocal(d){ return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
-function rangedSeries(){
-  const s = STATE.series;
-  if (!STATE.relayRange){
-    if (!s.length) return [];
-    const last = (s[s.length-1] || {}).tradingDate;
-    if (last) STATE.relayRange = defaultRange();
-    else STATE.relayRange = { start: null, end: null };
+// 相位分线局部日期区间——仅相位分线页消费；
+// 分带观察/情绪周期/龙头等行源=全量 series
+function phaseRangeSeries(){
+  if (!STATE.phaseRange){
+    const last = (STATE.series[STATE.series.length-1] || {}).tradingDate;
+    if (last) STATE.phaseRange = defaultRange();   // 默认与预设回退同源（近1月）；序列未到位不钉死空态
   }
-  const {start, end} = STATE.relayRange;
-  return s.filter(r => { const dt = r.tradingDate || '';
+  const {start, end} = STATE.phaseRange || {};
+  return STATE.series.filter(r => { const dt = r.tradingDate || '';
     return (!start || dt >= start) && (!end || dt <= end); });
 }
 function rangeRefresh(){
-  STATE.relayPage = 1; STATE.tlUi.page = 1; STATE.alUi.page = 1;
-  renderRelayTab(); renderCharts(); renderRelayAnalysis();
-  tlFetch();
-  alFetch();
+  // 相位分线局部区间：只刷新相位页（图 + 分段统计）；其余子页行源不随区间联动
+  renderCharts();
+  renderPhasePanel();
 }
 function rRange(k, v){
-  if (!STATE.relayRange) STATE.relayRange = {};
-  STATE.relayRange[k] = v || null;
+  if (!STATE.phaseRange) STATE.phaseRange = {};
+  STATE.phaseRange[k] = v || null;
   STATE.relayPreset = null;
   rangeRefresh();
 }
@@ -648,7 +646,7 @@ function presetRange(kind){
 const sameRange = (a, b) => !!a && !!b
   && (a.start || null) === (b.start || null) && (a.end || null) === (b.end || null);
 function activePreset(){
-  const rg = STATE.relayRange;
+  const rg = STATE.phaseRange;
   if (!rg) return null;
   return ['m1', 'm3', 'all'].find(k => sameRange(rg, presetRange(k))) || null;
 }
@@ -657,20 +655,20 @@ const presetOn = kind => activePreset() === kind;
 function rPreset(kind){
   if (presetOn(kind)){
     const back = STATE.relayBack;
-    STATE.relayRange = back ? { start: back.start || null, end: back.end || null } : defaultRange();
+    STATE.phaseRange = back ? { start: back.start || null, end: back.end || null } : defaultRange();
     STATE.relayBack = null; STATE.relayPreset = null;
   } else {
-    const rg = STATE.relayRange;
+    const rg = STATE.phaseRange;
     // 回退点仅在非预设区间进预设时记录，防死循环
     if (!activePreset()) STATE.relayBack = rg ? { start: rg.start || null, end: rg.end || null } : null;
     const next = presetRange(kind);
-    if (next) STATE.relayRange = next;
+    if (next) STATE.phaseRange = next;
     STATE.relayPreset = kind;
   }
   rangeRefresh();
 }
 function rRangeBar(){
-  const rg = STATE.relayRange || { start: null, end: null };
+  const rg = STATE.phaseRange || { start: null, end: null };
   const last = (STATE.series[STATE.series.length-1] || {}).tradingDate || '';
   const pbtn = (kind, label) => `<button data-preset="${kind}" class="${presetOn(kind) ? 'on' : ''}"
       title="${presetOn(kind) ? '再点一次恢复上次区间' : '点选' + label}"
@@ -681,7 +679,7 @@ function rRangeBar(){
     + pbtn('m1', '近1月') + pbtn('m3', '近3月') + pbtn('all', '全部');
 }
 function winMount(){
-  const holder = $('rangeBarHost');
+  const holder = $('phaseRangeBar');
   if (!holder) return;
   const ae = document.activeElement;
   // 日期控件持焦→不重建 input（保原生选日器/光标）
@@ -692,9 +690,9 @@ function winMount(){
   }
   holder.innerHTML = rRangeBar();
 }
-// 区间内分带日与判定明细同源（rangedSeries）
-function winBandDays(){
-  const set = new Set(rangedSeries().map(r => r.tradingDate));
+// 相位分线窗口内的分带日（与全窗口 bandDays 同口径，叠加局部区间）
+function phaseBandDays(){
+  const set = new Set(phaseRangeSeries().map(r => r.tradingDate));
   return bandDays().filter(o => set.has(o.d));
 }
 function setRelaySort(key){
@@ -725,7 +723,7 @@ function renderRelayTab(){
     return `<span${critConfTip(qid, v, cn[v] || v, null, conf)}${col}>${esc(cn[v] || v)}</span>`;
   };
   const f = STATE.relayFilter;
-  const all = rangedSeries();
+  const all = STATE.series;   // 判定明细行源=全量（区间为相位分线局部条件，不再全局）
   const shown = all.filter(r =>
     (!f.phase || (r.relayPhase || '') === f.phase)
     && (!f.momentum || (r.relayMomentum || '') === f.momentum)
@@ -790,7 +788,6 @@ function renderRelayTab(){
   STATE.relayEntries = shown.map(r => relayEntryOf(r));
   const bar = $('relayFilterBar');
   const ae = document.activeElement;
-  winMount();
   if (!(ae && bar.contains(ae) && ae.tagName === 'SELECT' && !ae.classList.contains('pgjump')))
     bar.innerHTML = rSel('相位', 'phase') + rSel('边际', 'momentum')
       + rWzsSel() + rSel('梯队', 'ladder')

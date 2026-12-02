@@ -103,7 +103,7 @@ const STATE = { series: [], day: null, slots: [], rawSlots: [], eod: null, label
   relayFocus: null,
   hitFilter: 'toxic',
   view: 'overview', relayView: 'phase',   // 当前一级视图/连板指数子视图
-  relayRange: null,
+  phaseRange: null,   // 相位分线局部日期区间（仅相位分线页消费）
   relayBack: null,    // 预设回退点（再点恢复上次区间）
   relayPreset: null,
   relaySort: { key: 'date', dir: -1 },

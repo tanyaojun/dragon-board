@@ -9,9 +9,9 @@ const KPL = {
   sort: {key: 'strength', dir: -1},
   tab: 'jx',                     // 板块页签 jx=精选/hy=行业（881xxx）
   bootstrapped: false, bootstrapping: false, sticky: '',
-  hist: {ranking: [], sons: null, stocks: null, loadingRank: false, loadingStocks: false},
+  hist: {ranking: [], sons: null, stocks: null, loadingRank: false, loadingStocks: false, date: ''},
   status: {running: null, lastError: ''},
-  gate: null,   // 门控运行时态 {enforce,windows,weekends_off,in_session}
+  gate: null,   // 订阅门控运行时态 {enforce,windows,weekends_off,in_session}
   sessions: 0, pushes: 0,
   // 成分股分页：服务端一批 100，表格每页 20
   stockViewPage: 0, stockBatch: [], stockBatchHasMore: true, stockSeq: 0,
@@ -53,7 +53,7 @@ const KPL = {
   lead: {map: {}, date: '', at: 0, failedAt: null, note: ''},
   bidAggSort: {key: 'n', dir: -1},
   poolAggSort: {kplzb: {key: 'n', dir: -1}, kpldt: {key: 'n', dir: -1}},
-  lhb: {fc: null, rt: null, his: null, hisDate: '', view: 'rt', tab: 'stock', rtMsgs: [], hisMsg: '',
+  lhb: {fc: null, rt: null, his: null, hisDate: '', view: 'rt', tab: 'stock', rtMsgs: [], hisMsg: '', selDate: '',
         sale: null, saleDate: '', saleMsg: '', saleLoading: false,
         selCode: '', seat: null, seatCode: '', seatDate: '', seatMsg: '', seatLatest: '',
         seatMode: 'stock', branch: null, branchName: '', branchDate: '', branchMsg: '',
@@ -64,6 +64,13 @@ const KPL = {
 };
 // quotas 语义索引：[2]涨幅% [3]成交额 [7]/[8]/[9]主力买/卖/净
 // 量比无匹配列（不猜不映射）
+// KPL 各页统一日期口径：日期源=顶部全局日期（空=今天）；非今天=历史日。
+// 页内不得自建日期控件/回今日/刷新按钮，只读 kplSelDate()；刷新统一走全局「刷新」。
+function kplTodayKey(){
+  const n = new Date();
+  return n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0') + '-' + String(n.getDate()).padStart(2, '0');
+}
+function kplSelDate(){ return selectedDate() || kplTodayKey(); }
 const KQ = {PRICE: 1, PCT: 2, AMOUNT: 3, VR: 4, MAIN_BUY: 7, MAIN_SELL: 8, MAIN_NET: 9, STRENGTH: 56,
             BOARD_STATE: 18, TURNOVER: 19};
 const KPL_WS_URL = 'ws://127.0.0.1:8000/api/kpl/ws/kpl-quotes';
@@ -139,16 +146,16 @@ function kplUpdateColPill(){
 }
 function kplUpdateGatePill(){
   const g = KPL.gate, p = $('kplGatePill'), btn = $('kplGateBtn');
-  if (!g){ if (p){ p.className = 'pill'; p.innerHTML = '<span class="dot"></span>时段门控 未知'; } if (btn) btn.disabled = true; return; }
+  if (!g){ if (p){ p.className = 'pill'; p.innerHTML = '<span class="dot"></span>订阅 未知'; } if (btn) btn.disabled = true; return; }
   const state = !g.enforce ? '关·全时段' : (g.in_session ? '开·盘中' : '开·盘外挂起');
-  const tip = `交易时段门控${g.enforce ? '开' : '关'}（${state}）；窗口 ${(g.windows || []).map(w => w.join('–')).join('、')}`
+  const tip = `订阅${g.enforce ? '开' : '关'}（${state}）；窗口 ${(g.windows || []).map(w => w.join('–')).join('、')}`
     + (g.weekends_off ? '；周末不采集' : '')
     + (g.enforce && !g.in_session ? '；当前盘外不建连，时段开始自动恢复' : '；当前可建连');
-  if (btn){ btn.disabled = false; btn.textContent = g.enforce ? '关闭门控' : '开启门控'; btn.title = tip; }
+  if (btn){ btn.disabled = false; btn.textContent = g.enforce ? '关闭订阅' : '开启订阅'; btn.title = tip; }
   if (!p) return;
   p.className = 'pill ' + (!g.enforce || g.in_session ? 'ok' : '');
   p.title = tip;
-  p.innerHTML = `<span class="dot"></span>时段门控 ${state}`;
+  p.innerHTML = `<span class="dot"></span>订阅 ${state}`;
 }
 async function kplRefreshGate(){
   try {
@@ -163,17 +170,18 @@ async function kplToggleGate(){
     if (r.ok === false) throw new Error(r.reason || '上游拒绝');
     if (r.trading_gate) KPL.gate = r.trading_gate;
     kplUpdateGatePill();
-    kplBanner(KPL.gate.enforce ? '时段门控已开启：盘外不建连' : '时段门控已关闭：全时段采集（注意风控累积）', 'ok');
-  } catch (e){ kplBanner('门控切换失败：' + (e.message || e)); }
+    kplBanner(KPL.gate.enforce ? '订阅已开启：盘外不建连' : '订阅已关闭：全时段采集（注意风控累积）', 'ok');
+  } catch (e){ kplBanner('订阅切换失败：' + (e.message || e)); }
 }
 function kplGateRowHtml(s, e){
   return `<div class="flex kplGateRow" style="gap:6px;align-items:center">`
     + `<input type="time" class="kplGateS" value="${s}"> – <input type="time" class="kplGateE" value="${e}">`
     + `<button onclick="this.parentNode.remove()">删除</button></div>`;
 }
-function kplOpenGateEditor(){
+async function kplOpenGateEditor(){
+  if (!KPL.gate) await kplRefreshGate();   // 任意视图直接打开：状态未拉时按需补拉
   const g = KPL.gate;
-  if (!g){ kplBanner('门控状态未取到，请稍后重试'); return; }
+  if (!g){ kplBanner('订阅状态未取到，请稍后重试'); return; }
   $('kplGateRows').innerHTML = (g.windows || []).map(w => kplGateRowHtml(w[0], w[1])).join('');
   $('kplGateWeekend').checked = !!g.weekends_off;
   $('kplGateEditor').style.display = '';
@@ -191,11 +199,6 @@ async function kplSaveGate(){
     kplUpdateGatePill(); kplCloseGateEditor();
     kplBanner('交易时段已保存（运行时生效）', 'ok');
   } catch (e){ kplBanner('时段保存失败：' + (e.message || e)); }
-}
-function kplUpdateStats(){
-  $('kplStats').textContent =
-    `会话 ${KPL.sessions} · 推送 ${KPL.pushes} · 订阅对象 ${KPL.items.size} · ` +
-    (KPL.mode === 'live' ? '实时模式（WS）' : `历史模式 ${KPL.date}（HTTP）`);
 }
 
 // ---- WS 实时流 ----
@@ -255,15 +258,12 @@ function kplHandleEvent(ev){
       break;
     case 'error':
       if (stale) break;
-      if (ev.server && (ev.server.code === 1106 || ev.server.code === 1002)){ kplUpdateStats(); break; }
+      if (ev.server && (ev.server.code === 1106 || ev.server.code === 1002)){ break; }
       KPL.status.lastError = ev.msg || (ev.server ? 'server error: ' + JSON.stringify(ev.server) : '');
-      if (!KPL.status.lastError){ kplUpdateStats(); break; }
+      if (!KPL.status.lastError){ break; }
       // 1106=会话 TTL 到期服务器拒绝末次 keepalive+断开
-      if (/closed by server|signsvc pipe broken|subscriber queue overflow|network: TimeoutError|read operation timed out|network: ConnectionAbortedError|network: ConnectionResetError|server error: \{'code': (?:1106|1002)/.test(KPL.status.lastError)){
-        kplUpdateStats();
-      } else {
-        kplBanner(KPL.status.lastError);
-      }
+      if (/closed by server|signsvc pipe broken|subscriber queue overflow|network: TimeoutError|read operation timed out|network: ConnectionAbortedError|network: ConnectionResetError|server error: \{'code': (?:1106|1002)/.test(KPL.status.lastError)){ break; }
+      kplBanner(KPL.status.lastError);
       break;
     case 'session_rebuild':
       if (!stale && window.sbLog)
@@ -318,7 +318,6 @@ function kplHandleEvent(ev){
     case 'ping': break;
     default: break;
   }
-  kplUpdateStats();
 }
 async function kplEnsureRunning(){
   try {
@@ -612,7 +611,6 @@ function kplRenderSectors(){
     kplRenderSectors();
     kplLoadStocks();
   }
-  kplUpdateStats();
   kplSyncFace();
 }
 function kplSetTab(t){

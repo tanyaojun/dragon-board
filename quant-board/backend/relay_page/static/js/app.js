@@ -1,5 +1,6 @@
 setView('overview');
 loadAll();
+kplRefreshGate();   // 订阅开关全局顶栏常驻：启动即拉状态，不依赖进板块行情页
 setInterval(loadAll, 60000);
 setInterval(() => { if (STATE.view === 'overview') { ovIndexLoad(); ovLbLoad(); } }, 30000);
 jget('/api/hotlist-jev/relay-questions')

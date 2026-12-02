@@ -115,30 +115,28 @@ def test_range_bar_semantics_follow_original(js: str):
         "BUG2: 焦点守卫只能拦日期控件自身，不能拦按钮"
     assert "rangeRefresh();" in _fn(js, "rPreset"), "预设按钮必须触发重绘"
     assert "rangeRefresh();" in _fn(js, "rRange"), "日期变更必须触发重绘"
-    # renderRelayTab 内必须重新挂载区间控件（否则按钮改了 state 而控件不回填）
-    assert "winMount()" in _fn(js, "renderRelayTab"), "renderRelayTab 应重新挂载区间控件"
+    # renderCharts 内必须重新挂载区间控件（否则按钮改了 state 而控件不回填）
+    assert "winMount()" in _fn(js, "renderCharts"), "renderCharts 应重新挂载区间控件"
 
-    rs = _fn(js, "rangedSeries")
-    assert "if (!s.length) return []" in rs, "BUG3: 序列未到位时不得固化空态默认值"
+    rs = _fn(js, "phaseRangeSeries")
+    assert "if (last) STATE.phaseRange = defaultRange()" in rs, "BUG3: 序列未到位时不得钉死空态（留 null 待序列到位再初始化）"
     assert "defaultRange()" in rs, "BUG3: 默认区间应与预设回退同源（近1月）"
     assert "getMonth() - (kind === 'm1' ? 1 : 3)" in _fn(js, "presetRange"), "默认区间应为近1月"
 
 
-def test_range_bar_mounted_in_relay_tabbar(html: str, js: str):
-    """2026-10-18 用户裁决：区间控件挂在子页切换栏（tabbar）右侧，五子页共用。"""
-    # 不在判定明细页头了
-    seg = html[html.index('id="rv-detail"'):]
-    seg = seg[: seg.index("</section>")]
-    assert 'id="rangeBarHost"' not in seg, "BUG: 区间控件应已从判定明细页头移走"
-    # 改挂在 tab 行
+def test_range_bar_mounted_in_phase_page(html: str, js: str):
+    """2026-12-02 用户裁决：区间控件改为相位分线页局部条件，不再全局挂 tabbar。"""
+    # 不在 tab 行（全局挂载点整体删除）
     setview = _fn(js, "setView")
-    assert 'id="rangeBarHost"' in setview, "tab 行应含区间控件挂载点"
-    assert "winMount()" in setview, "tabbar 重建后应回填区间控件"
+    assert 'id="rangeBarHost"' not in setview and 'id="phaseRangeBar"' not in setview, \
+        "BUG: 区间控件不得回全局 tabbar"
+    assert 'id="rangeBarHost"' not in html, "旧全局挂载点（含样式）应整体删除"
+    # 挂相位分线卡内
+    assert 'id="phaseRangeBar"' in html, "区间控件应挂相位分线卡内"
+    assert "winMount()" in _fn(js, "renderCharts"), "区间控件应由 renderCharts 挂载"
+    assert "winMount()" not in _fn(js, "renderRelayTab"), "判定明细页不再挂区间控件"
     assert "winBar" not in js, "旧 winBar 控件应整体删除"
     assert ".winbar" not in html, "旧 winbar 样式应删除"
-    # 控件仍由渲染周期挂载（五子页都走 renderRelayTab）
-    rt = _fn(js, "renderRelayTab")
-    assert "winMount()" in rt, "区间控件应由 renderRelayTab 挂载"
 
 
 def test_detail_filter_bar_has_no_date_controls(js: str):
@@ -453,7 +451,7 @@ def test_preset_buttons_highlight_and_toggle_back(html: str, js: str):
     # 按钮带 on 类与 data-preset，供高亮/回写
     assert 'data-preset="${kind}"' in bar, "预设按钮应带 data-preset"
     assert "presetOn(kind) ? 'on'" in bar, "预设按钮应挂 on 高亮类"
-    assert "#rangeBarHost button.on" in html, "应有按钮高亮样式"
+    assert "#phaseRangeBar button.on" in html, "应有按钮高亮样式"
 
     # 高亮以「区间等价」判定（单一事实源，不靠死标志位）
     assert "function activePreset()" in js
@@ -499,13 +497,13 @@ def test_preset_toggle_actually_restores_previous_range(js: str, tmp_path):
         "let renderRelayTab = () => {}, renderCharts = () => {};",
         "let rangeRefresh = () => {};",
         "STATE.series = [{ tradingDate: '2026-10-16' }];",
-        "STATE.relayRange = null; STATE.relayBack = null; STATE.relayPreset = null;",
+        "STATE.phaseRange = null; STATE.relayBack = null; STATE.relayPreset = null;",
     ])
     harness = "\n".join([
         src,
         "const out = [];",
         # ① 默认近1月
-        "STATE.relayRange = defaultRange(); out.push(activePreset());",
+        "STATE.phaseRange = defaultRange(); out.push(activePreset());",
         # ② 点近3月 → 亮近3月
         "rPreset('m3'); out.push(activePreset());",
         # ③ 再点近3月（已亮）→ 回退到①的近1月
@@ -513,11 +511,11 @@ def test_preset_toggle_actually_restores_previous_range(js: str, tmp_path):
         # ④ 点全部 → 亮；再点点全部 → 回退到①的近1月（不跳空）
         "rPreset('all'); rPreset('all'); out.push(activePreset());",
         # ⑤ 再点近1月（已亮且无回退点）→ 稳定在近1月，不得变成两态开关
-        "rPreset('m1'); rPreset('m1'); out.push(activePreset()); out.push(JSON.stringify(STATE.relayRange));",
+        "rPreset('m1'); rPreset('m1'); out.push(activePreset()); out.push(JSON.stringify(STATE.phaseRange));",
         # ⑥ 手改日期 → 三个按钮全不亮
-        "STATE.relayRange = { start: '2026-09-01', end: null }; out.push(activePreset());",
+        "STATE.phaseRange = { start: '2026-09-01', end: null }; out.push(activePreset());",
         # ⑦ 手改后点近1月 → 亮近1月；再点 → 回手改区间（不亮）
-        "rPreset('m1'); rPreset('m1'); out.push(activePreset()); out.push(STATE.relayRange.start);",
+        "rPreset('m1'); rPreset('m1'); out.push(activePreset()); out.push(STATE.phaseRange.start);",
         "console.log(JSON.stringify(out));",
     ])
     script = tmp_path / "preset_probe.js"
@@ -561,28 +559,33 @@ def test_topbar_has_refresh_but_no_realtime(html: str):
     assert "primary" not in top, "顶栏不应再有 primary 按钮"
 
 
-def test_range_is_global_across_relay_subpages(js: str):
-    """2026-10-18 用户需求：日期区间是全局筛选条件，四个子页联动。
+def test_range_is_phase_local_not_global(js: str):
+    """2026-12-02 用户裁决：日期区间改为相位分线局部条件，不再全局。
 
-    机制保证：rRange/rPreset → rangeRefresh() → 4 个子页 render；子页都吃
-    bandAgg → winBandDays → rangedSeries（同一把尺子）。
-    """
+    机制保证：rRange/rPreset → rangeRefresh() → 仅相位页重绘；
+    相位面板吃 phaseBandDays（局部区间），分带观察吃 bandDays 全量；
+    判定明细行源=全量 series。"""
     for fn in ("rRange", "rPreset"):
-        assert "rangeRefresh()" in _fn(js, fn), f"{fn} 必须触发全局刷新"
+        assert "rangeRefresh()" in _fn(js, fn), f"{fn} 必须触发重绘"
 
     rr = _fn(js, "rangeRefresh")
-    for view in ("renderRelayTab", "renderCharts", "renderRelayAnalysis"):
-        assert view + "()" in rr, f"rangeRefresh 应重绘 {view}"
+    for view in ("renderCharts", "renderPhasePanel"):
+        assert view + "()" in rr, f"rangeRefresh 应重绘相位页 {view}"
+    for gone in ("renderRelayTab", "renderRelayAnalysis"):
+        assert gone + "()" not in rr, f"rangeRefresh 不得再联动 {gone}（非全局）"
 
-    # 4 个子页都从同一个聚合入口取数（不得各自算一套区间）
+    # 相位面板=局部区间窗口；其余面板=全量分带日
     ra = _fn(js, "renderRelayAnalysis")
-    assert "bandAgg()" in ra, "子页应统一走 bandAgg"
-    for panel in ("renderPhasePanel", "renderPhaseMatrix", "renderMoneyPanel",
-                  "renderZoneHits", "renderDiagPanel"):
-        assert panel + "(agg)" in ra, f"{panel} 应用同一聚合"
-    # bandAgg 默认行源即区间行源（无人传参时同样联动）
-    assert "winBandDays()" in _fn(js, "bandAgg"), "bandAgg 默认应取区间行"
-    assert "rangedSeries()" in _fn(js, "winBandDays"), "区间行应与判定明细同源"
+    assert "renderPhasePanel(bandAgg(phaseBandDays()))" in ra, "相位面板应吃局部区间窗口"
+    assert "bandAgg()" in ra, "分带观察面板应走全量聚合"
+    for panel in ("renderPhaseMatrix", "renderMoneyPanel", "renderZoneHits", "renderDiagPanel"):
+        assert panel + "(agg)" in ra, f"{panel} 应用全量聚合"
+    assert "bandDays()" in _fn(js, "bandAgg"), "bandAgg 默认行源=全量分带日"
+    assert "phaseBandDays" not in _fn(js, "bandAgg"), "bandAgg 默认不得再吃局部区间"
+
+    # 判定明细行源=全量 series（区间不再过滤明细表）
+    rt = _fn(js, "renderRelayTab")
+    assert "const all = STATE.series" in rt, "判定明细行源应为全量 series"
 
     # 不得再有重复定义（旧的无参 renderRelayAnalysis 会与新版抢渲染）
     assert js.count("function renderRelayAnalysis()") == 1, "renderRelayAnalysis 应只定义一次"
@@ -910,7 +913,6 @@ def test_leaders_render_executes_uncomputable_chain(tmp_path, js: str):
         " degraded: '韭研区间 4天4板 的首板日 09-28 早于韭研池史起点（2026-05-06 起），无法校验' },",
         "      succession: null, degraded: [] } } },",
         "};",
-        "globalThis.rangedSeries = () => [];",
         "globalThis.relayDocFetch = () => {};",
         "renderLeaders();",
         "const a = $('sectorChain').innerHTML, b = $('leaderStruct').innerHTML;",
@@ -1341,7 +1343,7 @@ def test_detail_table_paged_20_per_page(js: str):
 
 def test_detail_table_paging_resets_on_view_change(js: str):
     """筛选 / 清除 / 区间（含预设）/ 排序变更 → 回第 1 页。"""
-    for fname in ("rSet", "rClear", "rangeRefresh", "setRelaySort"):
+    for fname in ("rSet", "rClear", "setRelaySort"):
         assert "STATE.relayPage = 1" in _fn(js, fname), f"{fname} 应重置页码"
     assert "relayPage: 1," in js, "STATE 应初始化 relayPage"
 

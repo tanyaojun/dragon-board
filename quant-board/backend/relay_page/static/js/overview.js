@@ -218,8 +218,8 @@ function drawOvIndex(){
 renderSidebar();
 const _d = new Date();
 $('date').value = _d.getFullYear() + '-' + String(_d.getMonth() + 1).padStart(2, '0') + '-' + String(_d.getDate()).padStart(2, '0');
-// 只监听 change（input 中间态触发空 date 请求竞态）
-$('date').addEventListener('change', () => { STATE.relayFocus = null; loadAll(); if (STATE.view === 'lianban'){ lbLoad(); if (LB.tab === 'cmp') scLoad(); if (LB.tab === 'wl') wlLoad(); } });
+// 只监听 change（input 中间态触发空 date 请求竞态）；KPL 各页日期已归口全局日期
+$('date').addEventListener('change', () => { STATE.relayFocus = null; loadAll(); if (STATE.view === 'lianban'){ lbLoad(); if (LB.tab === 'cmp') scLoad(); if (LB.tab === 'wl') wlLoad(); } kplGlobalDateRefresh(); });
 // 快捷键 Ctrl/Cmd+K 聚焦搜索；Ctrl/Cmd+B 收侧栏
 document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k'){ e.preventDefault(); $('sbSearch').focus(); }

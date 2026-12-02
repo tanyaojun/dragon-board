@@ -18,14 +18,11 @@ const PB_STOCK_COLS = [
   ['bid_ratio', '竞价量比', 1], ['bid_amount', '竞价金额', 3], ['bid_pct', '竞价涨幅', 4],
   ['pct', '实时涨幅', 6], ['bid_net', '竞价净额', 5], ['bid_turnover', '竞价换手', 7],
   ['real_float', '实际流通', 2], ['plate', '所属板块', 0], ['boards', '连板', 0]];
-function pbIsToday(){
-  const sel = ($('pbDate').value || '').trim();
-  if (!sel) return true;
-  const n = new Date();
-  const today = n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0')
-    + '-' + String(n.getDate()).padStart(2, '0');
-  return sel === today;
+function pbSelDate(){
+  const d = kplSelDate();
+  return d === kplTodayKey() ? '' : d;   // 今天=实时语义（App 对 Day=今天拒答）
 }
+function pbIsToday(){ return !pbSelDate(); }
 // App=页面可见期 3s；PC：交易时段 3s，页面隐藏/非交易时段 60s 心跳（历史日不轮询）
 function pbPollInterval(){
   if (!pbIsToday()) return 0;
@@ -52,20 +49,16 @@ function pbPollTick(){
   if (!PB.stockLoading && PB.sel) pbLoadStocks();
 }
 function pbDateChange(){
-  // 选「今天」=实时语义（App 日期切换仅历史日，上游对 Day=今天拒答）：归一化回实时
-  const v = ($('pbDate').value || '').trim();
-  if (v && pbIsToday()) $('pbDate').value = '';
   PB.sel = ''; PB.selName = ''; PB.stocks = [];
   PB.stockError = null; PB.hasMore = false; PB.stocksKey = ''; PB.stocksStale = false;
   pbLoad(true);
 }
-function pbBackToLatest(){ $('pbDate').value = ''; PB.sel = ''; PB.selName = ''; PB.stocks = []; pbLoad(true); }
 async function pbLoad(force){
   // force=true：用户切日期/回最新强制重拉（在途旧响应靠 seq 丢弃，不静默吞掉切日请求）
   if (PB.loading && !force) return;
   PB.loading = true;
   const seq = ++PB.seq;
-  const date = ($('pbDate').value || '').trim();
+  const date = pbSelDate();
   let r = null;
   try { r = await jget(KPL_API + '/plate-bidding' + (date ? '?date=' + encodeURIComponent(date) : '')); }
   catch (e){ r = {ok: false, degraded: true, reason: '读口失败：' + (e && e.message ? e.message : e)}; }
@@ -170,7 +163,7 @@ function pbSortStock(type){
 }
 // 右表请求维度（同键才可在降级时保留旧快照，不同键必清防串板）
 function pbStocksKey(){
-  const date = ($('pbDate').value || '').trim();
+  const date = pbSelDate();
   return [PB.sel, PB.filter, PB.sort.type, PB.sort.order, date].join('|');
 }
 async function pbLoadStocks(append, force){
@@ -178,7 +171,7 @@ async function pbLoadStocks(append, force){
   if (!PB.sel || (PB.stockLoading && !force)) return;
   PB.stockLoading = true;
   const seq = ++PB.stockSeq;
-  const date = ($('pbDate').value || '').trim();
+  const date = pbSelDate();
   const index = append ? PB.stocks.length : 0;
   const key = pbStocksKey();
   const qs = `plate=${encodeURIComponent(PB.sel)}&filter=${PB.filter}&type_=${PB.sort.type}`
@@ -215,8 +208,7 @@ async function pbLoadStocks(append, force){
 function pbLoadMore(){ pbLoadStocks(true); }
 function pbRenderStocks(){
   if (STATE.view !== 'kplpb') return;
-  // 状态栏固定页名；错误/降级/VIP 锁经底部日志条与右表标题披露
-  $('pbStats').textContent = '板块竞价';
+  // 错误/降级/VIP 锁经底部日志条与右表标题披露
   $('pbMoreBtn').style.display = PB.sel && PB.hasMore && !PB.stockLoading ? '' : 'none';
   const lock = PB.vipLocked || PB.state === 0;
   const hist = !pbIsToday();

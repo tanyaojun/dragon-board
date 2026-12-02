@@ -216,19 +216,18 @@ function alQ(v) {
   alRenderRows()
 }
 let _alSeq = 0
-function alRangeKey() {
-  const rg = STATE.relayRange || { start: null, end: null }
-  return (rg.start || '') + '~' + (rg.end || '')
+function alDateKey() {
+  return selectedDate() || ''
 }
 async function alFetch() {
   if (!STATE.series || !STATE.series.length) return
   const seq = ++_alSeq
-  if (!STATE.relayRange) rangedSeries()
-  const rg = STATE.relayRange || { start: null, end: null }
+  // 行源按顶部日期单日取（与板块节点同模式；date=空走全量）
+  const date = selectedDate()
   const qs = []
-  if (rg.start) qs.push('start=' + encodeURIComponent(rg.start))
-  if (rg.end) qs.push('end=' + encodeURIComponent(rg.end))
-  const key = alRangeKey()
+  if (date) qs.push('date=' + encodeURIComponent(date))
+  const key = alDateKey()
+  // 旧数据保持可见；日期真正变化才显加载态
   const bg = STATE.alData && STATE.alData.rangeKey === key && (STATE.alData.rows || []).length > 0
   STATE.alData = {
     loading: !bg,
@@ -282,7 +281,7 @@ function alRenderBanner() {
   leaderStatusNotice(
     '[竞价龙头] ',
     STATE.alData,
-    '区间内无竞价龙头投喂记录（09:26 槽位未跑 / 当日推送缺席，或区间早于投产日 2026-11-13）',
+    '该日无竞价龙头投喂记录（09:26 槽位未跑 / 当日推送缺席 / 非交易日，或早于投产日 2026-11-13）',
     '_alSbKey',
   )
 }
@@ -397,10 +396,8 @@ function alRenderRows() {
   if (doc.no_data) {
     el.innerHTML =
       '<tr><td class="empty">' +
-      esc((STATE.relayRange || {}).start || '最早') +
-      ' ~ ' +
-      esc((STATE.relayRange || {}).end || '最新') +
-      ' 无竞价龙头判定记录（当日 09:26 任务未运行 / 推送缺席，或区间早于功能上线）</td></tr>'
+      esc(selectedDate() || '所选日期') +
+      ' 无竞价龙头判定记录（当日 09:26 任务未运行 / 推送缺席 / 非交易日，或早于功能上线）</td></tr>'
     const ph2 = $('alPagerHost')
     if (ph2) ph2.innerHTML = ''
     return

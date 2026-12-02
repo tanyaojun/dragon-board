@@ -38,7 +38,9 @@ def _get_client():
 
 @app.get("/")
 def index() -> FileResponse:
-    return FileResponse(_PAGE, media_type="text/html")
+    # 与静态资源同款 no-store：本地工作台改动即生效，防浏览器缓存旧 HTML
+    return FileResponse(_PAGE, media_type="text/html",
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.get("/static/{path:path}")

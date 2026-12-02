@@ -21,12 +21,27 @@
       <button class="icon-btn" id="sbToggle" onclick="toggleSidebar()" title="收起 / 展开侧栏（⌘/Ctrl+B）">▤</button>
       <div class="crumb" id="crumb"></div>
       <div class="spacer"></div>
+      <button id="kplGateBtn" onclick="kplToggleGate()" disabled title="订阅门控：开启时仅交易时段建连">开启订阅</button>
+      <button onclick="kplOpenGateEditor()" title="订阅时段窗口设置">设置</button>
+      <button onclick="shiftDate(-1)" title="切换到上一交易日">‹ 上一日</button>
       <input type="date" id="date">
+      <button onclick="shiftDate(1)" title="切换到下一交易日">下一日 ›</button>
       <span class="pill" id="srcPill"><span class="dot"></span>数据源正常</span>
       <span class="pill" id="refreshPill"><span class="dot"></span><span id="refreshAt">未刷新</span></span>
-      <button onclick="loadAll()">刷新</button>
+      <button onclick="loadAll(); kplGlobalDateRefresh(true)">刷新</button>
     </header>
     <div class="tabbar" id="tabbar"></div>
+    <div id="kplGateEditor" class="kpl-note" style="display:none;margin:0 auto 10px;max-width:1516px;width:calc(100% - 44px)">
+      <div style="margin-bottom:6px">订阅时段窗口（开启订阅时仅窗口内建连；运行时生效，无需重启）</div>
+      <div id="kplGateRows" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px"></div>
+      <div class="flex" style="gap:8px;align-items:center;flex-wrap:wrap">
+        <button onclick="kplGateAddRow()">+ 添加时段</button>
+        <label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" id="kplGateWeekend" checked> 周末不采集</label>
+        <button onclick="kplSaveGate()">保存</button>
+        <button onclick="kplCloseGateEditor()">取消</button>
+        <span class="kpl-sub kpl-uni">进程重启后恢复 env 默认（KPL_ENFORCE_TRADING_HOURS）</span>
+      </div>
+    </div>
     <div class="kpi-strip" id="kplMarketKpi" style="display:none;max-width:1516px;width:calc(100% - 44px);margin:12px auto -6px"></div>
     <main class="content" id="content">
   <section id="tab-overview">
@@ -111,6 +126,7 @@
     <!-- ① 相位分线 · 指数分区 -->
     <div class="rv on" id="rv-phase">
       <div class="card" style="margin-top:18px;padding:14px 16px 10px">
+        <div class="lf-bar" id="phaseRangeBar" style="margin-bottom:10px"></div>
         <div id="relayChart2"></div>
         <div class="legend" id="phaseChartLegend" style="margin-top:10px;flex-wrap:wrap;gap:8px 18px">
           <span><i style="background:#f0fdf4;border:1px solid #dcfce7"></i>绿灯 ≥60</span>
@@ -266,25 +282,6 @@
   <section id="tab-kpl" style="display:none">
     <div class="ph-line" style="margin-bottom:14px"></div>
     <div class="card">
-      <div class="flex" style="margin-bottom:10px">
-        <button onclick="kplToggleGate()" id="kplGateBtn" disabled>时段门控</button>
-        <button onclick="kplOpenGateEditor()">时段设置</button>
-        <span class="kpl-sub kpl-uni" id="kplStats"></span>
-        <span style="flex:1"></span>
-        <input type="date" id="kplDate" onchange="kplDateChange()">
-        <button onclick="kplBackToLive()">回实时</button>
-      </div>
-      <div id="kplGateEditor" class="kpl-note" style="display:none;margin-bottom:10px">
-        <div style="margin-bottom:6px">交易时段窗口（门控开启时仅窗口内建连；运行时生效，无需重启）</div>
-        <div id="kplGateRows" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px"></div>
-        <div class="flex" style="gap:8px;align-items:center;flex-wrap:wrap">
-          <button onclick="kplGateAddRow()">+ 添加时段</button>
-          <label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" id="kplGateWeekend" checked> 周末不采集</label>
-          <button onclick="kplSaveGate()">保存</button>
-          <button onclick="kplCloseGateEditor()">取消</button>
-          <span class="kpl-sub kpl-uni">进程重启后恢复 env 默认（KPL_ENFORCE_TRADING_HOURS）</span>
-        </div>
-      </div>
       <div class="kpl-layout">
         <div class="card" style="padding:10px 12px">
           <div class="kpl-tabs">
@@ -330,13 +327,6 @@
   <section id="tab-kplstock" style="display:none">
     <div class="ph-line" style="margin-bottom:14px"></div>
     <div class="card">
-      <div class="flex" style="margin-bottom:10px">
-        <span class="kpl-sub kpl-uni" id="kplStockStats"></span>
-        <span style="flex:1"></span>
-        <span class="kpl-sub" id="kplStockSource"></span>
-        <input type="date" id="kplStockDate" onchange="kplDabanDateChange(KPL.dabanView)">
-        <button onclick="kplDabanBackToLive(KPL.dabanView)">回实时</button>
-      </div>
       <div class="kpl-layout">
         <div class="card" style="padding:10px 12px">
           <input class="lg-filter" id="kplStockPlateSearch" style="margin:0 0 8px" placeholder="过滤板块…" oninput="kplDabanRender(KPL.dabanView)">
@@ -358,12 +348,6 @@
   <section id="tab-kpltrial" style="display:none">
     <div class="ph-line" style="margin-bottom:14px"></div>
     <div class="card">
-      <div class="flex" style="margin-bottom:10px">
-        <span class="kpl-sub kpl-uni" id="atStats"></span>
-        <span style="flex:1"></span>
-        <input type="date" id="atDate" onchange="atDateChange()">
-        <button onclick="atBackToLatest()">回最新</button>
-      </div>
       <div class="kpl-layout">
         <div class="card" style="padding:10px 12px">
           <input class="lg-filter" id="atPlateSearch" style="margin:0 0 8px" placeholder="过滤板块…" oninput="atRender()">
@@ -410,12 +394,6 @@
   <section id="tab-kplpb" style="display:none">
     <div class="ph-line" style="margin-bottom:14px"></div>
     <div class="card">
-      <div class="flex" style="margin-bottom:10px">
-        <span class="kpl-sub kpl-uni" id="pbStats"></span>
-        <span style="flex:1"></span>
-        <input type="date" id="pbDate" onchange="pbDateChange()">
-        <button onclick="pbBackToLatest()">回最新</button>
-      </div>
       <div class="kpl-layout">
         <div class="card" style="padding:10px 12px">
           <input class="lg-filter" id="pbPlateSearch" style="margin:0 0 8px" placeholder="过滤板块…" oninput="pbRender()">
@@ -445,12 +423,6 @@
   <section id="tab-kplfk" style="display:none">
     <div class="ph-line" style="margin-bottom:14px"></div>
     <div class="card">
-      <div class="flex" style="margin-bottom:10px">
-        <span class="kpl-sub kpl-uni" id="fkStats"></span>
-        <span style="flex:1"></span>
-        <input type="date" id="fkDate" onchange="fkDateChange()">
-        <button onclick="fkBackToLatest()">回最新</button>
-      </div>
       <div class="kpl-layout">
         <div class="card" style="padding:10px 12px">
           <input class="lg-filter" id="fkPlateSearch" style="margin:0 0 8px" placeholder="过滤板块…" oninput="fkRender()">
@@ -470,10 +442,6 @@
   <section id="tab-kpllhb" style="display:none">
     <div class="ph-line" style="margin-bottom:14px"></div>
     <div class="card">
-      <div class="flex" style="margin-bottom:10px">
-        <span style="flex:1"></span>
-        <button onclick="kplLhbRefresh()">刷新</button>
-      </div>
       <div class="kpl-layout kpl-lhb-split">
         <div class="card" style="padding:10px 12px">
           <div class="kpl-tabs" style="margin-bottom:8px">
@@ -481,9 +449,7 @@
             <button id="kplLhbTabSale" onclick="kplLhbSetTab('sale')">营业部</button>
           </div>
           <h3 style="margin-bottom:8px;display:flex;align-items:center;flex-wrap:wrap;gap:8px">
-            <span id="kplLhbTabTitle">个股</span>
-            <input type="date" id="kplLhbRtDate" style="margin-left:auto" onchange="kplLhbDateChange()" title="个股：默认看当日预测名单，可选日期回看实际上榜；营业部：按日榜（约 17:00 更新）">
-            <button onclick="kplLhbTodayBtn()">今日</button></h3>
+            <span id="kplLhbTabTitle">个股</span></h3>
           <div class="lf-bar" id="kplLhbSFilter" style="margin:0 0 8px">
             <input class="lf-q" id="kplLhbSq" placeholder="搜名称 / 代码 / 概念 / 原因…" oninput="kplLhbSSet('q', this.value)">
             <select title="市场筛选" onchange="kplLhbSSet('mkt', this.value)">
@@ -516,8 +482,6 @@
     <div class="card">
       <div class="flex" style="margin-bottom:10px">
         <span class="pill" id="kplRegPill"><span class="dot"></span>未加载</span>
-        <input type="date" id="kplRegDate" onchange="kplRegDateChange()" title="监管风险日期">
-        <button onclick="kplRegLoad(true)">刷新</button>
         <span class="kpl-sub" id="kplRegMeta"></span>
       </div>
       <h3 style="margin:8px 0 4px">监管期证券</h3>

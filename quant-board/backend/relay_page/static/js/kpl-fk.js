@@ -5,7 +5,7 @@
 // trend_state[3]→↑/↓小标；name_red[7]→红名（语义未确认仅样式）
 // peak_time[11]→强度峰值时点角标 hh:mm
 const FK = {doc: null, loading: false, error: null, seq: 0, pollTimer: null,
-            sel: '', userDate: false,
+            sel: '',
             boardSort: {key: 'strengthSum', dir: -1}, stockSort: {key: 'strengthN', dir: -1}};
 function fkNum(v){ const n = typeof v === 'number' ? v : parseFloat(v); return Number.isFinite(n) ? n : null; }
 function fkPct(v){ const n = fkNum(v); return n == null ? '--' : kfmtNum(n) + '%'; }
@@ -14,14 +14,13 @@ function fkEnter(){
   fkLoad();
   if (!FK.pollTimer) FK.pollTimer = setInterval(() => {
     if (STATE.view !== 'kplfk'){ clearInterval(FK.pollTimer); FK.pollTimer = null; return; }
-    if (FK.userDate) return;
+    if (kplSelDate() !== kplTodayKey()) return;   // 历史日不轮询
     if (!FK.loading) fkLoad();
   }, 60000);
   kplFitHeight('#tab-kplfk .kpl-layout');
 }
 function fkLeave(){ if (FK.pollTimer){ clearInterval(FK.pollTimer); FK.pollTimer = null; } }
-function fkDateChange(){ FK.sel = ''; FK.userDate = !!($('fkDate').value || '').trim(); fkLoad(); kplRenderMarketKpi(); }
-function fkBackToLatest(){ $('fkDate').value = ''; FK.sel = ''; FK.userDate = false; fkLoad(); kplRenderMarketKpi(); }
+function fkDateChange(force){ FK.sel = ''; fkLoad(force); kplRenderMarketKpi(); }
 function fkBoardModel(){
   const boards = [], byName = {};
   for (const it of fkItems()){
@@ -37,11 +36,12 @@ function fkBoardModel(){
 function fkBoardSortBy(key){ lbSortToggle(FK.boardSort, key); fkRender(); }
 function fkStockSortBy(key){ lbSortToggle(FK.stockSort, key); fkRender(); }
 function fkSelect(name){ FK.sel = (name && FK.sel !== name) ? name : ''; fkRender(); }
-async function fkLoad(){
-  if (FK.loading) return;
+async function fkLoad(force){
+  if (FK.loading && !force) return;
   FK.loading = true;
   const seq = ++FK.seq;
-  const date = FK.userDate ? (($('fkDate').value || '').trim()) : '';
+  const sel = kplSelDate();
+  const date = sel === kplTodayKey() ? '' : sel;   // 今天=最新语义（不传日期参）
   const qs = date ? '?date=' + encodeURIComponent(date) : '';
   let r = null;
   try { r = await jget('/api/kpl/fengkou' + qs); }
@@ -51,7 +51,7 @@ async function fkLoad(){
   FK.doc = r || null;
   FK.error = (r && (r.ok === false || r.degraded)) ? (r.error || r.reason || '数据暂不可用') : null;
   // 服务日只进 tooltip：写回日期输入框会把「回最新」态钉成历史日，轮询随后按历史日取数
-  $('fkDate').title = (!date && r && r.ok && r.day) ? '实际数据交易日：' + r.day : '';
+  // 服务日只经 KPI 日期条展示（kplKpiDate）
   if (FK.sel && !fkBoardModel().some(b => b.name === FK.sel)) FK.sel = '';
   fkRender();
 }
@@ -169,9 +169,6 @@ function fkRender(){
     : '<tbody><tr><td class="empty">' + (sq ? '无匹配个股（搜索词无命中）'
       : (FK.doc && FK.doc.ok) ? '当日全市场无上榜个股' : '等待数据返回') + '</td></tr></tbody>';
   const d = FK.doc || {};
-  $('fkStats').textContent = FK.error && !d.ok ? '最强风口 · 数据暂不可用'
-    : `最强风口 · ${d.day || '--'} · ${d.n_rows != null ? d.n_rows : items.length} 只`
-      + (d.time_hhmm ? ' · 更新 ' + esc(String(d.time_hhmm)) : '');
   if (FK.error && !d.ok){
     const tip = d.login_expired ? '登录态失效（errcode ' + String(d.reason) + '）：最强风口为登录态端点，共享凭据 Token 已被上游拒绝，请更新 quant-board/.env.local 的 QUANT_BOARD_KPL_APP_USERID/_DEVICEID/_TOKEN（提取路径见 mapping_refresh.py 注释）后重启后端刷新。'
       : d.reason === 'vip_locked' ? '上游付费墙（State=0「开通功能」）：当前凭据未获该功能授权，不伪装空榜。'

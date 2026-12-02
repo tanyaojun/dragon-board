@@ -119,16 +119,14 @@ function kplBidRender(){
                 ? '该日无本地集合竞价存档（存档自 2026-11-08 起积累；已逐日回退仍无档）'
                 : '数据暂不可用：' + (snap.reason || '')))
            : '等待当日数据（打开页签自动加载）') + '</td></tr></tbody>';
-  const ts = snap && snap.ts ? new Date(snap.ts * 1000).toLocaleTimeString('zh-CN', {hour12: false}) : '--';
   if (snap && snap.pages_missing && snap.pages_missing.length && window.sbLog)
     sbLog('warn', `[${conf.title}] 页缺口 ${snap.pages_missing.join(',')}`);
+  // 非「实时」档（历史/回退存档）标注在右表标题
   const mode = kplDabanModeLabel('kplbid');
+  if (mode !== '实时') $(conf.p + 'StockTitle').textContent += '（' + mode + '）';
   const tc = snap && snap.trioCensus;
   if (tc && window.sbLog)
     sbLog('warn', `[集合竞价] 撮合公布 ${tc.matched_n}/虚拟 ${tc.virtual_n}/掉池前观测 ${tc.preexit_n}/净额缺位 ${tc.net_missing_n}`);
-  $(conf.p + 'Stats').textContent =
-    `集合竞价（${mode}）· 更新 ${ts} · 分组 ${pn} · 共 ${rows.length} 只${kplDabanPoolNote('kplbid')}`
-    + (snap && snap.date ? ` · ${snap.date}` : '');
 }
 
 // 数据源=market_overview/zd_stat socket 事件+/api/market/overview 指数
@@ -202,8 +200,8 @@ function kplRenderMarketKpi(){
 }
 function kplKpiDate(){
   if (STATE.view === 'kpl') return KPL.mode === 'history' ? KPL.date : KPL.today;
-  if (STATE.view === 'kpltrial') return (($('atDate').value || '').trim()) || (AT.doc && AT.doc.tradingDate) || KPL.today;
-  if (STATE.view === 'kplfk') return (($('fkDate').value || '').trim()) || (FK.doc && FK.doc.day) || KPL.today;
+  if (STATE.view === 'kpltrial') return (AT.doc && AT.doc.tradingDate) || kplSelDate();
+  if (STATE.view === 'kplfk') return (FK.doc && FK.doc.day) || kplSelDate();
   if (STATE.view === DABAN_PAGE){
     const v = KPL.dabanView;
     return KPL.dabanMode[v] === 'history' ? (KPL.dabanDate[v] || KPL.today) : KPL.today;
@@ -325,12 +323,9 @@ function atLiveEnter(){
 }
 function atLiveLeave(){ if (AT.live.timer){ clearInterval(AT.live.timer); AT.live.timer = null; } }
 function atLiveIsToday(){
-  const sel = ($('atDate').value || '').trim();
+  const sel = kplSelDate();
   if (!sel) return true;
-  const now = new Date();
-  const today = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0')
-    + '-' + String(now.getDate()).padStart(2, '0');
-  return sel === today;
+  return sel === kplTodayKey();
 }
 async function atLiveTick(){
   const phase = atLiveWindow();
@@ -436,8 +431,7 @@ function atLiveRender(){
     + (r.cached ? ' · 盘后缓存回放（collector 快照缺席）' : '')
     + (phase === 'live' ? ' · 距冻结 ' + Math.max(0, (9 * 60 + 25) - (now.getHours() * 60 + now.getMinutes())) + ' 分' : '');
 }
-function atDateChange(){ AT.sel = ''; AT.picks = {}; AT.serverPicks = {}; AT.picksDirty = false; AT.pickMsg = null; AT.lastDecorated = []; atLoad(); kplRenderMarketKpi(); }
-function atBackToLatest(){ $('atDate').value = ''; AT.sel = ''; AT.picks = {}; AT.serverPicks = {}; AT.picksDirty = false; AT.pickMsg = null; AT.lastDecorated = []; atLoad(); kplRenderMarketKpi(); }
+function atDateChange(force){ AT.sel = ''; AT.picks = {}; AT.serverPicks = {}; AT.picksDirty = false; AT.pickMsg = null; AT.lastDecorated = []; atLoad(force); kplRenderMarketKpi(); }
 function atRows(){
   const rows = (AT.doc && AT.doc.rows) || {};
   return Object.entries(rows).map(([code, r]) => ({...r, code: String(code), code6: atCode6(code)}));
@@ -714,7 +708,8 @@ async function atLoad(force){
   if (AT.loading && !force) return;
   AT.loading = true;
   const seq = ++AT.seq;
-  const date = ($('atDate').value || '').trim();
+  const sel = kplSelDate();
+  const date = sel === kplTodayKey() ? '' : sel;   // 今天=最新语义（不传日期参）
   const qs = date ? '?date=' + encodeURIComponent(date) : '';
   let r = null, jy = null;
   try { r = await jget('/api/hotlist-jev/auction-trial' + qs); }
@@ -789,8 +784,8 @@ async function atLoad(force){
     if (!AT.picksDirty) AT.picks = {};
   }
   AT.loading = false;
-  // 服务日只进 tooltip：写回日期输入框会把「回最新」态钉成历史日，轮询随后按历史日取数
-  $('atDate').title = (!date && AT.doc && AT.doc.tradingDate) ? '实际数据交易日：' + AT.doc.tradingDate : '';
+  // 服务日只进 tooltip：回写会把「最新」态钉成历史日，轮询随后按历史日取数
+  // 服务日只经 KPI 日期条展示（kplKpiDate）
   if (AT.sel){
     const names = atBoardModel().boards.map(b => b.name);
     if (AT.sel !== '__noboard__' && !names.includes(AT.sel)) AT.sel = '';
@@ -1015,9 +1010,7 @@ function atRender(){
     pickHead.checked = decorated.length > 0 && n === decorated.length;
     pickHead.indeterminate = n > 0 && n < decorated.length;
   }
-  // 状态栏只保留页名（用户裁决：开发语义不上屏）；
-  // 读口降级/覆盖缺口/档源回退等过程语义走 sbLog，不上屏
-  $('atStats').textContent = AT.error && !AT.doc ? '竞价试盘 · 数据暂不可用' : '竞价试盘';
+  // 降级经 sbLog/底部横幅披露
   const cov = [];
   if (AT.prevPctMiss) cov.push(`昨涨幅缺 ${AT.prevPctMiss}`);
   if (AT.priceMiss) cov.push(`现价缺 ${AT.priceMiss}`);
@@ -1055,7 +1048,7 @@ function atPicksDiff(){
 }
 async function atPicksSubmit(){
   if (AT.pickBusy) return;
-  const date = (AT.doc && AT.doc.tradingDate) || ($('atDate').value || '').trim() || '';
+  const date = (AT.doc && AT.doc.tradingDate) || kplSelDate() || '';
   if (!date) return;
   const diff = atPicksDiff();
   if (!diff.toAdd.length && !diff.toRemove.length) return;

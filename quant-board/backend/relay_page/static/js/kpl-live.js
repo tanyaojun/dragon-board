@@ -305,9 +305,8 @@ function kplVoiceSpeakItems(items){
   }
 }
 function kplDateChange(){
-  const v = $('kplDate').value;
-  if (!v){ kplBackToLive(); return; }
-  if (v === KPL.today) { kplBackToLive(); return; }
+  const v = kplSelDate();
+  if (v === KPL.today){ kplBackToLive(); return; }
   KPL.mode = 'history'; KPL.date = v;
   kplDisconnect(); kplSetWsPill('off');
   kplRenderMarketKpi();
@@ -321,8 +320,8 @@ async function kplLoadRanking(){
     const r = await jget(KPL_API + '/sector-ranking?date=' + KPL.date);
     KPL.hist.loadingRank = false;
     if (!r.ok){ kplBanner('排行读取失败：' + (r.reason || '未知')); KPL.hist.ranking = []; KPL.hist.sons = null; }
-    else { kplBanner(`已切换历史 ${KPL.date}（涨停列无来源，显示 "--"；回实时恢复）`, 'ok');
-            KPL.hist.ranking = r.items || []; KPL.hist.sons = r.sons || {}; }
+    else { kplBanner(`已切换历史 ${KPL.date}（涨停列无来源，显示 "--"；顶部日期切回今天恢复实时）`, 'ok');
+            KPL.hist.ranking = r.items || []; KPL.hist.sons = r.sons || {}; KPL.hist.date = KPL.date; }
   } catch (e){
     KPL.hist.loadingRank = false;
     kplBanner('排行请求失败：' + (e.message || e));
@@ -334,9 +333,9 @@ async function kplLoadRanking(){
   if (KPL.selected) await kplLoadStocks();
 }
 function kplBackToLive(){
+  // 实时态就地恢复（仅内部调用：进页/日期归一时）
   KPL.mode = 'live'; KPL.date = KPL.today;
-  $('kplDate').value = '';
-  KPL.hist.ranking = []; KPL.hist.sons = null; KPL.hist.stocks = null;
+  KPL.hist.ranking = []; KPL.hist.sons = null; KPL.hist.stocks = null; KPL.hist.date = '';
   KPL.stockBatch = []; KPL.stockBatchHasMore = true; KPL.stockViewPage = 0;
   kplConnect(); kplEnsureRunning();
   kplRenderMarketKpi();
@@ -347,7 +346,10 @@ function kplViewEnter(){
   const d = new Date();
   KPL.t0 = d.getTime() / 1000;   // 事件回放过滤基线（早于加载的错误不当当下状态）
   KPL.today = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-  if (!KPL.date) KPL.date = KPL.today;
+  KPL.date = kplSelDate();   // 日期归口全局：进页按顶部日期对齐实时/历史
+  const wantLive = KPL.date === KPL.today;
+  if (wantLive && KPL.mode !== 'live') kplBackToLive();
+  else if (!wantLive && (KPL.mode !== 'history' || KPL.hist.date !== KPL.date)) kplDateChange();
   if (KPL.mode === 'live'){ kplConnect(); kplEnsureRunning(); }
   kplRefreshGate();
   kplRenderSectors(); kplRenderStocks();

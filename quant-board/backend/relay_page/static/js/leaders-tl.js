@@ -10,7 +10,7 @@ const rangeTextOf = (boards, days) => (!boards || boards <= 1) ? '首板' : (day
 const streakText = v => (typeof v === 'number' && isFinite(v)) ? v : '不可算';
 
 function leadersKey(){
-  const rows = (typeof rangedSeries === 'function' ? rangedSeries() : STATE.series) || [];
+  const rows = STATE.series || [];
   if (STATE.relayFocus && rows.some(r => r.tradingDate === STATE.relayFocus)) return STATE.relayFocus;
   const dayOk = STATE.day && STATE.day.relayIndex != null;
   if (dayOk) return STATE.day.tradingDate || '';
@@ -300,7 +300,7 @@ function labRerun(key){
     });
 }
 
-// 行源=区间内全部龙头-日（/theme-leaders?start&end），与 rangedSeries 联动
+// 行源=顶部日期单日（/theme-leaders?date=），与顶部日期控件联动
 const TL_CHOICE_CN = { high_ge65: '高', mid_45_65: '中', low_25_45: '低',
                        verylow_lt25: '极低', insufficient: '证据不足' };
 const TL_CHOICE_RANGE = { high_ge65: '≥65%', mid_45_65: '45-65%', low_25_45: '25-45%',
@@ -426,20 +426,16 @@ function tlQ(v){ STATE.tlUi.q = v; STATE.tlUi.page = 1; tlRenderRows(); }
 
 // seq 守卫防过期响应覆盖
 let _tlSeq = 0;
-function tlRangeKey(){
-  const rg = STATE.relayRange || { start: null, end: null };
-  return (rg.start || '') + '~' + (rg.end || '');
-}
+function tlDateKey(){ return selectedDate() || ''; }
 async function tlFetch(){
   if (!STATE.series || !STATE.series.length) return;
   const seq = ++_tlSeq;
-  if (!STATE.relayRange) rangedSeries();
-  const rg = STATE.relayRange || { start: null, end: null };
+  // 行源按顶部日期单日取（与板块节点同模式；date=空走全量）
+  const date = selectedDate();
   const qs = [];
-  if (rg.start) qs.push('start=' + encodeURIComponent(rg.start));
-  if (rg.end) qs.push('end=' + encodeURIComponent(rg.end));
-  // 旧数据保持可见；区间真正变化才显加载态
-  const key = tlRangeKey();
+  if (date) qs.push('date=' + encodeURIComponent(date));
+  // 旧数据保持可见；日期真正变化才显加载态
+  const key = tlDateKey();
   const bg = STATE.tlData && STATE.tlData.rangeKey === key && (STATE.tlData.rows || []).length > 0;
   STATE.tlData = { loading: !bg, error: null, rangeKey: key,
                    doc: bg ? STATE.tlData.doc : null, rows: STATE.tlData.rows || [] };

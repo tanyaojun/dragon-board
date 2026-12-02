@@ -1,8 +1,12 @@
 async function kplLhbEnter(){
   kplLhbRefresh();
-  if (!KPL.lhb.sale) kplLhbSaleLoad(kplLhbLhbDate());
-  kplLhbDayLoad(kplLhbLhbDate());
-  kplLhbBoardLoad(kplLhbLhbDate());
+  // 日期归口全局：顶部日期变更后进页需对齐（rt=今日预测名单 / his=历史实际上榜）
+  if (KPL.lhb.selDate !== kplSelDate()) kplLhbDateChange();
+  else {
+    if (!KPL.lhb.sale) kplLhbSaleLoad(kplLhbLhbDate());
+    kplLhbDayLoad(kplLhbLhbDate());
+    kplLhbBoardLoad(kplLhbLhbDate());
+  }
   if (!KPL.lhbPoll){
     KPL.lhbPoll = setInterval(() => {
       if (STATE.view !== 'kpllhb'){ clearInterval(KPL.lhbPoll); KPL.lhbPoll = null; return; }
@@ -309,15 +313,15 @@ function kplLhbToday(){
   return KPL.today;
 }
 function kplLhbDateChange(){
-  const d = $('kplLhbRtDate').value;
-  if (!d || d === kplLhbToday()){
-    $('kplLhbRtDate').value = '';
+  const d = kplSelDate();
+  if (d === kplLhbToday()){
     KPL.lhb.view = 'rt'; KPL.lhb.his = null; KPL.lhb.hisMsg = '';
   } else {
     KPL.lhb.view = 'his';
     kplLhbHisLoad(d);
   }
   KPL.lhb.selCode = '';
+  KPL.lhb.selDate = d;
   const date = kplLhbLhbDate();
   kplLhbSaleLoad(date);
   kplLhbDayLoad(date);
@@ -326,7 +330,7 @@ function kplLhbDateChange(){
     kplLhbBranchLoad(date, KPL.lhb.branchName);
   kplLhbRender();
 }
-function kplLhbTodayBtn(){ $('kplLhbRtDate').value = ''; kplLhbDateChange(); }
+// 顶部日期归口全局：顶部日期变更时经 kplGlobalDateRefresh 路由到此（今日→rt / 历史日→his）
 async function kplLhbSaleLoad(d){
   KPL.lhb.saleDate = d;
   KPL.lhb.saleLoading = true;

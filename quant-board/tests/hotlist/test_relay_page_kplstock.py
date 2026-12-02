@@ -61,10 +61,13 @@ def test_single_section_with_shared_dom(html: str):
     for old in _OLD_PAGES:
         assert f'id="tab-{old}"' not in html, f"旧页面 section 回退：tab-{old}"
         assert f"#tab-{old} " not in html, f"CSS 仍引用旧页面：tab-{old}"
-    # 六模式共用一套 DOM（左表/右表/统计/日期/横幅/两处过滤框）
-    for el in ["kplStockModeBtns", "kplStockPlateTable", "kplStockStockTable", "kplStockStats",
-               "kplStockDate", "kplStockPlateSearch", "kplStockSearch", "kplStockSource"]:
+    # 六模式共用一套 DOM（左表/右表/横幅/两处过滤框）；日期归口全局无页内控件；
+    # 页头小字（kplStockStats/kplStockSource）退役：回退日标注下沉到各模式统计行
+    for el in ["kplStockModeBtns", "kplStockPlateTable", "kplStockStockTable",
+               "kplStockPlateSearch", "kplStockSearch"]:
         assert html.count(f'id="{el}"') == 1, f"{el} 应唯一存在（共用 DOM）"
+    for gone in ("kplStockStats", "kplStockSource"):
+        assert f'id="{gone}"' not in html, f"页头小字 {gone} 应退役"
     # 报错/缺档信息收敛底部状态栏（banner 退役），不得回渲染页内横幅
     assert 'id="kplStockBanner"' not in html
 
@@ -111,7 +114,7 @@ def test_poll_and_ws_only_trigger_current_mode(js: str):
     enter = _fn(js, "kplDabanEnter")
     assert "STATE.view !== DABAN_PAGE" in enter, "轮询存活判据应只认单页"
     assert "kplDabanFetch(KPL.dabanView)" in enter, "轮询应只拉当前模式"
-    assert "kplStockChrome()" in enter, "进页/切模式应回填按钮态与日期框"
+    assert "kplStockChrome()" in enter, "进页/切模式应回填按钮态与数据源标注"
     ws = js[js.index("case 'daban_stocks'"):]
     ws = ws[: ws.index("break;")]
     assert "STATE.view === DABAN_PAGE" in ws and "DABAN_PAGES[KPL.dabanView].pid" in ws
@@ -123,9 +126,10 @@ def test_mode_switch_isolation(js: str):
     for el in ["kplStockPlateSearch", "kplStockSearch"]:
         assert el in sw, f"切模式应清空瞬时过滤词：{el}"
     assert "kplDabanEnter(mode)" in sw and "kplRenderMarketKpi()" in sw
-    # 历史逐日回退只在当前模式回填共享日期框
+    # 历史逐日回退只写状态与 KPI，不再回写页内日期框（已归口全局）
     arch = _fn(js, "kplDabanArchiveHistory")
-    assert "dabanOn(view) && $(conf.p + 'Date')" in arch, "非当前模式的回退不应覆盖共享日期框"
+    assert "KPL.dabanDate[view] = d" in arch, "回退应记录回退日供标注"
+    assert "'Date'" not in arch and "Date)" not in arch, "回退不得写任何日期控件"
 
 
 def test_kpi_date_follows_current_mode(js: str):
@@ -156,15 +160,14 @@ def test_live_no_snapshot_falls_back_to_local_archive(html: str, js: str):
     assert "KPL.dabanFallback[view] = r.ok" in arch
     assert "back && !fallback" in arch, "回退态不得回填历史选日（否则被当成历史模式停轮询）"
     assert "fromArchive = true" in arch, "存档写入需打标（回实时后不被当实时帧）"
-    # 统计行/页头显式标注回退日，不伪装「实时」；标注随历史态门控
+    # 页头数据源小字退役：回退存档标注仍在（kplDabanModeLabel，各模式统计行）
     label = _fn(js, "kplDabanModeLabel")
     assert "回退存档" in label and "dabanFallback" in label
     for name in ["kplDabanRender", "kplZtRender", "kplPoolRender", "kplBidRender"]:
         assert "kplDabanModeLabel(" in _fn(js, name), f"{name} 统计行未用回退标签"
     chrome = _fn(js, "kplStockChrome")
-    assert "回退存档" in chrome, "页头数据源应标注回退日"
-    assert "dabanMode[view] !== 'history'" in chrome, "页头回退标注需随历史态门控（评审 R3-P2）"
-    assert "kplStockChrome()" in _fn(js, "kplDabanDateChange"), "切历史需刷页头（评审 R3-P2）"
+    assert "kplStockSource" not in chrome, "页头数据源小字写入应退役"
+    assert "kplStockChrome()" in _fn(js, "kplDabanDateChange"), "切历史仍需刷页头模式态"
 
 
 def test_degraded_banner_throttled(js: str):

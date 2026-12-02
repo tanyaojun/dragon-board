@@ -309,7 +309,7 @@ function leaderStatusNotice(tag, d, emptyMsg, sbKey){
 }
 function tlRenderBanner(){
   leaderStatusNotice('[题材龙头] ', STATE.tlData,
-    '区间内无题材龙头投喂记录（17:30 槽位未跑，或区间早于投产日 2026-10-08）', '_tlSbKey');
+    '该日无题材龙头投喂记录（17:30 槽位未跑 / 非交易日，或早于投产日 2026-10-08）', '_tlSbKey');
 }
 function tlRenderBoards(){
   const el = $('tlBoardRow'); if (!el) return;
@@ -371,9 +371,8 @@ function tlRenderRows(){
   }
   const doc = d.doc || {};
   if (doc.no_data){
-    el.innerHTML = '<tr><td class="empty">' + esc((STATE.relayRange || {}).start || '最早')
-      + ' ~ ' + esc((STATE.relayRange || {}).end || '最新')
-      + ' 无题材龙头判定记录（当日 17:30 任务未运行，或区间早于功能上线）</td></tr>';
+    el.innerHTML = '<tr><td class="empty">' + esc(selectedDate() || '所选日期')
+      + ' 无题材龙头判定记录（当日 17:30 任务未运行 / 非交易日，或早于功能上线）</td></tr>';
     const ph2 = $('tlPagerHost'); if (ph2) ph2.innerHTML = ''; return;
   }
   const rows = tlSorted(tlFiltered());

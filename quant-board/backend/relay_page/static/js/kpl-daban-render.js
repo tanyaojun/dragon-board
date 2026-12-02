@@ -138,7 +138,6 @@ async function kplDabanArchiveHistory(view, date0, opts){
     if (r.ok || (r.reason && r.reason !== 'no_archive')){
       if (r.ok && back && !fallback){
         KPL.dabanDate[view] = d;
-        if (dabanOn(view) && $(conf.p + 'Date')) $(conf.p + 'Date').value = d;
         kplRenderMarketKpi();
       }
       if (r.ok) r.fromArchive = true;
@@ -377,20 +376,12 @@ function kplZtRender(){
                 ? '该日无本地涨停池存档（存档自 2026-11-07 起积累；已逐日回退仍无档）'
                 : '数据暂不可用：' + (snap.reason || '')))
            : '等待当日数据（打开页签自动加载）') + '</td></tr></tbody>';
-  const brokenN = rows.filter(r => r.pool_state === 'broken').length;
-  const ts = snap && snap.ts ? new Date(snap.ts * 1000).toLocaleTimeString('zh-CN', {hour12: false}) : '--';
   if (snap && snap.pages_missing && snap.pages_missing.length && window.sbLog)
     sbLog('warn', `[${conf.title}] 页缺口 ${snap.pages_missing.join(',')}`);
+  // 非「实时」档（历史/回退存档）标注在右表标题；排行读取失败走 sbLog
   const mode = kplDabanModeLabel('kplzt');
-  const rankAge = KPL.ztRank.byId
-    ? '板块排行更新于 ' + new Date(KPL.ztRank.at).toLocaleTimeString('zh-CN', {hour12: false})
-    : '板块排行未到（强度/量比暂 --）';
-  $(conf.p + 'Stats').textContent =
-    `涨停行情（${mode}）· 更新 ${ts} · 分组 ${pn} · 共 ${rows.length} 只${kplDabanPoolNote('kplzt')}`
-    + (brokenN ? ` · 封住 ${rows.length - brokenN} · 炸板 ${brokenN}` : '')
-    + (snap && snap.date ? ` · ${snap.date}` : '')
-    + ` · 强度/量比来源：${rankAge}`
-    + (KPL.ztRank.note ? ` · 排行读取失败：${KPL.ztRank.note}` : '');
+  if (mode !== '实时') $(conf.p + 'StockTitle').textContent += '（' + mode + '）';
+  if (KPL.ztRank.note && window.sbLog) sbLog('warn', '[涨停行情] 排行读取失败：' + KPL.ztRank.note);
 }
 
 // pool_state：sealed=收盘仍封/broken=曾打开未回封
@@ -545,16 +536,10 @@ function kplPoolRender(view){
                 ? '该日无本地' + conf.title + '存档（存档自 2026-11-08 起积累；已逐日回退仍无档）'
                 : '数据暂不可用：' + (snap.reason || '')))
            : '等待当日数据（打开页签自动加载）') + '</td></tr></tbody>';
-  const brokenN = cols.some(c => c.fmt === 'poolstate')
-    ? rows.filter(r => r.pool_state === 'broken').length : 0;
-  const ts = snap && snap.ts ? new Date(snap.ts * 1000).toLocaleTimeString('zh-CN', {hour12: false}) : '--';
   if (snap && snap.pages_missing && snap.pages_missing.length && window.sbLog)
     sbLog('warn', `[${conf.title}] 页缺口 ${snap.pages_missing.join(',')}`);
+  // 非「实时」档（历史/回退存档）标注在右表标题
   const mode = kplDabanModeLabel(view);
-  $(conf.p + 'Stats').textContent =
-    `${conf.title}（${mode}）· 更新 ${ts} · 分组 ${pn} · 共 ${rows.length} 只${kplDabanPoolNote(view)}`
-    + (snap && snap.empty ? ' · 当日池为空（0 家）' : '')
-    + (brokenN ? ` · 封住 ${rows.length - brokenN} · 打开 ${brokenN}` : '')
-    + (snap && snap.date ? ` · ${snap.date}` : '');
+  if (mode !== '实时') $(conf.p + 'StockTitle').textContent += '（' + mode + '）';
 }
 

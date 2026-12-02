@@ -103,7 +103,10 @@ function kplDabanSelect(view, plate){
 }
 async function kplDabanEnter(view){
   KPL.dabanView = view;
-  if (!KPL.dabanMode[view]) KPL.dabanMode[view] = 'live';
+  // 日期归口全局：进页按顶部日期对齐实时/历史（切子模式同样重对齐，口径一致）
+  const sel = kplSelDate();
+  KPL.dabanMode[view] = sel === KPL.today ? 'live' : 'history';
+  KPL.dabanDate[view] = sel === KPL.today ? '' : sel;
   kplStockChrome();
   kplDabanRender(view);      // 先用已有快照渲染（切模式即时响应）
   kplDabanFetch(view);
@@ -126,15 +129,7 @@ function kplStockChrome(){
       + ` title="${esc(DABAN_PAGES[v].title)}"`
       + ` onclick="kplStockSetMode('${v}')">${esc(DABAN_PAGES[v].title)}</button>`).join('');
   }
-  const src = $('kplStockSource');
-  if (src){
-    // 回退存档态页头显式标注（不烘成实时）
-    const fb = KPL.dabanFallback[view];
-    src.textContent = '数据源：KPL App 打板·' + conf.title
-      + (KPL.dabanMode[view] !== 'history' && fb && !fb.miss && fb.date ? ' · 回退存档 ' + fb.date : '');
-  }
-  const d = $('kplStockDate');
-  if (d) d.value = KPL.dabanMode[view] === 'history' ? (KPL.dabanDate[view] || '') : '';
+  // 数据源/回退日标注由 kplDabanModeLabel 承载（右表标题）
 }
 function kplStockSetMode(mode){
   if (!DABAN_PAGES[mode] || KPL.dabanView === mode) return;
@@ -193,8 +188,8 @@ async function kplDabanLiveFallback(view, r){
 }
 function kplDabanDateChange(view){
   const conf = DABAN_PAGES[view];
-  const v = $(conf.p + 'Date').value;
-  if (!v || v === KPL.today){ kplDabanBackToLive(view); return; }
+  const v = kplSelDate();
+  if (v === KPL.today){ kplDabanBackToLive(view); return; }
   KPL.dabanMode[view] = 'history';
   KPL.dabanDate[view] = v;
   kplDabanPageReset(view);
@@ -204,6 +199,7 @@ function kplDabanDateChange(view){
   kplDabanFetch(view);
 }
 function kplDabanBackToLive(view){
+  // 实时态就地恢复（仅内部调用：进页/日期归一时）
   KPL.dabanMode[view] = 'live';
   KPL.dabanDate[view] = '';
   kplDabanPageReset(view);

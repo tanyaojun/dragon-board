@@ -5,7 +5,7 @@
 1. 承接度/开盘涨幅/连板/来源四字段与页签同构的多选下拉：不勾=全部（并集语义），
    无数据档（na/--）显式兜住缺值行，不用空结果伪装缺失。
 2. 「回最新」态不得把服务交易日写回日期输入框（写回会钉成历史日，轮询按 T-1 取数，
-   左侧板块节点列回落 T-1——已复现的 bug）；服务日只进 tooltip。
+   左侧板块节点列回落 T-1——已复现的 bug）；页头小字退役后服务日只经 KPI 日期条展示。
 3. 个股表表头勾选框=全选当前筛选结果，再点反选；提交中（pickBusy）禁用。
 4. KPI 日期条「回最新」态读服务日（AT.doc.tradingDate / FK.doc.day），输入框保持用户语义。
 """
@@ -57,13 +57,14 @@ def test_served_date_not_written_back_to_date_input(html):
     assert "$('atDate').value = AT.doc.tradingDate" not in html, \
         "回最新态禁写回日期输入框（写回会钉成历史日，轮询按 T-1 取数致节点列回落）"
     assert "$('fkDate').value = r.day" not in html, "封口页同款写回退役"
-    assert "实际数据交易日：' + AT.doc.tradingDate" in html, "服务日只进 tooltip"
-    assert "实际数据交易日：' + r.day" in html, "封口页服务日只进 tooltip"
+    # 页头小字退役（2026-12-02 裁决）：服务日 tooltip 挂点随小字删除，服务日只经 KPI 日期条展示
+    assert "'atStats'" not in html and "'fkStats'" not in html, "页头小字挂点应退役"
+    assert "实际数据交易日" not in html or "kplKpiDate" in html, "服务日展示收敛到 KPI 日期条"
 
 
 def test_kpi_date_reads_served_doc_in_latest_mode(html):
-    assert "(AT.doc && AT.doc.tradingDate) || KPL.today" in html, "竞价试盘 KPI 回最新态读服务日"
-    assert "(FK.doc && FK.doc.day) || KPL.today" in html, "封口页 KPI 回最新态读服务日"
+    assert "(AT.doc && AT.doc.tradingDate) || kplSelDate()" in html, "竞价试盘 KPI 优先读服务日"
+    assert "(FK.doc && FK.doc.day) || kplSelDate()" in html, "封口页 KPI 优先读服务日"
 
 
 def test_pick_header_select_all_then_invert(html):

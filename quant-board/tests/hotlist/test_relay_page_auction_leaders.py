@@ -47,11 +47,14 @@ def test_subview_section_and_tab(html):
     assert "lf-warn" not in helper, "状态栏路由不得回渲染页内黄条"
 
 
-def test_fetch_wired_to_range_and_loadall(html):
-    assert html.count("alFetch();") >= 2          # loadAll + rangeRefresh
+def test_fetch_wired_to_top_date_and_loadall(html):
+    """2026-12-02 用户裁决：行源按顶部日期单日取（与板块节点同模式）。
+    顶部日期切换走 change→loadAll 统一链；区间控件不再驱动本表。"""
+    assert html.count("alFetch();") >= 1          # loadAll（顶部日期 change 链触发）
     body = _fn(html, "alFetch")
     assert "/api/hotlist-jev/auction-leaders" in body
-    assert "STATE.relayRange" in body             # 共用时间范围
+    assert "selectedDate()" in body               # 顶部日期控件
+    assert "date=" in body                        # 单日参数透传（date=空走全量）
     assert "_alSeq" in body                       # seq 守卫防过期响应
 
 
@@ -118,7 +121,8 @@ def test_choice_cn_and_midpoints(html):
 
 def test_status_bar_routing_and_nits(html):
     """2026-11-13 裁决 + review nits：报错收状态栏 / 页码重置 / 门中文 / 重跑预算披露。"""
-    assert "STATE.alUi.page = 1" in _fn(html, "rangeRefresh")
+    # 2026-12-02 区间改相位局部：页码重置在各自清除筛选（alClear 对象字面量 page: 1）
+    assert "page: 1" in _fn(html, "alClear")
     assert "TL_GATE_CN" in _fn(html, "alDetailHtml")
     # 2026-11-30 裁决：重跑=1 次 jev 调用（ok 板块档不再连带重判），披露冻结语义
     assert "1 次 jev 调用" in _fn(html, "alRerun"), "confirm 须披露冻结语义与预算"
@@ -245,7 +249,7 @@ def test_at_live_is_today_backfill_not_history(html):
     """评审 P1 回潮守卫：程序回填（当日值）不得隐藏实时区；仅显式选历史日才隐藏。"""
     body = _fn(html, "atLiveIsToday")
     assert "if (sel) return false" not in body, "vA4 前旧门控（回填即隐藏）禁止回潮"
-    assert "sel === today" in body, "门控必须是「选中日 == 今日」比较"
+    assert "sel === kplTodayKey()" in body, "门控必须是「选中日 == 今日」比较（日期归口全局）"
 
 
 def test_series_section_wired_into_detail(html):
@@ -307,14 +311,10 @@ def test_trial_null_last_sort(html):
 
 
 def test_trial_state_coverage_in_stats(html):
-    """状态栏最小化（用户裁决：删开发语义，只留「竞价试盘」）；覆盖缺口
-    fail-visible 转入 sbLog warn（不上屏）。"""
+    """页头小字退役（2026-12-02 裁决）；覆盖缺口 fail-visible 转入 sbLog warn（不上屏）。"""
     assert "AT.trialState = (r && r.trialState) || null;" in html
     fn = _fn(html, "atRender")
-    assert "'竞价试盘 · 数据暂不可用' : '竞价试盘'" in fn, "状态栏只留页名（全降级时显数据暂不可用）"
-    # 开发语义不上屏：状态栏赋值只含页名/降级两分支
-    stats_stmts = [ln for ln in fn.splitlines() if "atStats').textContent" in ln]
-    assert len(stats_stmts) == 1 and "'竞价试盘'" in stats_stmts[0],         "状态栏单语句最小化，无拼接开发语义"
+    assert "'atStats'" not in fn, "页头小字写入应退役"
     # 覆盖缺口仍可观测（sbLog warn，不上屏）
     assert "cov.push(`撮合终值 腾讯补 ${AT.trialState.open0925SupN}/缺 ${AT.trialState.open0925MissingN}`)" in fn
     assert "sbLog('warn', '[竞价试盘] ' + cov.join('；'))" in fn

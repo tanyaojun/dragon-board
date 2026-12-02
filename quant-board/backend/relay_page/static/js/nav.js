@@ -16,9 +16,7 @@ function setView(key){
   if (main !== 'relay'){ tb.innerHTML = ''; }
   else {
     tb.innerHTML = RELAY_VIEWS.map(([k, label]) => `<div class="tab${STATE.relayView === k ? ' on' : ''}"
-        onclick="setView('relay/${k}')">${esc(label)}</div>`).join('')
-      + `<div class="right"><span id="rangeBarHost"></span></div>`;
-    winMount();
+        onclick="setView('relay/${k}')">${esc(label)}</div>`).join('');
   }
   window.scrollTo({top: 0});
   renderCharts();
@@ -42,6 +40,19 @@ function setView(key){
   if (main !== 'lianban' && WL.pollTimer){ clearInterval(WL.pollTimer); WL.pollTimer = null; }
   if (main === 'kpllive') kplLiveEnter(); else kplLiveLeave();
 }
+// 顶部日期变更/全局刷新 → 当前 KPL 页按顶部日期重载（force=true 时穿透在途防重）
+function kplGlobalDateRefresh(force){
+  const fn = {
+    kpl: kplDateChange,
+    [DABAN_PAGE]: () => kplDabanDateChange(KPL.dabanView),
+    kpltrial: () => atDateChange(force),
+    kplpb: pbDateChange,
+    kplfk: () => fkDateChange(force),
+    kpllhb: kplLhbDateChange,
+    kplreg: () => kplRegLoad(!!force),
+  }[STATE.view];
+  if (fn) fn();
+}
 async function kplFetchPlateTree(){
   if (KPL.plateTree && Date.now() - KPL.plateTreeAt < 300000) return;
   KPL.plateTreeAt = Date.now();
@@ -52,8 +63,9 @@ async function kplFetchPlateTree(){
 }
 
 function renderRelayAnalysis(){
-  const agg = bandAgg();            // 窗口内聚合（唯一行源，5 子页共用）
-  renderPhasePanel(agg);
+  // 相位分线吃局部区间窗口；分带观察各面板吃全量分带日（区间不再全局）
+  renderPhasePanel(bandAgg(phaseBandDays()));
+  const agg = bandAgg();
   renderPhaseMatrix(agg);
   renderMoneyPanel(agg);
   renderZoneHits(agg);
@@ -82,7 +94,7 @@ function barChart(groups, color, opts){
 }
 
 function renderPhasePanel(agg){
-  agg = agg || bandAgg();
+  agg = agg || bandAgg(phaseBandDays());   // 相位分线默认行源=局部区间窗口
   const rows = agg.rows, rowsM = agg.have;
   const el = $('phaseSegs'); if (!el) return;
   if (!rows.length){
@@ -231,6 +243,19 @@ function zoneKey(z){
 }
 function setHitFilter(k){ STATE.hitFilter = k; renderZoneHits(); }
 function jumpDate(d){ $('date').value = d; STATE.relayFocus = null; loadAll(); }
+// 顶栏日期快捷切换：上一日只认 series 交易日；下一日候选并入今天——
+function shiftDate(dir){
+  const cur = $('date').value || ymdLocal(new Date());   // 空=实时当日语义，参与比较不退化为空串
+  const dates = (STATE.series || []).map(s => s.tradingDate).filter(Boolean).sort();
+  if (!dates.length) return;
+  const pool = dir < 0 ? dates : Array.from(new Set(dates.concat(ymdLocal(new Date())))).sort();
+  // 今天尚无 series 档时仍可前进到今天，不卡在端点
+  const cand = pool.filter(d => dir < 0 ? d < cur : d > cur);
+  const next = cand.length ? (dir < 0 ? cand[cand.length - 1] : cand[0]) : cur;
+  if (!next || next === cur) return;
+  $('date').value = next;
+  $('date').dispatchEvent(new Event('change'));
+}
 
 function renderDiagPanel(agg){
   const b = bandDoc(); const el = $('diagBands'); if (!el) return;
@@ -239,7 +264,6 @@ function renderDiagPanel(agg){
     renderBandRefreshWarn(); return; }
   const w = b.window || {};
   const rows = agg.rows;
-  const rg = STATE.relayRange || {};
   const bars = b.bars || {};
   renderBandRefreshWarn();
   const bandRows = agg.bands.filter(r => BAND_ORDER.includes(r.name));
@@ -388,8 +412,9 @@ function wireChartTip(id){
 }
 
 function renderCharts(){
-  const ptsR = rangedSeries().filter(r => r.relayIndex != null);
-  if (ptsR.length < 2){ $('relayChart2').innerHTML = '<div class="empty">当前统计窗口内序列不足（放宽度或点「全部」）</div>'; return; }
+  winMount();   // 相位分线局部区间条挂载（区间不再全局）
+  const ptsR = phaseRangeSeries().filter(r => r.relayIndex != null);
+  if (ptsR.length < 2){ $('relayChart2').innerHTML = '<div class="empty">当前统计窗口内序列不足（放宽窗口或点「全部」）</div>'; return; }
   const tempsR = {}; for (const r of ptsR) if (r.dayTemperature != null) tempsR[r.tradingDate] = r.dayTemperature;
   drawRelayChart('relayChart2', ptsR, tempsR);
 }

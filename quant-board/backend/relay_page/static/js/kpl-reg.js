@@ -29,16 +29,15 @@ function regEnsureDates(dates, rerender){
   if (!uniq.length) return;
   Promise.all(uniq.map(d => kplRegEnsure(d))).then(rs => { if (rs.some(Boolean)) rerender(); });
 }
-function kplRegEnter(){ kplRegLoad(false); }
-function kplRegDateChange(){ kplRegLoad(false); }
+function kplRegEnter(){ kplRegLoad(false); }   // 日期变更/刷新经 kplGlobalDateRefresh 直达 kplRegLoad
 async function kplRegLoad(force){
-  const date = ($('kplRegDate') || {}).value || '';
+  const sel = kplSelDate();
+  const date = sel === kplTodayKey() ? '' : sel;   // 今天=最新档语义（不传日期参）
   const pill = $('kplRegPill'), meta = $('kplRegMeta');
   if (pill) pill.innerHTML = '<span class="dot"></span>加载中';
   try {
     const r = await jget(KPL_API + '/regulatory' + (date ? '?date=' + encodeURIComponent(date) : ''));
     KPLREG.data = r;
-    if (r.ok && r.date && !date) $('kplRegDate').value = r.date;
     if (r.ok) KPLREG.byDate[r.date] = r.by_code || {};
     if (pill) pill.innerHTML = r.ok ? '<span class="dot" style="background:#16a34a"></span>已加载' : '<span class="dot" style="background:#dc2626"></span>暂不可用';
     if (meta) meta.textContent = r.ok ? ('档日 ' + r.date + ' · 更新 ' + (r.archived_at || '--') + ' · 命中 ' + Object.keys(r.by_code || {}).length + ' 只') : (r.reason || 'no_archive');
@@ -135,13 +134,11 @@ function kplDabanRender(view){
     : '<tbody><tr><td class="empty">'
       + (snap ? (snap.ok ? '列表为空（盘前/收盘态可能无数据，稍后自动刷新）' : '数据暂不可用（原因见底部状态栏）')
              : '等待当日数据（打开页签自动加载）') + '</td></tr></tbody>';
-  const ts = snap && snap.ts ? new Date(snap.ts * 1000).toLocaleTimeString('zh-CN', {hour12: false}) : '--';
   if (snap && snap.pages_missing && snap.pages_missing.length && window.sbLog)
     sbLog('warn', `[${conf.title}] 页缺口 ${snap.pages_missing.join(',')}`);
+  // 非「实时」档（历史/回退存档）标注在右表标题
   const mode = kplDabanModeLabel(view);
-  $(conf.p + 'Stats').textContent =
-    `${conf.title}（${mode}）· 更新 ${ts} · 共 ${rows.length} 只${kplDabanPoolNote(view)}`
-    + (snap && snap.date ? ` · ${snap.date}` : '');
+  if (mode !== '实时') $(conf.p + 'StockTitle').textContent += '（' + mode + '）';
 }
 
 // 组内领涨序：连板高度↓→封板时间早↑→主力净额↓（App 无下发字段，title 注口径）

@@ -2,8 +2,8 @@
 """relay_page【题材龙头】连板指数子视图守卫（2026-10-20 用户裁决第三轮）。
 
 需求：题材龙头**不是独立页**，而是「连板指数 · 日级判定」目录的子视图（rv-themes），
-与【涨停分析】共用页头 `#relayKpi`（点行 KPI 联动该日）与 tabbar 右侧时间范围控件
-（`STATE.relayRange` 同一区间，`rangeRefresh` 联动重拉）；**删除**初版自建的 tlKpi。
+与【涨停分析】共用页头 `#relayKpi`（点行 KPI 联动该日）；行源按顶部日期单日取
+（与板块节点 nodesFetch 同模式，2026-12-02 用户裁决）；**删除**初版自建的 tlKpi。
 
 交互对齐涨停分析（relayRow / relayToggle 分工）：
 - 点行 = 选中该日（KPI 联动），再点取消；
@@ -64,19 +64,26 @@ def test_is_relay_subview_not_standalone_page(html: str) -> None:
     assert "themeLeaders: ['题材龙头']" not in html
 
 
-def test_shares_relay_kpi_and_range(html: str) -> None:
-    """共用 KPI 与时间范围：删除自建 tlKpi；行源吃 relayRange；rangeRefresh 联动重拉。"""
+def test_shares_relay_kpi_and_fetches_by_top_date(html: str) -> None:
+    """共用 KPI；行源按顶部日期单日取（与板块节点 nodesFetch 同模式，
+    2026-12-02 用户裁决：顶部日期条件过滤 + 上一日/下一日快捷切换）。"""
     assert 'id="tlKpi"' not in html, "初版自建 KPI 必须删除（与页头 relayKpi 重复）"
-    assert "tlFetch()" in _fn(html, "rangeRefresh"), "区间变更必须联动重拉题材龙头"
     fetch = _fn(html, "tlFetch")
-    assert "STATE.relayRange" in fetch, "取数必须用共享区间（与涨停分析同一 relayRange）"
-    assert "rangedSeries()" in fetch, "区间惰性初始化走 rangedSeries 同一口径"
-    assert "start=" in fetch and "end=" in fetch, "区间参数透传给读口"
+    assert "selectedDate()" in fetch, "取数必须吃顶部日期控件（与板块节点同模式）"
+    assert "date=" in fetch, "单日参数透传给读口（date=空走全量）"
     # 根前端用的单日路径不得被破坏
     api = Path(__file__).resolve().parents[2] / "backend" / "api" / "hotlist_jev_limitup_routes.py"
     api_src = api.read_text(encoding="utf-8")
     assert 'date: str | None = None' in api_src, "单日路径必须保留（根前端消费）"
     assert '"$gte"' in api_src and '"$lte"' in api_src, "区间查询用 $gte/$lte 闭区间"
+
+
+def test_top_date_quick_shift_wired(html: str) -> None:
+    """顶栏日期控件两侧上一日/下一日按钮：沿 series 交易日切换并走统一 change 链。"""
+    topbar = re.search(r"<header class=\"topbar\">.*?</header>", html, re.S).group(0)
+    assert "shiftDate(-1)" in topbar and "shiftDate(1)" in topbar, "日期控件两侧须挂上一日/下一日"
+    fn = _fn(html, "shiftDate")
+    assert "tradingDate" in fn and "dispatchEvent" in fn, "切换只认 series 交易日并触发 change→loadAll"
 
 
 def test_row_click_selects_day_for_kpi(html: str) -> None:
