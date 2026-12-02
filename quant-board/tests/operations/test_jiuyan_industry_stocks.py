@@ -340,22 +340,47 @@ def test_weekly_guard_stale_or_never_launches(monkeypatch, fake_env, tmp_path):
     monkeypatch.setattr(SCH.subprocess, "Popen",
                         lambda cmd, **kw: launched.append(cmd))
     monkeypatch.setattr(SCH.Path, "mkdir", lambda self, *a, **k: None, raising=False)
+    log_file = tmp_path / f"stocktree-{today}.log"
+    monkeypatch.setattr(SCH, "_stocktree_log_path", lambda t: log_file)
     # in-flight 互斥（review P2）：当日日志已存在（mtime=今日）不再 Popen
-    real_log = Path(__file__).resolve().parents[2] / "logs" / f"stocktree-{today}.log"
-    real_log.parent.mkdir(parents=True, exist_ok=True)
-    real_log.write_text("[1/108] in-flight\n", encoding="utf-8")
-    try:
-        out = SCH._maybe_launch_stocktree_weekly(today)
-        assert str(out.get("reason", "")).startswith("in_flight_or_done_today")
-        assert launched == []
-        real_log.unlink()                      # 清掉 in-flight 标记后再触发
-        out = SCH._maybe_launch_stocktree_weekly(today)
-        assert out.get("launched") is True and len(launched) == 1
-        assert "--stock-tree" in launched[0]
-    finally:
-        if real_log.exists():
-            real_log.unlink()
+    log_file.write_text("[1/108] in-flight\n", encoding="utf-8")
+    out = SCH._maybe_launch_stocktree_weekly(today)
+    assert str(out.get("reason", "")).startswith("in_flight_or_done_today")
+    assert launched == []
+    log_file.unlink()                      # 清掉 in-flight 标记后再触发
+    out = SCH._maybe_launch_stocktree_weekly(today)
+    assert out.get("launched") is True and len(launched) == 1
+    assert "--stock-tree" in launched[0]
     # env 关闭 → 不发
     monkeypatch.setenv("JIUYAN_STOCKTREE_WEEKLY_ENABLED", "0")
     out2 = SCH._maybe_launch_stocktree_weekly(today)
     assert out2["skipped"] is True
+
+
+def test_weekly_guard_budget_tracks_pending_size(monkeypatch, fake_env, tmp_path):
+    """预算额度=当日已用+待拉节点数+余量：额度不随产业树一级节点数漂移时，
+    待拉数大于固定额度即每日 skippedByBudget 顺延（停更病根回归锁定）。"""
+    from datetime import datetime as _dt, timedelta as _td
+    from backend.operations import schedule as SCH
+    now = _dt.now()
+    today = now.strftime("%Y-%m-%d")
+    stale_batch = (now - _td(days=8)).strftime("%Y-%m-%d")
+    S.save_industry_stocks(fake_env, code="0079", name="国产机器人",
+                           batch_date=stale_batch, stocks=_stocks(["300454"]))
+    # 一级产业节点新增 150 个（含种子共 152 待拉 > 旧固定额度 110）：树扩容形态
+    for i in range(150):
+        fake_env[S.COLLECTION_INDUSTRY].docs[str(1000 + i)] = {
+            "_id": str(1000 + i), "code": str(1000 + i), "name": f"产业{i}", "level": 1}
+    monkeypatch.setattr(SCH.repository_factory, "get_runtime_mongodb_database",
+                        lambda: fake_env)
+    launched: list[list] = []
+    monkeypatch.setattr(SCH.subprocess, "Popen",
+                        lambda cmd, **kw: launched.append(cmd))
+    monkeypatch.setattr(SCH.Path, "mkdir", lambda self, *a, **k: None, raising=False)
+    log_file = tmp_path / f"stocktree-{today}.log"
+    monkeypatch.setattr(SCH, "_stocktree_log_path", lambda t: log_file)
+    out = SCH._maybe_launch_stocktree_weekly(today)
+    assert out.get("launched") is True and len(launched) == 1
+    budget = int(launched[0][launched[0].index("--budget") + 1])
+    # 已用 0 + 待拉 152（150 新增 + 种子 2）+ 余量 8 = 160；旧额度 110 在待拉 > 110 时必顺延
+    assert budget >= 150 + 8, f"额度 {budget} 未覆盖待拉全量，周刷会被预算顺延"

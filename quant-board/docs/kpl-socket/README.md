@@ -369,6 +369,13 @@ staged1/staged2 的「阈值窗」拟合是过拟合（150-170 帧/窗恰好拟�
   生命周期同款；在订上限 2、超时回队、当日去重、定时重扫；`KPL_ZT_REASON_SUBS`
   回 1）——池级「瞬间全池订阅」不再存在；2013 池级面维持关闭不变。
   合同唯一来源：[zt-reason-ondemand-preregistration-20261128.md](zt-reason-ondemand-preregistration-20261128.md)。
+  **2026-12-02 supersede（用户裁决恢复 2013 盘中题材热度）**：`KPL_THEME_SUBS`
+  回 1，池级订阅面=涨停池成员自动跟随（进池数秒内到流），推送即落库
+  kpl_daban_pool（单写者=collector）；`load_theme_corpus` 读口合同不变（2013
+  日档在场仍优先 corpus_source='socket_2013'，缺档走 theme_stock_mappings 日级
+  兑底）。当时摘除的并发总量根因已由 §3.12/§3.14/§3.15 修复大幅缓解
+  （订阅面 750 帧→约 200，活跃订阅预算内），残留风险=App 无池级 2013 用法
+  （异常指纹），若盘中复现 10054 杀连按回滚键退回并归因。
 - P1 ✅（2026-11-17 用户裁决「按股票代码落库，不按池」）：归档层本就是
   stock_id 并集（全日成员覆盖，非单刻快照），下游消费全是按代码查成员
   （leader lookup、rank/total），无「同刻全池深度」消费者 → 2103 非竞价池每池 1 页

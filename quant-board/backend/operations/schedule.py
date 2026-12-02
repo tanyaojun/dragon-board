@@ -350,13 +350,18 @@ def jiuyan_theme_collect_enabled() -> bool:
     return os.environ.get("JIUYAN_THEME_COLLECT_ENABLED", "1") != "0"
 
 
+def _stocktree_log_path(today: str) -> Path:
+    """stocktree 挂跑日志路径（当日 mtime=在途互斥标记；测试注入隔离用）。"""
+    return Path(__file__).resolve().parents[2] / "logs" / f"stocktree-{today}.log"
+
+
 def _maybe_launch_stocktree_weekly(today: str) -> dict[str, Any]:
     """V3-1 全成分周频刷新守卫（2026-10-25 用户拍板「每周日全量」的等价实现）。
 
     周日无交易日挂链 → 改为交易日 16:10 守卫：距 `jiuyan_industry_stocks` 最新
     成功批次 ≥7 自然日（或从未拉过）则 Popen 挂跑全量，节假日自动顺延补拉。
-    Popen 不等待：108 次 × 20s 间隔 ≈ 36min+ 远超任何步骤超时；断点续拉保证
-    被杀后下一守卫窗口续上。开关 `JIUYAN_STOCKTREE_WEEKLY_ENABLED=0` 可关。
+    Popen 不等待：串行 20s 间隔，挂跑时长随待拉节点数增长、远超任何步骤超时；
+    断点续拉保证被杀后下一守卫窗口续上。开关 `JIUYAN_STOCKTREE_WEEKLY_ENABLED=0` 可关。
     """
     if os.environ.get("JIUYAN_STOCKTREE_WEEKLY_ENABLED", "1") == "0":
         return {"ok": True, "skipped": True, "reason": "disabled"}
@@ -375,7 +380,7 @@ def _maybe_launch_stocktree_weekly(today: str) -> dict[str, Any]:
             age = 99
         if age < 7:
             return {"ok": True, "skipped": True, "reason": f"fresh_batch:{batch}"}
-    log_path = Path(__file__).resolve().parents[2] / "logs" / f"stocktree-{today}.log"
+    log_path = _stocktree_log_path(today)
     # 在途互斥（review P2）：当日日志已存在（手工挂跑进行中/已跑）不再 Popen——
     # 完成态由上方批次年龄判定覆盖，这里拦的正是 in-flight 窗口（双进程并发会
     # 双倍速率撞 errCode=9 + 同日志互写）。
@@ -387,14 +392,21 @@ def _maybe_launch_stocktree_weekly(today: str) -> dict[str, Any]:
         except OSError:
             pass
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    # 动态预算（review P3-1）：16:10 collect_once 已用 N 次计入同一账本，固定
-    # 120 在 N 大时会把周刷挤成连续顺延——传「当日已用 + 108 全量 + 2 重试余量」。
+    # 动态预算：全量额度=当日已用+待拉节点数+重试余量；额度必须随产业树
+    # 一级节点数漂移，固定额度低于待拉数会把周刷挤成每日 skippedByBudget 顺延。
     try:
         used = _ts.calls_recorded(db, today)
-    except Exception:  # noqa: BLE001 — 计数失败不拦刷新，回落静态预算
+    except Exception:  # noqa: BLE001 — 计数失败不拦刷新，回落零已用
         used = 0
+    try:
+        pending_n = len(_ts.pending_industry_stock_codes(db, today))
+    except Exception as exc:  # noqa: BLE001 — 待拉清单不可得=挂跑无意义，如实报错
+        return {"ok": False, "error": {"code": "stocktree_pending_failed",
+                                       "message": f"{type(exc).__name__}: {exc}"}}
+    if not pending_n:
+        return {"ok": True, "skipped": True, "reason": "no_pending_industries"}
     cmd = [sys.executable, "-m", "backend.operations.jiuyan_theme_collect",
-           "--stock-tree", "--date", today, "--budget", str(used + 110)]
+           "--stock-tree", "--date", today, "--budget", str(used + pending_n + 8)]
     try:
         with log_path.open("a", encoding="utf-8") as fh:
             subprocess.Popen(cmd, cwd=str(Path(__file__).resolve().parents[2]),

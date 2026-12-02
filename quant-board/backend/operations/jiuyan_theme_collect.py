@@ -186,7 +186,7 @@ def collect_stock_tree(*, codes: list[str] | None = None, fetch_date: str | None
     """全成分归档（V3-1，2026-10-25 用户三拍板：全量 108 首拉/周频全量/全量纳入+披露强度）。
 
     - 待拉清单 = level1 节点 − 当日已成功（断点续拉；--force 重拉当日）；
-    - 预算：默认 max(日预算 12, 周刷预算 JIUYAN_STOCKTREE_WEEKLY_BUDGET=120)，
+    - 预算：默认 max(日预算 12, 周刷预算 JIUYAN_STOCKTREE_WEEKLY_BUDGET, 待拉全量+余量)，
       调度守卫会按当日已用动态传 --budget；手工窄口场景用 --budget 覆盖；
     - 限流护栏同 collect_once：串行 20s 间隔 + errCode=9 退避 60s 重试 1 次
       + errCode=110 force_refresh 重铸自愈（token 寿命 ~30 调用，首拉实测）；
@@ -207,7 +207,8 @@ def collect_stock_tree(*, codes: list[str] | None = None, fetch_date: str | None
             pending = [{"code": str(n["code"]), "name": str(n.get("name") or "")}
                        for n in pending]
 
-    default_budget = max(daily_call_budget(), _stocktree_weekly_budget())
+    default_budget = max(daily_call_budget(), _stocktree_weekly_budget(),
+                         len(pending) + 8)
     budget = default_budget if budget is None else int(budget)
     used = S.calls_recorded(db, fetch_date)
     stats: dict[str, Any] = {"ok": True, "fetchDate": fetch_date, "mode": "stock_tree",
@@ -288,7 +289,7 @@ def collect_stock_tree(*, codes: list[str] | None = None, fetch_date: str | None
 
 
 def _stocktree_weekly_budget() -> int:
-    """周刷预算（调度挂点默认 120 = 108 全量 + 产业树 1 + 重试余量；env 可覆盖）。"""
+    """周刷预算（JIUYAN_STOCKTREE_WEEKLY_BUDGET；与日预算、待拉全量取大生效）。"""
     try:
         return max(1, int(os.environ.get("JIUYAN_STOCKTREE_WEEKLY_BUDGET", 120)))
     except ValueError:
