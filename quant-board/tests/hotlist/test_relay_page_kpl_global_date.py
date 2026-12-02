@@ -101,6 +101,12 @@ def test_global_date_change_routes_to_active_kpl_page(js: str):
         "顶部日期 change 监听应触发 KPL 页刷新"
 
 
+def test_loadall_normalizes_empty_date(js: str):
+    """顶部日期手动清空后 loadAll 仍按今天取数：rise/dieban/labels 读口 date 必填。"""
+    fn = _fn(js, "loadAll")
+    assert "|| ymdLocal(new Date())" in fn, "loadAll 空日期应归一为今天（必填 date 读口不 422）"
+
+
 def test_global_refresh_carries_force(js: str):
     """顶部「刷新」force 语义：穿透 atLoad/fkLoad 在途防重；reg 强制重拉。"""
     router = _fn(js, "kplGlobalDateRefresh")
