@@ -562,8 +562,13 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
              for r in board_codes if str(r.get("code")) != code] if board else []
     bid_item = bid_items.get(code)
     bid_source = None
+    # 补源原始 item 留痕（腾讯榜外补源数值盘后不可重采，落库后 rebuild 可重建
+    # 主股行与同板 peers，消「重跑冻结语料永不更新」与「rebuild 盲区」复合缺陷）
+    supplement_item = None
     if bid_item is not None:
         bid_source = str(bid_item.get("source") or "kpl_bid_lane")
+        if bid_source == "tencent_auction":
+            supplement_item = dict(bid_item)
         bid_item = {**bid_item, "ratio_prev_vol": derive_bid_ratio_prev_vol(
             bid_item, (basis_map or {}).get(code))}
     # 撮合涨幅读数锚（过程事实行首帧→撮合差）：bid 通道 bidding_pct 优先
@@ -662,6 +667,7 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
             "corpusState": {"prevDate": prev_date, "bidLane": lanes.get("bidLane"),
                             "bidIn": code in bid_items, "bidSource": bid_source,
                             "bidSupplement": bid_supplement,
+                            "bidSupplementItem": supplement_item,
                             "bidTrio": (lanes.get("bidTrio") or {}).get(code),
                             "basisState": basis_state,
                             "prevPool": pool_prev.get("degraded"),

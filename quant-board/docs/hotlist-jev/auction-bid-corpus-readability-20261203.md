@@ -59,7 +59,11 @@
   备份（data/backups/auction_leader_label_overwrites/2026-12-03.jsonl）peers；
   净额/换手/竞昨比/涨停委买额/实际流通盘后不可重采逐项缺席；bidLineRestored
   Partial=true + rebuildReason 留痕。
-- **遗留待办（pre-registered）**：①runner 组装时把腾讯补源 item 数值落库
-  （corpusState 或日档旁路），晨间值可审计、rebuild 可全量重建；②rebuild 的
-  peers 重建序=leader docs find 序，与晨间 board_codes 序不一致 + 补源 peer
-  无值——待补源落库后统一修。
+- **遗留待办修复（同日）**：①runner 组装时把腾讯补源 item 数值落库
+  `corpusState.bidSupplementItem`（仅 bidSource=tencent_auction 时，原始 item
+  无 ratio）；②rebuild 恢复链：重建宇宙注入各 doc 的 bidSupplementItem（日档
+  +trio 看不到的榜外股可全量重建，主股行+peers 同源）；③peers 桶内序统一为
+  晨间人群序（冻结档 rows 序，缺席退回 find 序）。测试：runner 落库断言 +
+  rebuild 恢复链/冻结序用例；603080 真实档手工补落 bidSupplementItem
+  （来源=晨间备份 peers）后 rebuild 幂等自洽且补齐同板对比段。
+  603080 rebuildReason 已补完整留痕链。

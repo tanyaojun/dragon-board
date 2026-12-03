@@ -693,6 +693,9 @@ def rebuild_auction_bid_lines(db: Any, date: str, *,
       authorize_frozen_bypass=True 才绕过（用户授权留痕 rebuildReason/rebuiltAt）。
     - 补源股守卫：bidSource=tencent_auction 的档 new=None 不删行（补源数值只在
       runner 内存、盘后不可重采，删行=丢晨间已取得事实；preserved_supplement_n）。
+    - 补源恢复链：runner 落库 corpusState.bidSupplementItem 后，重建宇宙注入
+      该值——主股行与同板 peers 补源数值可全量重建；peers 桶内序=晨间人群序
+      （冻结档 rows），冻结档缺席退回 find 序。
     - 零 jev（§1.2-7）、零外呼：basis 离线不可恢复 → 竞昨比段原串保留
       （伪 0 剔除）；**禁止整篇 narrative 重生成**。
     - 单写者 = 本入口：update_one 字段级 $set（narrative/bidLine/bidLineState/
@@ -717,11 +720,27 @@ def rebuild_auction_bid_lines(db: Any, date: str, *,
     col = db[COLLECTION_LABELS]
     docs = list(col.find({"tradingDate": date}))
     leaders = [d for d in docs if d.get("docKind") == "leader"]
-    # peers 重建宇宙：同板 + 同源桶（trial 隔离，runner by_board/by_board_trial 同口径）
+    # 补源恢复链：腾讯榜外补源数值（runner 落库 corpusState.bidSupplementItem）
+    # 注入重建宇宙——日档+trio 看不到榜外股，不注入则补源主股行/peers 永远缺席
+    for d in docs:
+        c6 = str(d.get("code") or "")[-6:]
+        si = (d.get("corpusState") or {}).get("bidSupplementItem")
+        if c6 and isinstance(si, dict) and c6 not in bid:
+            bid[c6] = dict(si)
+    # peers 重建宇宙：同板 + 同源桶（trial 隔离，runner by_board/by_board_trial 同口径）；
+    # 桶内序=晨间人群序（冻结档 rows），冻结档缺席退回 docs find 序
+    frozen_rows = ((db["hotlist_jev_auction_leader_selections"].find_one({"date": date})
+                    or {}).get("rows")) or []
+    _freeze_order = {str(r.get("code"))[-6:]: i
+                     for i, r in enumerate(frozen_rows) if r.get("code")}
     by_board: dict[tuple, list[dict]] = {}
     for d in leaders:
         bucket = "trial" if d.get("boardSource") == "jiuyan_root_trial" else "main"
         by_board.setdefault((str(d.get("board") or ""), bucket), []).append(d)
+    if _freeze_order:
+        for key, members in by_board.items():
+            members.sort(key=lambda d: _freeze_order.get(
+                str(d.get("code"))[-6:], len(_freeze_order)))
     report: dict[str, Any] = {"ok": True, "date": date, "docs_n": len(docs),
                               "replaced_n": 0, "removed_n": 0, "no_change_n": 0,
                               "fallback_n": 0, "skipped_frozen_n": 0,

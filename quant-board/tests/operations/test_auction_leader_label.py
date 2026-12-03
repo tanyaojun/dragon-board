@@ -743,6 +743,10 @@ def test_bid_supplement_tencent_in_window(env, monkeypatch):
     cs = doc["corpusState"]
     assert cs["bidIn"] is True and cs["bidSource"] == "tencent_auction"
     assert cs["bidSupplement"] == "tencent_auction"
+    # 补源原始 item 落库（盘后不可重采；rebuild 恢复链原料）
+    si = cs["bidSupplementItem"]
+    assert si["source"] == "tencent_auction" and si["bidding_pct"] == 10.0 \
+        and si["bidding_amount"] == 11e6
 
 
 def test_bid_supplement_out_of_window_no_fake(env, monkeypatch):

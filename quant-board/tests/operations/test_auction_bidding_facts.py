@@ -497,6 +497,44 @@ def test_rebuild_path_a_exact_replace_and_remove(fx):
     assert e3["action"] == "preserved_supplement" and rep3["preserved_supplement_n"] >= 1
 
 
+def test_rebuild_supplement_item_restore_and_peers(fx):
+    """补源恢复链：corpusState.bidSupplementItem 注入重建宇宙——主股行全字段
+    恢复，同板 peers 从 peer doc 的补源 item 取值（序=冻结人群序）。"""
+    db = _labels_db(fx)
+    col = db.cols["hotlist_jev_auction_leader_labels"]
+    # 两只同板档：600410（日档在）与 999997（榜外补源，数值在 corpusState）
+    base = {"tradingDate": DATE, "docKind": "leader", "board": "国产算力",
+            "boardSource": "jiuyan_action_t1"}
+    main_doc = {**base, "_id": f"{DATE}:600410", "code": "600410", "name": "华胜天成",
+                "narrative": (next(x for x in fx["hotlist_jev_auction_leader_labels"]
+                                   if str(x.get("_id")).endswith("600410"))["narrative"]),
+                "corpusState": {}}
+    supp_doc = {**base, "_id": f"{DATE}:999997", "code": "999997", "name": "补源股",
+                "narrative": (f"{DATE} 交易日 · 竞价龙头盘前投喂\n待判龙头：补源股（999997）\n"
+                              "竞价（09:25 匹配价）：补源股 竞价涨幅 +2.01% 竞价成交额 498.0万\n题材证据块：测试"),
+                "bidLine": "竞价（09:25 匹配价）：补源股 竞价涨幅 +2.01% 竞价成交额 498.0万",
+                "corpusState": {"bidSource": "tencent_auction", "bidIn": True,
+                                "bidSupplementItem": {"source": "tencent_auction",
+                                                      "bidding_pct": 2.01,
+                                                      "bidding_amount": 4980000.0}}}
+    col.docs[main_doc["_id"]] = main_doc
+    col.docs[supp_doc["_id"]] = supp_doc
+    # 冻结人群序：补源股在前（冻结序重建后 peers 也应此序）
+    db.cols["hotlist_jev_auction_leader_selections"] = FakeCol(doc={
+        "date": DATE, "rows": [{"code": "999997", "board": "国产算力"},
+                               {"code": "600410", "board": "国产算力"}]})
+    rep = M.rebuild_auction_bid_lines(db, DATE)
+    m2 = col.docs[main_doc["_id"]]
+    ln = next(x for x in m2["narrative"].split("\n") if x.startswith("竞价（"))
+    # peers 补源值恢复 + 冻结序（补源股在前）
+    assert "同板竞价对比 补源股 +2.01% 额 498.0万" in ln
+    s2 = col.docs[supp_doc["_id"]]
+    s_ln = next(x for x in s2["narrative"].split("\n") if x.startswith("竞价（"))
+    # 补源主股行全字段重建（非 preserved：数值已可恢复）
+    assert s_ln == s2["bidLine"] and "竞价涨幅 +2.01%" in s_ln \
+        and "竞价成交额 498.0万" in s_ln
+
+
 def test_rebuild_frozen_guard_default_deny(fx):
     """冻结守卫：corpusFrozen 默认拒绝；显式授权才绕过（留痕）。"""
     db = _labels_db(fx)
