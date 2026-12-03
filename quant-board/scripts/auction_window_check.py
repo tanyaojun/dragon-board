@@ -219,20 +219,17 @@ def _matched_compare(date: str, code: str, drows: dict) -> bool:
     try:
         doc = _db()["kpl_auction_matched"].find_one({"_id": date})
     except Exception as exc:  # noqa: BLE001 — 体检只报告
-        print(f"
-[W] matched 对拍 {code}：❌ 读档失败 {type(exc).__name__}: {exc}")
+        print(f"\n[W] matched 对拍 {code}：❌ 读档失败 {type(exc).__name__}: {exc}")
         return False
     if not doc:
-        print(f"
-[W] matched 对拍 {code}：❌ kpl_auction_matched {date} 未落地"
+        print(f"\n[W] matched 对拍 {code}：❌ kpl_auction_matched {date} 未落地"
               f"（09:26 槽/16:10 自愈待落，不伪 0）")
         return False
     row = (doc.get("rows") or {}).get(code) or {}
     mine = drows.get(code) or {}
     w_pct, w_pr = row.get("pct"), row.get("price")
     m_pct, m_pr = mine.get("pct0925"), mine.get("p0925")
-    print(f"
-[W] matched 对拍 {code}（MBL 撮合终值档，mode={doc.get('mode')}）：")
+    print(f"\n[W] matched 对拍 {code}（MBL 撮合终值档，mode={doc.get('mode')}）：")
     print(f"    matched: pct={w_pct} price={w_pr}（snapshotAt={doc.get('snapshotAt')}）")
     print(f"    我方: pct0925={m_pct} p0925={m_pr}（src={mine.get('open0925Src')}）")
     ok = True

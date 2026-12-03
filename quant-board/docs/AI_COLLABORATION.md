@@ -260,6 +260,13 @@ v3 + 审计 `2026-09-30-emotion-score-audit.md` + 校准 `2026-09-30-emotion-sco
   → `GET /api/kpl/mood-lb-strength` → :8008 总览页【今日连板情绪】下方卡片
   （红线 strong/绿柱 df_num 同 0-100 轴，悬停高亮/时间窗切换，30s 轮询）；
   当日盘中点含在 HTTP 内，未新增 socket 2111 订阅面（详见 README §十五）。
+- **运维观测持久化 + 订阅面三裁决（2026-12-03，README §3.16）**：① 2013 题材热度
+  走 B 单股按需（与 2203 同构：在订 2/到流 402 退订/超时回队/1800s 重扫，池级爆发作废）；
+  ② detail 四通道开启（KPL_STOCK_DETAIL_SUBS=1，rplate/bdo/bf/abn 推送即落库实测全通）；
+  ③ daban_refresh 收敛 App「单页可见」（前端 daban-visible 上报 > 竞价窗 pid8 > 单帧轮转，
+  全页签不限时刻重发作废）；④ 会话事件 JSONL 落盘 + death_cause_counts 重启回灌；
+  ⑤ 门控运行时覆盖落盘/TTL 到期自动回落/reset 端点（夜间空转建连实证修复）；
+  ⑥ auction_window_check.py 语法错误修复（11-20 起不可运行）。全量 5638 passed。
 - **凭据红线（2026-10-27 提交前脱敏）**：KPL_USER_ID/KPL_TOKEN 代码零默认值（默认游客 userId=0），
   正式账户值只走环境变量注入（本地参考值存 gitignored 的 `.tmp_review/kpl_credentials.env`）；
   任何 KPL 凭据/token/盐值不得入仓。

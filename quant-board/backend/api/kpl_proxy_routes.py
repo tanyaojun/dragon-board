@@ -105,6 +105,27 @@ async def trading_gate(request: Request) -> JSONResponse:
         )
 
 
+@router.post("/daban-visible")
+async def daban_visible(request: Request) -> JSONResponse:
+    """前端可见页上报（2026-12-03 daban_refresh 单页可见语义）：透传 :8002。
+
+    body: {"pid"?: int|null}——null/缺省=清除上报；非法 pid 上游 400 fail-fast。"""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    try:
+        r = await _get_client().post(_UPSTREAM_HTTP + "/api/kpl/daban-visible",
+                                     json=body or {}, timeout=10)
+        return JSONResponse(content=r.json(), status_code=r.status_code)
+    except Exception as exc:
+        return JSONResponse(
+            content={"ok": False, "degraded": True,
+                     "reason": f"kpl_upstream_unavailable: {exc}"},
+            status_code=502,
+        )
+
+
 _DATE_LEN = 10
 
 

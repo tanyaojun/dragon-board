@@ -290,6 +290,7 @@ function atEnter(){
   atLoad();
   if (!AT.pollTimer) AT.pollTimer = setInterval(atPollTick, 3000);   // 3s 心跳，间隔自适应（atPollInterval）
   atLiveEnter();   // 竞价实时过程区（socket 直采 pid=8，5s 本机轮询，零 KPL 外呼）
+  kplDabanReportVisible(8);   // daban_refresh 单页可见：试盘页可见 → pid=8 上报
   kplFitHeight('#tab-kpltrial .kpl-layout');
 }
 // 窗口外 60s（读口全量重派生秒级耗时，固定 3s 空转）

@@ -103,6 +103,7 @@ function kplDabanSelect(view, plate){
 }
 async function kplDabanEnter(view){
   KPL.dabanView = view;
+  kplDabanReportVisible();   // 2026-12-03 daban_refresh 单页可见：进页/切模式上报可见页
   // 日期归口全局：进页按顶部日期对齐实时/历史（切子模式同样重对齐，口径一致）
   const sel = kplSelDate();
   KPL.dabanMode[view] = sel === KPL.today ? 'live' : 'history';
@@ -113,10 +114,27 @@ async function kplDabanEnter(view){
   if (!kplDabanPoll){
     kplDabanPoll = setInterval(() => {
       if (STATE.view !== DABAN_PAGE){ clearInterval(kplDabanPoll); kplDabanPoll = null; return; }
+      kplDabanReportVisible();   // 30s 心跳维持可见页上报 TTL
       if (KPL.dabanMode[KPL.dabanView] !== 'live') return;
       kplDabanFetch(KPL.dabanView);
     }, 4000);
   }
+}
+let kplDabanVisibleLast = {pid: null, ts: 0};
+function kplDabanReportVisible(pidOpt){
+  // daban_refresh 单页可见（2026-12-03）：上报当前可见 2103 页签 → collector
+  // POST /api/kpl/daban-visible {pid}。个股行情页不传参（取当前模式），
+  // 竞价试盘页传 8。静默失败不影响页面（采集侧有轮转兑底）。
+  let pid = pidOpt;
+  if (pid == null){
+    const conf = DABAN_PAGES[KPL.dabanView];
+    if (!conf || STATE.view !== DABAN_PAGE) return;
+    pid = conf.pid;
+  }
+  const now = Date.now();
+  if (kplDabanVisibleLast.pid === pid && now - kplDabanVisibleLast.ts < 25000) return;
+  kplDabanVisibleLast = {pid, ts: now};
+  jpost('/api/kpl/daban-visible', {pid}).catch(() => {});
 }
 const DABAN_ARCHIVE_VIEWS = ['kplzt', 'kplbid', 'kplzb', 'kpldt'];
 function kplStockChrome(){

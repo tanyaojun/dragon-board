@@ -1970,8 +1970,9 @@ class TestZeroPacing20261119:
         assert proto.CMD_STOCK_ZT_BIG_ORDER in sent_cmds, "detail lane 未覆盖"
 
     def test_zero_sleep_daban_refresh_and_group_lanes(self, monkeypatch):
-        """订阅页签 3s 重请求 lane + 动态面 3001/3006 lane 经 _drain_send，
-        同样零 sleep（§3.13 泛化后 12 帧/ tick）。"""
+        """订阅页签 3s 重请求 lane + 动面 3001/3006 lane 经 _drain_send，
+        同样零 sleep。daban_refresh 2026-12-03 收敛单页可见语义：无前端上报
+        且非竞价窗 → 单帧轮转（1 帧/tick）。"""
         svc = KplCollectorService(FakeCodec(), device_id="d", daban_list_pages=7)
         sleeps: list[float] = []
         monkeypatch.setattr("backend.services.kpl_collector_service.time.sleep",
@@ -1979,12 +1980,19 @@ class TestZeroPacing20261119:
         fake = FakeSocket([])
         svc._daban_last_refresh = 0.0
         svc._drain_daban_refresh(fake, iter(range(1, 100)).__next__, now=1000.0)
-        assert len(fake.sent) == 12, "pid8 7 页+其余 5 页签各 1 页"
+        assert len(fake.sent) == 1, "单页可见语义：无上报非竞价窗 → 轮转 1 帧/tick"
+        assert svc._daban_refresh_stats["mode"] == "rotate"
+        # 前端可见页上报后：TTL 内该 pid 全页重请求
+        svc._daban_last_refresh = 0.0
+        svc.set_daban_visible(8)
+        svc._drain_daban_refresh(fake, iter(range(100, 200)).__next__, now=1000.0)
+        assert len(fake.sent) == 8, "可见 pid=8 → 7 页+本 tick 群组首 chunk 之前的 7 帧"
+        assert svc._daban_refresh_stats["mode"] == "visible"
         svc.set_subscriptions(["801044", "801045"])
-        svc._drain_group_frames(fake, iter(range(100, 200)).__next__)
-        assert len(fake.sent) == 13, "裁决 (a)：每 tick 一帧（3001 首 chunk）"
-        svc._drain_group_frames(fake, iter(range(100, 200)).__next__)
-        assert len(fake.sent) == 14, "次 tick 续发 3006"
+        svc._drain_group_frames(fake, iter(range(200, 300)).__next__)
+        assert len(fake.sent) == 9, "裁决 (a)：每 tick 一帧（3001 首 chunk）"
+        svc._drain_group_frames(fake, iter(range(300, 400)).__next__)
+        assert len(fake.sent) == 10, "次 tick 续发 3006"
         assert sleeps == []
 
     def test_setup_multi_chunk_rest_queued(self, monkeypatch):

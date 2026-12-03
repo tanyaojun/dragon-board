@@ -111,6 +111,12 @@ _ZT_REASON_TIMEOUT_S = _env_float("KPL_ZT_REASON_TIMEOUT_S", 8.0)
 _ZT_REASON_RESWEEP_S = _env_float("KPL_ZT_REASON_RESWEEP_S", 1800.0)
 # 显式关闭 KPL_THEME_SUBS=0（切换需重启进程）；订阅面=涨停池成员自动跟随（2026-11-08 题材库）。
 _THEME_SUBS = _env_flag("KPL_THEME_SUBS")
+# 2013 单股按需取数（2026-12-03 走 B，与 2203 同构）：KPL_THEME_INFLIGHT=在订上限
+# （默认 2）、KPL_THEME_TIMEOUT_S=超时回队秒（默认 8）、KPL_THEME_RESWEEP_S=重扫
+# 周期（默认 1800，0=不重扫）。订阅面=涨停池当日成员待取队列。
+_THEME_INFLIGHT = int(_env_float("KPL_THEME_INFLIGHT", 2))
+_THEME_TIMEOUT_S = _env_float("KPL_THEME_TIMEOUT_S", 8.0)
+_THEME_RESWEEP_S = _env_float("KPL_THEME_RESWEEP_S", 1800.0)
 # 个股详情四通道订阅（2026-11-11 ④，实弹开火开关）：默认关（纪律：实弹开火需
 # 用户预登记+预算确认，AGENTS §1.2-7）；显式开启 KPL_STOCK_DETAIL_SUBS=1
 # （切换需重启进程）；订阅面=涨停池成员自动跟随（bdo=2014/bf=2202/abn=2030/
@@ -171,6 +177,16 @@ _PID8_REFRESH = os.environ.get("KPL_PID8_REFRESH", "1").strip().lower() in (
 # 3004 单帧拉取条数（2026-10-30 用户裁决 30→120，覆盖实际上榜全名单 ~83 只；
 # 切换需重启进程；开火验证记录见 docs/kpl-socket/README.md §13.2）
 _LHB_REALTIME_COUNT = int(os.environ.get("KPL_LHB_REALTIME_COUNT", "120"))
+# 运维观测持久化（2026-12-03）：会话事件 JSONL（死因/重建/门控历史，重启回灌
+# death_cause_counts）+ 门控运行时覆盖状态（重启恢复、TTL 到期自动回落——防
+# 「夜间临时改门控忘恢复」整夜空转，11-30/12-02/12-03 实证）。
+# KPL_GATE_OVERRIDE_TTL_S=0 表示覆盖不过期（不推荐）。测试注入 None 关闭。
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_EVENT_LOG = os.environ.get(
+    "KPL_EVENT_LOG", str(_REPO_ROOT / "logs" / "kpl_session_events.jsonl"))
+_GATE_STATE = os.environ.get(
+    "KPL_GATE_STATE", str(_REPO_ROOT / "data" / "kpl_trading_gate_override.json"))
+_GATE_OVERRIDE_TTL_S = _env_float("KPL_GATE_OVERRIDE_TTL_S", 7200.0)
 # 身份凭据只从环境变量读（不入仓；正式值在 quant-board/.env.local，游客 userId=0 可收
 # 行情但会话寿命较短；进程环境已设同名变量时以环境变量优先——settings 加载器不覆盖）
 _USER_ID = os.environ.get("KPL_USER_ID", "0")
@@ -199,6 +215,9 @@ _service = KplCollectorService(
     zt_reason_timeout_s=_ZT_REASON_TIMEOUT_S,
     zt_reason_resweep_s=_ZT_REASON_RESWEEP_S,
     theme_subs=_THEME_SUBS,
+    theme_inflight=_THEME_INFLIGHT,
+    theme_timeout_s=_THEME_TIMEOUT_S,
+    theme_resweep_s=_THEME_RESWEEP_S,
     stock_detail_subs=_STOCK_DETAIL_SUBS,
     # 2026-11-18：订阅 setup 内联连发（App qn0.z() 同款）。历史注：「0x40 时间窗」
     # 动机已证伪（真凶=3101 错用 0x40 通道，README §3.7），inline 保留纯因 App 同款。
@@ -226,7 +245,10 @@ _service = KplCollectorService(
     rebuild_enabled=_env_flag("KPL_REBUILD_ENABLED"),
     rebuild_union_k=int(os.environ.get("KPL_REBUILD_UNION_K", "3") or 3),
     rebuild_cooldown_s=float(os.environ.get("KPL_REBUILD_COOLDOWN_S", "90") or 90),
-    rebuild_rate_budget=int(os.environ.get("KPL_REBUILD_RATE_BUDGET", "300") or 300))
+    rebuild_rate_budget=int(os.environ.get("KPL_REBUILD_RATE_BUDGET", "300") or 300),
+    event_log_path=_EVENT_LOG,
+    gate_state_path=_GATE_STATE,
+    gate_override_ttl_s=_GATE_OVERRIDE_TTL_S)
 
 
 def _get_service() -> KplCollectorService:
@@ -303,6 +325,9 @@ async def trading_gate(request: Request) -> JSONResponse:
         return JSONResponse(status_code=400,
                             content={"ok": False, "reason": "body 须为 JSON 对象"})
     svc = _get_service()
+    if body.get("reset") is True:
+        svc.reset_trading_gate()   # 清除运行时覆盖，回落默认值并删状态文件
+        return JSONResponse(content={"ok": True, **svc.status()})
     try:
         svc.set_trading_gate(enforce=body.get("enforce"),
                              windows=body.get("windows"),
@@ -352,6 +377,32 @@ def daban_list(pid_type: int = 8) -> JSONResponse:
     无快照（采集未运行/未订阅/非交易时段首拉）返回结构化降级载荷（fail-visible）。
     """
     return JSONResponse(content=_get_service().get_daban_list(pid_type))
+
+
+@app.post("/api/kpl/daban-visible")
+async def daban_visible(request: Request) -> JSONResponse:
+    """前端可见页上报（2026-12-03 daban_refresh 单页可见语义）。
+
+    body: {"pid"?: int|null}——relay 个股行情/试盘页当前模式对应的 2103 页签；
+    null/缺省=清除上报。TTL 内该 pid 按 App 可见页 3s 重请求，过期回落
+    竞价窗/轮转语义。非法 pid 400 fail-fast。"""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400,
+                            content={"ok": False, "reason": "body 须为 JSON 对象"})
+    pid = body.get("pid")
+    if pid is not None and not isinstance(pid, int):
+        return JSONResponse(status_code=400,
+                            content={"ok": False, "reason": f"pid 须为整数或 null，got {pid!r}"})
+    svc = _get_service()
+    try:
+        face = svc.set_daban_visible(pid)
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"ok": False, "reason": str(exc)})
+    return JSONResponse(content={"ok": True, "daban_refresh": face})
 
 
 @app.post("/api/kpl/subscriptions")

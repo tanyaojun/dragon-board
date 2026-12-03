@@ -376,6 +376,9 @@ staged1/staged2 的「阈值窗」拟合是过拟合（150-170 帧/窗恰好拟�
   兑底）。当时摘除的并发总量根因已由 §3.12/§3.14/§3.15 修复大幅缓解
   （订阅面 750 帧→约 200，活跃订阅预算内），残留风险=App 无池级 2013 用法
   （异常指纹），若盘中复现 10054 杀连按回滚键退回并归因。
+  **2026-12-03 supersede（用户裁决走 B）**：池级形态作废，改单股按需取数
+  （App 详情屏生命周期同款，与 2203 同构），见 §3.16；残留风险（App 无池级用法
+  的异常指纹）随池级面摘除消除；读口/落库合同不变。
 - P1 ✅（2026-11-17 用户裁决「按股票代码落库，不按池」）：归档层本就是
   stock_id 并集（全日成员覆盖，非单刻快照），下游消费全是按代码查成员
   （leader lookup、rank/total），无「同刻全池深度」消费者 → 2103 非竞价池每池 1 页
@@ -760,6 +763,54 @@ dynamic_group 零 sleep、setup 前竞态 POST 不重复发守卫。
 corpus_persist fc_ok/rt_ok 起计；WS quotes 板块覆盖≈订阅面（非 3 id）；
 daban_refresh frames_sent 线性、refresh_merged_n 增长、evicted_n 停增；
 death_cause_counts 无升级。
+
+### 3.16 运维观测持久化 + 订阅面三裁决（2013 走 B / detail 开 / daban_refresh 单页可见）（2026-12-03）
+
+背景：早盘复盘发现三隐患——① 2013 池级恢复后从未盘中实弹（12-02 档 theme_items
+全部落在 12-03 凌晨 03:38-03:39 夜间会话）；② 夜间建连实证（11-30 20:16/21:59、
+12-02 21:02、12-03 03:38）——运行时门控覆盖不落盘、无留痕，临时改验证忘恢复即
+整夜空转；③ 死因/重建观测全在内存，重启归零，事后无法复盘。用户三裁决同轮落地：
+
+1. **2013 走 B：单股按需取数（与 2203 同构）**。池级「每会话全量重订+无退订」
+   作废：改为待取队列（涨停池 pid=1 当日页成员，页日期门同 2203）+ 在订上限
+   `KPL_THEME_INFLIGHT`（默认 2，App per-stock 画像）+ 快照到流即 402 退订
+   （`KPL_SUB_UNIQUE_ID=1`+`KPL_UNSUB_ENABLED=1` 前提）+ 超时回队（
+   `KPL_THEME_TIMEOUT_S` 默认 8s，连续 3 次停发）+ 重扫 `KPL_THEME_RESWEEP_S`
+   （默认 1800s，捕捉热度演进）+ 退订背压/预算耗尽放行语义同 2203。回滚键不变
+   （`KPL_THEME_SUBS=0`）。status 新增 `theme_face`（与 zt_reason_face 同构）。
+   2013 无 App 池级用法的异常指纹风险随池级面摘除而消除。
+2. **detail 四通道开启**（用户裁决：`KPL_STOCK_DETAIL_SUBS=1`，重启生效）。
+   订阅面=涨停池成员每会话重建（6h 既有逻辑），块发静默 flush 合同不变；
+   面成本披露=成员×4 帧/会话（无退订，事件型订阅需长订）。若盘中 rst/1002
+   升级按回滚键关闭。
+3. **daban_refresh 收敛 App「单页可见」语义**（supersede §3.13 泛化条目的
+   「订阅即可见=全页签不限时刻重发」）。App 一次只有一个可见页在 3s 重请求
+   （BaseTimerTaskFragment 每 Fragment 一个定时器）。headless 等价三级优先：
+   ① 前端可见页上报（`POST /api/kpl/daban-visible {pid}`，relay 个股行情/试盘
+   页切模式+心跳上报，TTL 90s）> ② 竞价窗 [09:00,09:35) pid=8 无头消费者
+   （竞价链 universe+密度依赖，§3.11）> ③ 单帧轮转（每 3s 一页）。帧数上限：
+   轮转 1 帧/3s≈28.8k/日；可见页=页深×1/3s（动态页深封顶）。旧「12-40 帧/3s
+   随池深放大」作废。status `daban_refresh` 新增 `mode`（visible|auction|rotate）
+   /`visible_pid`；页签集无 pid8 时竞价窗不硬选（轮转兜底）。
+4. **会话事件落盘**：`logs/kpl_session_events.jsonl`（env `KPL_EVENT_LOG`，测试
+   注入 None 关闭）追加 session_death/session_rebuild/trading_gate JSONL；启动
+   回灌当日 `death_cause_counts`（观测跨重启连续，跨日不串档）；写失败计数
+   fail-visible。
+5. **门控运行时覆盖持久化**：`data/kpl_trading_gate_override.json`（env
+   `KPL_GATE_STATE`）；set_trading_gate 落盘（tmp+replace 原子写），重启恢复
+   （status `trading_gate.source`=default|runtime|restored + `expires_at`），
+   TTL `KPL_GATE_OVERRIDE_TTL_S`（默认 7200s，0=不过期）到期自动回落默认值，
+   `POST /api/kpl/trading-gate {"reset": true}` 手动清除（:8000 透传同款）。
+6. **auction_window_check.py 语法错误修复**（11-20 `19fc9f71` 起 f-string 换行
+   致 README §3.11 指定验收命令不可运行，两周末被发现——该验收从未跑过；
+   12-02 档实跑：①②③✅、日档页完整❌=夜间会话页缓存不完整的历史事实）。
+
+测试：`test_kpl_theme_ondemand.py` 13 用例（在订上限/无到流不扩张/到流退订补位/
+超时回队/多次超时停发/跨会话不重订/会话回队首/重扫/背压/退订关断面帽/旧日页
+不入队/发送失败回队 fail-fast/开关关）+ `test_kpl_ops_persistence.py` 10 用例
+（事件落盘/回灌同日/门控恢复/过期清除/损坏忽略/TTL 到期回落/reset/无路径）+
+daban-visible 端点/重置端点用例；pid8_refresh 测试重写单页可见口径（19 用例）。
+全量 5638 passed + 6 skipped。
 
 ## 四、数据语义与已知限制
 
@@ -1410,8 +1461,10 @@ jev 投喂口径：消费方按 `stock_id` 与涨停池成员 join，把 `gene` 
 - 源：个股盘口「题材库」页签推送 `ServiceHqStock.StockRelatedThemeResp`
   （stockId=1, items=2{id=1,name=2,number=3 float}，proto 反编译自 ServiceHqStock.java
   描述符，与 2203 同批 jadx 产物互证）；请求 `Hq.HQReq{f1 stockId}`（与 2203 同款）。
-- 订阅：与 2203 试点完全同款——`KPL_THEME_SUBS`（默认开）、订阅面=涨停池（2103 pid=1）
-  成员自动跟随、无退订、每会话重建订阅（服务器 TTL 同源）；读口
+- 订阅：与 2203 试点完全同款——`KPL_THEME_SUBS`（默认开）；**采集模型（2026-12-03
+  换代）**：改单股按需取数（走 B，与 2203 同构：在订上限 2、快照到流即 402 退订、
+  当日去重、30 分钟重扫），订阅面合同唯一来源=§3.16；旧池级「每会话全量重订+无
+  退订」（2026-12-02）作废；读口
   `GET /api/kpl/theme-heat`（:8002）。
 - 写入：`archive_theme_corpus`（每轮拉 theme-heat；**字段级 $set**）；`theme_items[]`
   （stock_id 并集，themes 原样不改写不拼接）+ `theme_date/theme_source='socket_2013'`

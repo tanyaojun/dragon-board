@@ -74,6 +74,43 @@ class TestServeTradingGate:
         assert svc._enforce_trading_hours is True       # 非法值不污染现值
         assert svc.trading_gate_status()["windows"] == [["09:00", "11:30"], ["13:00", "15:35"]]
 
+    def test_reset_clears_override(self, serve_client):
+        """2026-12-03：POST {"reset": true} 清除运行时覆盖回落默认值。"""
+        client, svc = serve_client
+        client.post("/api/kpl/trading-gate", json={"enforce": False})
+        r = client.post("/api/kpl/trading-gate", json={"reset": True})
+        assert r.status_code == 200 and r.json()["ok"] is True
+        g = svc.trading_gate_status()
+        assert g["enforce"] is True and g["source"] == "default"
+
+
+class TestServeDabanVisible:
+    def test_report_pid(self, serve_client):
+        """2026-12-03 daban_refresh 单页可见：可见页上报 → collector 状态可观测。"""
+        client, svc = serve_client
+        r = client.post("/api/kpl/daban-visible", json={"pid": 1})
+        assert r.status_code == 200 and r.json()["ok"] is True
+        face = r.json()["daban_refresh"]
+        assert face["visible_pid"] == 1
+
+    def test_clear_report_with_null(self, serve_client):
+        client, svc = serve_client
+        client.post("/api/kpl/daban-visible", json={"pid": 8})
+        r = client.post("/api/kpl/daban-visible", json={"pid": None})
+        assert r.status_code == 200
+        assert r.json()["daban_refresh"]["visible_pid"] is None
+
+    @pytest.mark.parametrize("body", [
+        {"pid": "8"},
+        {"pid": 9},
+        {"pid": [8]},
+    ])
+    def test_invalid_400(self, serve_client, body):
+        client, _svc = serve_client
+        r = client.post("/api/kpl/daban-visible", json=body)
+        assert r.status_code == 400
+        assert r.json()["ok"] is False
+
 
 class _FakeResp:
     status_code = 200

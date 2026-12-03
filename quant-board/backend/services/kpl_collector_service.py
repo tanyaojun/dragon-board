@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 import queue
@@ -306,8 +307,21 @@ class KplCollectorService:
         zt_reason_timeout_s: float = 8.0,
         zt_reason_resweep_s: float = 1800.0,
         theme_subs: bool = True,
+        # 2013 单股按需取数（2026-12-03 用户裁决走 B：App 详情屏生命周期同款，
+        # 与 2203 同构）：theme_inflight=同一时刻在订股数上限；theme_timeout_s=
+        # 在订未到流退订回队秒数；theme_resweep_s=已到流集合重扫周期（0=不重扫）。
+        theme_inflight: int = 2,
+        theme_timeout_s: float = 8.0,
+        theme_resweep_s: float = 1800.0,
         stock_detail_subs: bool = False,
         corpus_db_factory: Optional[Any] = None,
+        # 运维观测持久化（2026-12-03，fail-visible 落盘；None=关闭，测试默认关）：
+        # event_log_path=会话生命周期事件 JSONL 追加文件（session_death/
+        # session_rebuild/trading_gate，启动回灌当日 death_cause_counts）；
+        # gate_state_path=门控运行时覆盖状态文件（重启恢复+TTL 到期自动回落）。
+        event_log_path: Optional[str] = None,
+        gate_state_path: Optional[str] = None,
+        gate_override_ttl_s: float = 7200.0,
         # 2026-11-10 假说判别实验：读循环开始后前 N 秒纯读不发（保活/drain 全部延后），
         # 看杀连时刻落在宽限期内（=setup 打标定时处决）还是宽限期结束时（=循环期发送
         # 触发）。生产经 serve_kpl_socket env KPL_LOOP_SEND_GRACE 传 5；测试传 0。
@@ -482,13 +496,21 @@ class KplCollectorService:
         self._unsub_seq_ids: Dict[int, List[int]] = {}
         self._unsub_frames_sent = 0   # 会话级 402 帧计数（_session 复位，m6）
         self._zt_reason_lock = threading.Lock()
-        # 2013 个股题材库热度推送（2026-11-08 题材龙头语料第 2 项）：与 2203 完全同款
-        # 模式——订阅面=涨停池（2103 pid=1）成员自动跟随、无退订、每会话重建订阅
-        # （服务器 TTL 同源）；请求 Hq.HQReq{f1 stockId}，number=题材热度（float）。
+        # 2013 个股题材库热度推送（2026-11-08 题材龙头语料第 2 项）：单股按需取数
+        # （2026-12-03 走 B，与 2203 同构，订阅面合同见 README §3.16）；
+        # 请求 Hq.HQReq{f1 stockId}，number=题材热度（float）。
         self._theme_subs = bool(theme_subs)
         self._theme_snap: Dict[str, Dict[str, Any]] = {}   # stock_id → {stock_id, themes, ts}
-        self._theme_subscribed: set = set()
-        self._pending_theme: List[str] = []
+        self._theme_subscribed: set = set()                # 本会话已发订阅的股
+        self._pending_theme: List[str] = []                # 待取队列（队首优先）
+        self._theme_inflight_max = max(1, int(theme_inflight))
+        self._theme_timeout_s = max(1.0, float(theme_timeout_s))
+        self._theme_resweep_s = max(0.0, float(theme_resweep_s))
+        self._theme_inflight: Dict[str, float] = {}        # stock_id → 订阅发出时刻
+        self._theme_done: Dict[str, float] = {}            # stock_id → 快照到流时刻
+        self._theme_fail: Dict[str, int] = {}              # stock_id → 本轮超时次数
+        self._theme_skip: set = set()                      # 本轮多次超时不再重发
+        self._theme_sweep_t0 = time.time()
         self._theme_lock = threading.Lock()
         # 个股详情四通道订阅（2026-11-11 ④，2014/2202/2030/2010）：与 2203/2013 完全同款
         # 模式（订阅面=涨停池成员自动跟随、无退订、每会话重建订阅）。**默认关**——本轮
@@ -533,8 +555,16 @@ class KplCollectorService:
         # fail-fast+退避梯，不新增重试循环（红线 9）。kwarg/env 名 pid8 为历史兼容。
         self._daban_refresh = bool(pid8_refresh)
         self._daban_refresh_stats: Dict[str, Any] = {
-            "frames_sent": 0, "last_ts": 0.0, "send_drops": 0}
+            "frames_sent": 0, "last_ts": 0.0, "send_drops": 0,
+            "mode": "rotate", "visible_pid": None}
         self._daban_last_refresh = 0.0   # 会话重建随 setup 初始 burst 重置（_session）
+        # 2026-12-03 用户裁决「收敛到 App 单页可见语义」：可见页=前端上报
+        # （set_daban_visible，TTL 内该 pid 按 3s 重请求）；无上报时竞价窗
+        # （09:00-09:35）pid=8 为无头消费者（竞价链 universe+密度依赖，§3.11）；
+        # 其余时段单帧轮转（每 3s 一页，App 一次只有一个页签在重请求的保守泛化）。
+        self._daban_visible_pid: Optional[int] = None
+        self._daban_visible_ts = 0.0
+        self._daban_rotate_cursor = 0
         # 2026-11-20 §3.13：订阅面变更事件驱动 3001/3006 chunk 帧队列
         # （API 线程加锁入队、会话线程单写者发送；面不变不重发防跑步机）
         self._pending_group_frames: List[Dict[str, Any]] = []
@@ -578,6 +608,23 @@ class KplCollectorService:
         self._stats = {"sessions": 0, "pushes": 0, "errors": 0, "started_at": 0.0,
                        "last_setup_s": 0.0, "last_session_s": 0.0,
                        "anti_cheat_rounds": 0}
+        # 门控运行时覆盖持久化（2026-12-03）：运行时改门控落盘，重启恢复、TTL 到期
+        # 自动回落默认值——防「夜间临时改门控验证→忘恢复→整夜空转连接」（
+        # 11-30/12-02/12-03 夜间建连实证，详见 README §3.4 门控条目）。置于 _stats
+        # 之后：恢复失败路径需 _err 可用。
+        self._gate_defaults = {"enforce": bool(enforce_trading_hours),
+                               "windows": list(self._trading_windows),
+                               "weekends_off": True}
+        self._gate_state_path = gate_state_path
+        self._gate_override_ttl_s = max(0.0, float(gate_override_ttl_s))
+        self._gate_source = "default"            # default|runtime|restored
+        self._gate_expires_ts: Optional[float] = None
+        self._load_gate_state()
+        # 会话事件落盘（session_death/session_rebuild/trading_gate 追加 JSONL；
+        # None=关闭，测试默认关）。启动回灌当日 death_cause_counts（观测跨重启连续）。
+        self._event_log_path = event_log_path
+        self._event_log_fails = 0
+        self._rehydrate_death_causes()
 
     # ---- 公共 API ----
 
@@ -771,6 +818,59 @@ class KplCollectorService:
         return list(self._stock_ids)
 
     _PID8_REFRESH_INTERVAL_S = 3.0   # App BaseTimerTaskFragment 默认 3000ms 同款
+    _DABAN_VISIBLE_TTL_S = 90.0      # 前端可见页上报有效期（30s 心跳+裕量）
+
+    def _in_auction_refresh_window(self, now: Optional[float] = None) -> bool:
+        """竞价重请求窗 [09:00,09:35) CST：pid=8 无头消费者窗（竞价链 universe
+        与竞价序列密度依赖 pid8 3s 重请求，§3.11；09:35 后若无前端可见上报
+        回落单帧轮转）。仅作用于重请求目标选择，非门控。"""
+        dt = datetime.datetime.fromtimestamp(
+            now if now is not None else time.time(), tz=TZ_SHANGHAI)
+        hm = dt.hour * 60 + dt.minute
+        return 9 * 60 <= hm < 9 * 60 + 35
+
+    def set_daban_visible(self, pid: Optional[int]) -> Dict[str, Any]:
+        """前端可见页上报（relay 个股行情/试盘页当前模式）：TTL 内该 pid 页签按
+        App 可见页语义 3s 重请求；上报过期回落竞价窗/轮转语义。pid=None 清除。"""
+        if pid is not None:
+            pid = int(pid)
+            if pid not in self._daban_list_pids:
+                raise ValueError(
+                    f"pid 须在订阅页签集 {list(self._daban_list_pids)} 内，got {pid!r}")
+        self._daban_visible_pid = pid
+        self._daban_visible_ts = time.time() if pid is not None else 0.0
+        self._daban_refresh_stats["visible_pid"] = pid   # 立即观测（mode 随下 tick 更新）
+        return self._daban_refresh_status()
+
+    def _daban_refresh_targets(self, now: float) -> List[Tuple[int, int]]:
+        """本 tick 应重请求的 (pid, page) 集合（2026-12-03 单页可见语义）。
+
+        优先级：前端可见页（TTL 内）> 竞价窗 pid=8 > 单帧轮转。旧行为
+        （全部页签×动态页深每 3s 全量重发，强市日 12-40 帧/3s）随本裁决作废。
+        """
+        pages = {pid: list(range(self._daban_pid_pages(pid)))
+                 for pid in self._daban_list_pids}
+        visible: Optional[int] = None
+        if (self._daban_visible_pid is not None
+                and now - self._daban_visible_ts <= self._DABAN_VISIBLE_TTL_S
+                and self._daban_visible_pid in pages):
+            visible = self._daban_visible_pid
+            self._daban_refresh_stats["mode"] = "visible"
+        elif self._in_auction_refresh_window(now) and 8 in pages:
+            visible = 8
+            self._daban_refresh_stats["mode"] = "auction"
+        else:
+            self._daban_refresh_stats["mode"] = "rotate"
+        if visible is not None:
+            self._daban_refresh_stats["visible_pid"] = visible
+            return [(visible, pg) for pg in pages[visible]]
+        self._daban_refresh_stats["visible_pid"] = None
+        flat = [(pid, pg) for pid in sorted(pages) for pg in pages[pid]]
+        if not flat:
+            return []
+        cur = self._daban_rotate_cursor % len(flat)
+        self._daban_rotate_cursor = (cur + 1) % len(flat)
+        return [flat[cur]]
 
     def _daban_pid_pages(self, pid: int) -> int:
         """页深：pid=8 固定 _daban_list_pages；其余页签按缓存 maxSize 动态覆盖全池。
@@ -800,16 +900,20 @@ class KplCollectorService:
         订阅页签（README §3.13）：裁决 A 零节流后 setup 一次性 2103 订阅帧同瞬
         burst，上游对部分一次性请求不回包（pid=0/1/2/3/6 五页签全天无快照 →
         no_pool_date 链式拒落库）；pid8 因 3s 重请求形成天然重试而幸存。App
-        语义=BaseTimerTaskFragment「页可见且静止」3000ms 重请求，headless 等价=
-        订阅即可见 → 会话在位即每 3s 重请求（不限时刻，window_active 纯观测）。
+        语义=BaseTimerTaskFragment「页可见且静止」3000ms 重请求；2026-12-03
+        用户裁决前 headless 等价误取「订阅即可见=全部页签不限时刻重发」，
+        本轮收敛（见下方订阅面语义段）。
         帧形态与 setup 6d 完全同款（pkg 0x40 + ext 02 0837）；零节流（裁决 A）；
         send 失败 fail-visible 后 fail-fast 上抛重连（ErrResp 1002 既有杀连链）。
         落库联动：2103 pid8 每帧即归档（既有钩子不变）。
 
-        订阅面预算观测（红线 10，非门控）：pid8 7 页+其余页签各 1 页（默认 6
-        页签=12 帧）/3s≈4 帧/s、全天≈57.6k 帧/日仅 status 观测；2s recv 网格
-        量化→实际节拍 3-4s（披露）。注册表同 topic 重登记合并更新既有条目
-        （kpl_sub_registry.register），不再每 tick 新增致淘汰洪泛。
+        订阅面语义（2026-12-03 用户裁决收敛到 App「单页可见」）：本 tick 目标
+        由 _daban_refresh_targets 决定——前端可见页（TTL 内）> 竞价窗 pid=8 >
+        单帧轮转（每 3s 一页）。帧形态与 setup 6d 完全同款（pkg 0x40 + ext
+        02 0837）；零节流（裁决 A）；send 失败 fail-visible 后 fail-fast 上抛
+        重连（ErrResp 1002 既有杀连链）。落库联动：2103 每帧即归档（既有钩子
+        不变）。帧数观测（非门控）：轮转 1 帧/3s≈28.8k/日上限；可见页=其页深
+        ×1/3s（动态页深封顶）。注册表同 topic 重登记合并更新既有条目。
         """
         if not self._daban_refresh or not self._daban_subs:
             return
@@ -820,16 +924,14 @@ class KplCollectorService:
             return
         self._daban_last_refresh = now
         items = []
-        for pid in self._daban_list_pids:
-            n_pages = self._daban_pid_pages(pid)
-            for page in range(n_pages):
-                req_pb = daban.build_daban_stock_list_req_pb(
-                    pid, index=page * self._daban_list_page_size,
-                    count=self._daban_list_page_size)
-                items.append({
-                    "cmd": daban.CMD_DABAN_STOCK_LIST, "req": req_pb,
-                    "ext": bytes([0x02]) + struct.pack(">H", daban.CMD_DABAN_STOCK_LIST),
-                    "priority": pid == 8, "key": f"pid{pid}:{page}"})
+        for pid, page in self._daban_refresh_targets(now):
+            req_pb = daban.build_daban_stock_list_req_pb(
+                pid, index=page * self._daban_list_page_size,
+                count=self._daban_list_page_size)
+            items.append({
+                "cmd": daban.CMD_DABAN_STOCK_LIST, "req": req_pb,
+                "ext": bytes([0x02]) + struct.pack(">H", daban.CMD_DABAN_STOCK_LIST),
+                "priority": pid == 8, "key": f"pid{pid}:{page}"})
         try:
             self._drain_send(sock, next_seq, items, "daban_refresh")
         except OSError as exc:
@@ -855,6 +957,8 @@ class KplCollectorService:
                 "last_ts": self._daban_refresh_stats["last_ts"],
                 "send_drops": self._daban_refresh_stats["send_drops"],
                 "window_active": self._auction_window_active(),
+                "mode": self._daban_refresh_stats["mode"],
+                "visible_pid": self._daban_refresh_stats["visible_pid"],
                 "pages_by_pid": {str(pid): self._daban_pid_pages(pid)
                                  for pid in self._daban_list_pids}}
 
@@ -1289,22 +1393,8 @@ class KplCollectorService:
                         cmd=dcmd, req=req, ext=dext, seq=seq,
                         lane=f"detail:{dl}", key=sid, sent_at=time.time()))
             return
-        with self._theme_lock:
-            batch = list(self._pending_theme)
-            self._pending_theme.clear()
-        cmd = proto.CMD_STOCK_RELATED_THEME
-        for sid in batch:
-            req = proto.build_hq_req_pb(sid)
-            enc = self._codec.enc(req)
-            ext = self._stock_sub_ext(cmd)   # per-stock 唯一 subId hint（§12）
-            seq = next_seq()
-            frame = proto.build_frame(cmd, seq, enc or req, d=0,
-                                      encrypted=bool(enc), pkg=proto.PKG_ROUTE, ext=ext)
-            self._dbg("C", frame)
-            sock.sendall(frame)
-            self._sub_registry.register(SubEntry(
-                cmd=cmd, req=req, ext=ext, seq=seq, lane=lane, key=sid,
-                sent_at=time.time()))
+        # 2013 theme lane 不再 setup 内联（2026-12-03 走 B）：在订上限必须在唯一
+        # 发送点（_drain_theme_subs 读循环维护 tick）维持，同 2203 决策口径。
 
     def _drain_setup_subs(self, sock: Any, next_seq: Any) -> None:
         """发送待发 setup 订阅帧（daban 家族 21xx/2103/2112/3004/3101，2026-11-10 重排）。
@@ -1461,17 +1551,19 @@ class KplCollectorService:
         return queued
 
     def _queue_theme_new(self, stock_ids: List[str]) -> int:
-        """新入池成员入队 2013 订阅（与 2203 同款去重；会话线程 drain 发送）。"""
+        """涨停池成员入 2013 待取队列（2026-12-03 走 B：与 2203 同款去重，
+        已到流/在订/已排队/本轮多次超时的不重复入队）。"""
         if not self._theme_subs:
             return 0
         new_ids: List[str] = []
         with self._theme_lock:
             for sid in stock_ids:
                 sid = str(sid or "").strip()
-                if sid and sid not in self._theme_subscribed:
-                    self._theme_subscribed.add(sid)
-                    new_ids.append(sid)
-                    self._pending_theme.append(sid)
+                if (not sid or sid in self._theme_done or sid in self._theme_inflight
+                        or sid in self._theme_skip or sid in self._pending_theme):
+                    continue
+                self._pending_theme.append(sid)
+                new_ids.append(sid)
         if new_ids:
             self._emit(KplEvent(type="theme_heat_status", ts=time.time(),
                                 note=f"queued {len(new_ids)} new 2013 subscriptions",
@@ -1479,32 +1571,134 @@ class KplCollectorService:
         return len(new_ids)
 
     def _drain_theme_subs(self, sock: Any, next_seq: Any) -> None:
-        """发送待订阅 2013 帧（与 _drain_zt_reason_subs 同款：整队一次发完，
-        send 失败 fail-fast 重连，下一会话 6g 全量补订自愈）。"""
+        """2013 单股按需取数（2026-12-03 用户裁决走 B；与 _drain_zt_reason_subs
+        同构：App 详情屏生命周期同款 订阅 → 快照 → 退订）。在订 ≤ 上限；快照到流
+        或超时退订后由队首补位；退订瞬态积压时背压不发新订阅；402 会话帧预算耗尽
+        清队放行；退订关闭时每会话最多发在订上限帧。sendall 失败 fail-visible 后
+        fail-fast 结束会话重连（未发股回队首）。重扫清空已到流集合捕捉热度演进
+        （resweep_s=0 不重扫）。"""
         if not self._theme_subs:
             return
+        now = time.time()
+        if (self._theme_resweep_s > 0
+                and now - self._theme_sweep_t0 >= self._theme_resweep_s):
+            with self._theme_lock:
+                self._theme_done.clear()
+                self._theme_fail.clear()
+                self._theme_skip.clear()
+                self._theme_sweep_t0 = now
+            self._stats["theme_resweeps"] = self._stats.get("theme_resweeps", 0) + 1
+            self._queue_theme_new(self._pool_stock_ids_today())
         with self._theme_lock:
-            pending = list(self._pending_theme)
-            self._pending_theme = []
-        if not pending:
+            timed_out = [sid for sid, t0 in self._theme_inflight.items()
+                         if now - t0 > self._theme_timeout_s]
+            for sid in timed_out:
+                del self._theme_inflight[sid]
+                fails = self._theme_fail.get(sid, 0) + 1
+                self._theme_fail[sid] = fails
+                if fails < self._ZT_REASON_MAX_TIMEOUTS:
+                    self._pending_theme.append(sid)
+                else:
+                    self._theme_skip.add(sid)
+        if timed_out:
+            self._stats["theme_timeouts"] = (
+                self._stats.get("theme_timeouts", 0) + len(timed_out))
+            self._emit(KplEvent(type="theme_heat_status", ts=now,
+                                note=f"{len(timed_out)} inflight 2013 subscriptions timed out",
+                                stock_ids=timed_out))
+        self._sync_theme_unsub()
+        blocked = bool(self._pending_unsub) or (
+            not self._unsub_enabled
+            and len(self._theme_subscribed) >= self._theme_inflight_max)
+        if blocked:
+            if self._pending_theme:
+                self._stats["theme_stalls"] = self._stats.get("theme_stalls", 0) + 1
             return
-        batch = pending   # 2026-11-18 拆 8 帧/tick 限流：整队一次发完（2026-11-19 裁决 A 后零节流）
+        with self._theme_lock:
+            slots = self._theme_inflight_max - len(self._theme_inflight)
+            batch = self._pending_theme[:max(0, slots)]
+            del self._pending_theme[:len(batch)]
+            for sid in batch:
+                self._theme_inflight[sid] = now
+                self._theme_subscribed.add(sid)
+        if not batch:
+            return
         items = [{"cmd": proto.CMD_STOCK_RELATED_THEME, "req": proto.build_hq_req_pb(sid),
                   "ext": self._stock_sub_ext(proto.CMD_STOCK_RELATED_THEME), "key": sid} for sid in batch]
         try:
             self._drain_send(sock, next_seq, items, "theme")
         except OSError as exc:
             sent = getattr(exc, "sent_count", 0)
+            with self._theme_lock:
+                for sid in batch[sent:]:
+                    self._theme_inflight.pop(sid, None)
+                    self._theme_subscribed.discard(sid)
+                self._pending_theme[:0] = batch[sent:]
             dropped = len(batch) - sent
             self._stats["theme_send_drops"] = self._stats.get("theme_send_drops", 0) + dropped
             fail_sid = batch[min(sent, len(batch) - 1)] if batch else ""
             self._err(f"2013 subscribe send failed ({fail_sid}): {exc} "
                       f"(sent={sent} dropped={dropped}, fail-fast reconnect)")
-            self._emit(KplEvent(type="subscribe_send_dropped", ts=time.time(),
+            self._emit(KplEvent(type="subscribe_send_dropped", ts=now,
                                 lane="theme", cmd=proto.CMD_STOCK_RELATED_THEME,
                                 sent=sent, dropped=dropped, session=self._session_no,
                                 error=str(exc)))
-            raise   # 2026-11-18 拆 _sock_dead：send 失败=结束会话重连重建
+            raise   # send 失败=连接已死，结束会话重连重建
+        self._stats["theme_sent"] = self._stats.get("theme_sent", 0) + len(batch)
+
+    def _reset_theme_session(self) -> None:
+        """会话开始：服务器订阅随上一会话失效，在订股回队首；已到流股不重订。"""
+        with self._theme_lock:
+            stale = list(self._theme_inflight)
+            self._theme_inflight.clear()
+            self._theme_subscribed.clear()
+            self._pending_theme = stale + [
+                s for s in self._pending_theme if s not in stale]
+        if not self._sub_staged:
+            self._queue_theme_new(self._pool_stock_ids_today())
+
+    def _on_theme_arrived(self, sid: str) -> None:
+        """在订股 2013 快照到流：释放在订位并记完成（跨会话不重订，重扫时清空）。"""
+        with self._theme_lock:
+            if sid not in self._theme_inflight:
+                return
+            del self._theme_inflight[sid]
+            self._theme_done[sid] = time.time()
+            self._theme_fail.pop(sid, None)
+            self._stats["theme_arrived"] = self._stats.get("theme_arrived", 0) + 1
+
+    def _sync_theme_unsub(self) -> None:
+        """已不在订的 2013 条目入 402 退订队（App 详情屏 onPause 同款）。"""
+        if not self._unsub_enabled:
+            return
+        with self._theme_lock:
+            keep = set(self._theme_inflight)
+        cands = self._sub_registry.unsub_candidates(
+            "theme", proto.CMD_STOCK_RELATED_THEME, keep)
+        for e in cands:
+            if e.sub_id not in self._pending_unsub:
+                self._pending_unsub.append(e.sub_id)
+        self._sub_registry.mark_unsub_sent(cands)
+
+    def _theme_face(self) -> Dict[str, Any]:
+        """2013 单股按需订阅面观测（尽力快照，供 status 跨线程读）。"""
+        with self._theme_lock:
+            inflight, queued = len(self._theme_inflight), len(self._pending_theme)
+            done = len(self._theme_done)
+            sweep_age = time.time() - self._theme_sweep_t0
+        return {
+            "inflight_max": self._theme_inflight_max,
+            "timeout_s": self._theme_timeout_s,
+            "resweep_s": self._theme_resweep_s,
+            "inflight": inflight, "queued": queued, "done_n": done,
+            "sweep_age_s": round(sweep_age, 1),
+            "sent": self._stats.get("theme_sent", 0),
+            "arrived": self._stats.get("theme_arrived", 0),
+            "timeouts": self._stats.get("theme_timeouts", 0),
+            "stalls": self._stats.get("theme_stalls", 0),
+            "resweeps": self._stats.get("theme_resweeps", 0),
+            "stale_page_skips": self._stats.get("theme_stale_page_skips", 0),
+        }
 
     # 详情四通道发送语义（2026-11-11 探针 K1/K3/I1 定案）：服务器对 detail 订阅的
     # 响应是「静默期 flush」——订阅帧连续发送期间零响应，发送停止后 <1s 内全量
@@ -1647,6 +1841,7 @@ class KplCollectorService:
             "theme_heat": len(self._theme_snap),
             "zt_reasons_subscribed": len(self._zt_reason_subscribed),
             "zt_reason_face": self._zt_reason_face(),
+            "theme_face": self._theme_face(),
             # 开关位观测（2026-11-11 ④）：详情四通道订阅是否开启 + 各 lane 待发/已订计数
             "stock_detail_subs": self._stock_detail_subs,
             "stock_detail_pending": {lane: len(self._pending_detail[lane])
@@ -1958,12 +2153,21 @@ class KplCollectorService:
 
     def trading_gate_status(self) -> Dict[str, Any]:
         """门控观测单一出口（status()/trading_gate 事件/前端共用，不双源）。"""
+        expires = None
+        if self._gate_expires_ts:
+            expires = datetime.datetime.fromtimestamp(
+                self._gate_expires_ts, tz=TZ_SHANGHAI).isoformat(timespec="seconds")
         return {
             "enforce": self._enforce_trading_hours,
             "windows": [[f"{s // 60:02d}:{s % 60:02d}", f"{e // 60:02d}:{e % 60:02d}"]
                         for s, e in self._trading_windows],
             "weekends_off": self._trading_weekends_off,
             "in_session": self._in_trading_session(),
+            # 运行时覆盖来源与到期（2026-12-03）：default=默认值；runtime=前端运行时
+            # 改（落盘+TTL 到期自动回落）；restored=重启从状态文件恢复
+            "source": self._gate_source,
+            "expires_at": expires,
+            "override_ttl_s": self._gate_override_ttl_s,
         }
 
     def set_trading_gate(self, enforce: Optional[bool] = None,
@@ -2000,14 +2204,171 @@ class KplCollectorService:
             if not isinstance(weekends_off, bool):
                 raise ValueError(f"weekends_off 须为布尔值，got {weekends_off!r}")
             self._trading_weekends_off = weekends_off
+        self._gate_source = "runtime"
+        if self._gate_override_ttl_s > 0:
+            self._gate_expires_ts = time.time() + self._gate_override_ttl_s
+        self._persist_gate_state()
         gate = self.trading_gate_status()
         self._emit(KplEvent(type="trading_gate", ts=time.time(), gate=gate,
-                            note="交易时段门控运行时变更（前端控制）"))
+                            note="交易时段门控运行时变更（前端控制；落盘+到期自动回落）"))
+        self._persist_event({"type": "trading_gate", "gate": gate})
         self._gate_wake.set()
         return gate
 
+    def reset_trading_gate(self) -> Dict[str, Any]:
+        """清除运行时覆盖，回落构造默认值并删除状态文件（POST {"reset": true}）。"""
+        self._enforce_trading_hours = self._gate_defaults["enforce"]
+        self._trading_windows = list(self._gate_defaults["windows"])
+        self._trading_weekends_off = self._gate_defaults["weekends_off"]
+        self._gate_source = "default"
+        self._gate_expires_ts = None
+        self._delete_gate_state()
+        gate = self.trading_gate_status()
+        self._emit(KplEvent(type="trading_gate", ts=time.time(), gate=gate,
+                            note="交易时段门控回落默认值（运行时覆盖已清除）"))
+        self._persist_event({"type": "trading_gate", "gate": gate, "reset": True})
+        self._gate_wake.set()
+        return gate
+
+    def _maybe_expire_gate(self) -> None:
+        """运行时覆盖到期（TTL）自动回落默认值——防临时改门控后忘恢复整夜空转
+        （11-30/12-02/12-03 夜间建连实证）。"""
+        if self._gate_source == "default" or not self._gate_expires_ts:
+            return
+        if time.time() < self._gate_expires_ts:
+            return
+        expired = self.trading_gate_status()
+        self._enforce_trading_hours = self._gate_defaults["enforce"]
+        self._trading_windows = list(self._gate_defaults["windows"])
+        self._trading_weekends_off = self._gate_defaults["weekends_off"]
+        self._gate_source = "default"
+        self._gate_expires_ts = None
+        self._delete_gate_state()
+        gate = self.trading_gate_status()
+        self._emit(KplEvent(type="trading_gate", ts=time.time(), gate=gate,
+                            note=f"运行时门控覆盖到期自动回落（原 enforce={expired['enforce']} "
+                                 f"windows={expired['windows']}）"))
+        self._persist_event({"type": "trading_gate", "gate": gate, "expired": True,
+                             "expired_gate": expired})
+
+    def _load_gate_state(self) -> None:
+        """启动恢复持久化的门控覆盖（存在且未到期才应用；损坏/过期忽略并清除）。"""
+        if not self._gate_state_path:
+            return
+        try:
+            with open(self._gate_state_path, "r", encoding="utf-8") as f:
+                st = json.load(f)
+            expires_ts = float(st.get("expires_ts") or 0)
+            if expires_ts and time.time() >= expires_ts:
+                self._delete_gate_state()   # 过期残留：直接清除，不应用
+                return
+            enforce = bool(st.get("enforce"))
+            windows = []
+            for w in (st.get("windows") or []):
+                s, e = _parse_hhmm(w[0]), _parse_hhmm(w[1])
+                if s >= e:
+                    raise ValueError("窗口起点须早于终点")
+                windows.append((s, e))
+            windows.sort()
+            if not windows:
+                raise ValueError("windows 为空")
+            self._enforce_trading_hours = enforce
+            self._trading_windows = windows
+            self._trading_weekends_off = bool(st.get("weekends_off"))
+            self._gate_source = "restored"
+            self._gate_expires_ts = expires_ts or None
+        except FileNotFoundError:
+            return
+        except Exception as exc:   # noqa: BLE001 — 损坏状态文件不阻断启动，fail-visible
+            self._err(f"门控状态文件恢复失败（忽略并清除）: {type(exc).__name__}: {exc}")
+            try:
+                os.remove(self._gate_state_path)
+            except OSError:
+                pass
+
+    def _persist_gate_state(self) -> None:
+        """运行时覆盖落盘（tmp+replace 原子写；写失败 fail-visible 不阻断）。"""
+        if not self._gate_state_path:
+            return
+        payload = {"enforce": self._enforce_trading_hours,
+                   "windows": [[f"{s // 60:02d}:{s % 60:02d}", f"{e // 60:02d}:{e % 60:02d}"]
+                               for s, e in self._trading_windows],
+                   "weekends_off": self._trading_weekends_off,
+                   "set_ts": time.time(),
+                   "expires_ts": self._gate_expires_ts}
+        try:
+            p = Path(self._gate_state_path)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False)
+            os.replace(tmp, p)
+        except Exception as exc:   # noqa: BLE001
+            self._err(f"门控状态落盘失败: {type(exc).__name__}: {exc}")
+
+    def _delete_gate_state(self) -> None:
+        if not self._gate_state_path:
+            return
+        try:
+            os.remove(self._gate_state_path)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            self._err(f"门控状态文件删除失败: {type(exc).__name__}: {exc}")
+
+    def _persist_event(self, payload: Dict[str, Any]) -> None:
+        """会话生命周期事件追加 JSONL（运维事后审计；重启不丢死因历史）。
+
+        低频事件（死亡/重建/门控变更）逐行追加，写失败只计失败数不抛出。
+        """
+        if not self._event_log_path:
+            return
+        try:
+            row = {"ts": time.time(), **payload}
+            p = Path(self._event_log_path)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with open(p, "a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+        except Exception as exc:   # noqa: BLE001
+            self._event_log_fails += 1
+            if self._event_log_fails <= 3 or self._event_log_fails % 50 == 0:
+                self._err(f"会话事件落盘失败({self._event_log_fails}): "
+                          f"{type(exc).__name__}: {exc}")
+
+    def _rehydrate_death_causes(self) -> None:
+        """启动时从事件文件回灌当日 death_cause_counts（观测跨重启连续）。"""
+        if not self._event_log_path:
+            return
+        try:
+            today = datetime.datetime.now(TZ_SHANGHAI).strftime("%Y-%m-%d")
+            with open(self._event_log_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if row.get("type") != "session_death":
+                        continue
+                    ts = row.get("ts")
+                    if not isinstance(ts, (int, float)):
+                        continue
+                    if datetime.datetime.fromtimestamp(ts, tz=TZ_SHANGHAI).strftime(
+                            "%Y-%m-%d") != today:
+                        continue
+                    cause = str(row.get("cause") or "unknown")
+                    self._death_cause_counts[cause] = \
+                        self._death_cause_counts.get(cause, 0) + 1
+        except FileNotFoundError:
+            return
+        except Exception as exc:   # noqa: BLE001
+            self._err(f"death_cause_counts 回灌失败: {type(exc).__name__}: {exc}")
+
     def _run_loop(self) -> None:
         while not self._stop.is_set():
+            self._maybe_expire_gate()   # 门控运行时覆盖到期自动回落默认值
             # 交易时段门控：非交易时段不建连（idle_offhours，每分钟复查；
             # 状态与事件均 fail-visible，页面/日志可感知挂起与恢复）
             if self._enforce_trading_hours and not self._in_trading_session():
@@ -2041,6 +2402,8 @@ class KplCollectorService:
                                     union=len(self._push_union),
                                     face=len(self._stock_ids) or 1,
                                     rate=len(self._union_new_ts)))
+                self._persist_event({"type": "session_rebuild",
+                                     "session": self._session_no, "msg": str(exc)})
             except (ssl.SSLError, OSError, socket.timeout) as exc:
                 death_exc = exc
                 self._err(f"session#{self._session_no} network: {type(exc).__name__}: {exc}")
@@ -2072,6 +2435,10 @@ class KplCollectorService:
                                     session_s=self._stats["last_session_s"],
                                     err_code=self._session_err_code,
                                     ))
+                self._persist_event({"type": "session_death",
+                                     "session": self._session_no, "cause": cause,
+                                     "session_s": self._stats["last_session_s"],
+                                     "err_code": self._session_err_code})
             # App ReconnectManager 忠实移植（§15，替换 §14 拍脑袋 2·2^n/<60s/120s）：
             # backoff = 梯[min(fail,6)]±20% + server_extra；fail++；健康长会话(>=60s)归零。
             # server_extra：服务端主动断开(rst_10054/errresp_*) +3s；从未 auth(未 streaming)
@@ -2484,14 +2851,9 @@ class KplCollectorService:
             # 读循环 drain 每 tick 维持，快照到流即退订；新入池成员由 pid=1 页钩子入队。
             self._reset_zt_reason_session()
             pool_ids = self._pool_stock_ids()
-            if self._theme_subs:
-                with self._theme_lock:
-                    self._theme_subscribed.clear()
-                    self._pending_theme.clear()
-                if not self._sub_staged:
-                    self._queue_theme_new(pool_ids)   # staged: 池 ids 入 wave3(+90s)
-                if self._setup_inline_subs:
-                    self._flush_pending_inline(sock, next_seq, "theme")
+            # 6g-b) 2013 单股按需取数：会话开始重置订阅面（2026-12-03 走 B，同 2203）；
+            # 新入池成员由 pid=1 页钩子入队。
+            self._reset_theme_session()
             # 6h) 个股详情四通道（2026-11-11 ④，默认关）：每会话重建订阅（同 2203/2013
             # 服务器 TTL 同源；跨会话去重会让第二会话起一帧不发、推送静默停流）
             if self._stock_detail_subs:
@@ -3090,6 +3452,7 @@ class KplCollectorService:
             sid = str(data.get("stock_id") or "").strip()
             if sid:
                 self._theme_snap[sid] = {**data, "ts": time.time()}
+                self._on_theme_arrived(sid)   # 2026-12-03 走 B：释放在订位并退订补位
                 # 推送即落库（2026-11-10 用户裁决）：不再等盘后轮询
                 self._persist_corpus("theme", {"items": [
                     {**data, "ts": time.time()}]})
@@ -3245,13 +3608,19 @@ class KplCollectorService:
                     except (TypeError, ValueError):
                         pass
                 if self._theme_subs:
-                    # 2013 同款钩子：涨停池新入池成员自动补订题材库订阅
+                    # 2013 同款钩子：涨停池当日页成员入待取队列；页日期早于当日=
+                    # 上一交易日成员（热度快照回旧日），不入队只计数（同 2203）
                     try:
                         if int(data.get("pid_type", 0)) == 1:
                             pool_items = data.get("items") or []
                             if pool_items:
-                                self._queue_theme_new(
-                                    [str(it.get("stock_id") or "").strip() for it in pool_items])
+                                page_date = str(data.get("date") or "").strip()
+                                if page_date and page_date != self._today_cn():
+                                    self._stats["theme_stale_page_skips"] = \
+                                        self._stats.get("theme_stale_page_skips", 0) + 1
+                                else:
+                                    self._queue_theme_new(
+                                        [str(it.get("stock_id") or "").strip() for it in pool_items])
                     except (TypeError, ValueError):
                         pass
                 if self._stock_detail_subs:
