@@ -2139,8 +2139,10 @@ def seal_quality_line(entries: list[dict], *, head_label: str = "封板质量") 
         rt = _qnum(item.get("real_turnover"))
         if rt is not None:
             segs.append(f"实际换手 {rt:.1f}%")
-        mn = _qnum(item.get("main_net"))
         amt = _qnum(item.get("amount"))
+        if amt is not None and amt > 0:
+            segs.append(f"成交额 {_fmt_amount_yuan(amt)}")
+        mn = _qnum(item.get("main_net"))
         if mn is not None:
             seg = f"主力净额 {_yi_signed(mn)}"
             if amt is not None and amt > 0:

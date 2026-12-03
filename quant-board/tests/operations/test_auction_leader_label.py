@@ -907,7 +907,7 @@ def test_build_one_prev_seal_quality_line_rendered(monkeypatch):
     assert "昨日封板质量（15:00）" in n
     assert "待判龙头 中重科技：封单 1.12亿=实际流通" in n
     assert "峰值封单 1.80亿（现为峰值 62%）" in n
-    assert "实际换手 7.9%" in n and "主力净额 +0.86亿=成交额" in n
+    assert "实际换手 7.9%" in n and "成交额 3.89亿" in n and "主力净额 +0.86亿=成交额" in n
     assert built["corpusState"]["prevSealRendered"] is True
     assert n.index("昨日（2026-11-12）结构：") < n.index("昨日封板质量")
 

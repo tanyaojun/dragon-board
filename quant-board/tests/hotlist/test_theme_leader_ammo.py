@@ -1450,6 +1450,7 @@ def test_seal_quality_line_metrics_and_frame_disclosure():
     assert "首板 09:41" in line and "回封" not in line, "时点段：首板带出、无回封不带"
     assert "峰值封单 4.08亿（现为峰值 19%）" in line
     assert "实际换手 14.3%" in line
+    assert "成交额 5.94亿" in line, "成交额绝对值段（占比分母不再只在比号后隐含）"
     assert "主力净额 +1.48亿=成交额 +24.9%" in line
     # 收盘后帧不再加「非收盘帧」
     line2 = A.seal_quality_line([{"label": "主板龙一 红太阳", "item": SEAL_ITEM,
