@@ -953,6 +953,22 @@ def test_frozen_rerun_reuses_morning_narrative(env):
     assert doc["sectorJudgmentState"] == "injected"
 
 
+def test_frozen_rerun_keeps_morning_auction_pct(env):
+    """补源股盘后 rerun 顶层竞价涨幅冻结保留：603080 案（2026-12-03）——窗外
+    无腾讯补源，现算 auctionPct=None 覆写晨间 2.01 → 列表竞价涨幅列退化 '-'；
+    冻结复用叙事时配套保留晨间顶层 auctionPct。"""
+    db, calls = env
+    L.run(DATE, confirm_budget=True)
+    col = db[L.COLLECTION]
+    d = col.docs[f"{DATE}:603135"]
+    d["computedAt"] = f"{DATE}T09:26:00.000"
+    d["auctionPct"] = 2.01
+    L.run(DATE, confirm_budget=True, force=True, codes={"603135"})
+    doc = col.docs[f"{DATE}:603135"]
+    assert doc["corpusFrozen"] is True
+    assert doc["auctionPct"] == 2.01
+
+
 def test_fresh_run_injects_sector_judgment(env):
     """2026-11-18 bug 修复（广百案审计）：首跑板块判答必须注入龙头叙事。
     此前 _label_one 不回写 built["answers"] → run() 收集恒 {} → 板块判定行

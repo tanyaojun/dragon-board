@@ -1501,6 +1501,10 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             # 冻结叙事配套冻结六件套行（旧档无 bidLine → None，rebuild 路径 B 承接）
             built["bidLine"] = rerun_doc.get("bidLine")
             built["bidLineState"] = rerun_doc.get("bidLineState") or built.get("bidLineState")
+            # 顶层竞价涨幅同冻结（补源股盘后 rerun 现算必丢：窗外无腾讯补源，
+            # 晨间补源值 2.01 被 None 覆写 → 列表竞价涨幅列退化 '-'）
+            if rerun_doc.get("auctionPct") is not None:
+                built["auctionBidPct"] = rerun_doc["auctionPct"]
             built["chars"] = len(built["narrative"])
             built["estimatedTokens"] = estimate_tokens(built["chars"])
         else:

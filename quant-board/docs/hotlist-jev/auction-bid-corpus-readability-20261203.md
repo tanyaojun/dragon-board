@@ -67,3 +67,16 @@
   rebuild 恢复链/冻结序用例；603080 真实档手工补落 bidSupplementItem
   （来源=晨间备份 peers）后 rebuild 幂等自洽且补齐同板对比段。
   603080 rebuildReason 已补完整留痕链。
+
+## 六、列表三列 "-" 取证与 rerun 顶层 auctionPct 冻结（同日第四轮）
+
+- 用户 21:20 页面重跑 603080 后列表三列变 "-"。覆写备份逐字段对比：
+  **连板/开盘涨幅两列原本就是 "-"**（晨间原件 streak/pct0915/pct0925/openPct
+  全 null：603080 无 MBL tick、当日未封板）；**真正变的只有竞价涨幅列**
+  auctionPct 2.01→null。
+- 根因：rerun 冻结复用分支只保留 narrative/corpusState/bidLine/bidLineState，
+  doc 顶层 auctionPct 由 build_one 现算（bid_item.bidding_pct）——盘后窗外无
+  腾讯补源 → None 覆写晨间 2.01。既有缺口，任何补源股盘后重跑都会触发。
+- 修复：冻结复用分支配套保留晨间顶层 auctionPct（auctionBidPct）；测试
+  test_frozen_rerun_keeps_morning_auction_pct；603080 现档 auctionPct 已按
+  覆写备份实证值恢复 2.01（修复后 rerun 自洽保留）。全量 2555 passed。
