@@ -1452,6 +1452,7 @@ def test_bid_line_projection_dropped_stock(env):
     assert "竞价净额" not in ln                 # 缺位整段缺席（红线 8）
     assert "竞价成交额 1.20亿" in ln            # col10 掉池前观测
     assert "竞价换手 6.00%" in ln                  # 派生 120000000/2e9*100=6
+    assert "实际流通 20.00亿" in ln             # bid 日档 quotas 列 15 自带（元）
     assert ln in doc["narrative"].split("\n")
     st = doc["bidLineState"]["codes"]["603135"]
     assert st["trio_state"] == "dropped_pre_match"

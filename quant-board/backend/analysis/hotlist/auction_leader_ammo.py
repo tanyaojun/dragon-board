@@ -28,7 +28,7 @@ from backend.analysis.hotlist.theme_leader_ammo import (
 )
 
 QUESTION_SET_VERSION_AUCTION_LEADER = "vA8"   # 2026-12-02 证据门收窄换代（预登记 auction-leader-vA8-kpl-theme-fallback-preregistration-20261202，用户裁决）：封板题④「三层题材证据缺失判 insufficient」改为「竞价三类证据行全部缺席判 insufficient，题材证据缺席不是 insufficient 理由」（题材证据仅作③背景，与门控收窄同口径；程序门只强制催化硬度题）；板块归属增 KPL 题材库兜底（叙事新增题材库归属行，题面不变）。前版 vA7 = 2026-11-28 过程形态换代（预登记 auction-leader-vA7-process-shape-seat-retirement-20261128，用户裁决）：身位题退役（85 份已结算档 core/contested 差 4.6pp 且必引证据 0 在场）、trial_settlement_pattern 换 auction_process_shape（一字/非一字 72%/48% 主轴保留、时点轴退役）、封板题竞昨比改正+催化升档确证删除（soft_meme 73%>hard_fact 36% 反直觉）+偏离依据结构化小题 seal_deviation_basis。前版 vA6 = f945412269fd（跨代不可比）
-AMMO_VERSION_AUCTION_LEADER = "2026-12-03a"   # 竞价语料可读性修正（竞昨比行内公式+精度统一；题面 hash 不动）eme-fallback-preregistration-20261202，用户裁决）：题材库归属行（仅题材库兜底归属股：主板块+另属题材清单，板内解析/产业树各轨归位不变）。前版 2026-11-30b = 多源选股换代（预登记 auction-leader-multi-source-selection-preregistration-20261130，用户裁决）：入选来源行（主来源徽章）+盘前机会早知道行（文章标题/时点/题材锚/个股说明）+基础率锚按主来源分桶（行带来源徽章）+口径桥增机会概念；「竞价强度入选」行随资格门链退役删除。再前 2026-11-30a = 盘前机会早知道栏目节接入（题材证据块 include_article 可选节，窗口/匹配口径同快讯，题面 hash 不动）。更前 2026-11-28b = B2 竞价事实行整理：试盘行只留委买额轨迹（成交/换手归竞价行单一事实源）+过程事实行按维度分组并给首帧→撮合差读数+板块归属行口径桥（推送概念/试盘板块/产业树各轨异名才出）。最早 2026-11-19a = 竞价三字段单一投影层
+AMMO_VERSION_AUCTION_LEADER = "2026-12-03b"   # 竞价语料可读性修正（竞昨比行内公式+精度统一；题面 hash 不动）eme-fallback-preregistration-20261202，用户裁决）：题材库归属行（仅题材库兜底归属股：主板块+另属题材清单，板内解析/产业树各轨归位不变）。前版 2026-11-30b = 多源选股换代（预登记 auction-leader-multi-source-selection-preregistration-20261130，用户裁决）：入选来源行（主来源徽章）+盘前机会早知道行（文章标题/时点/题材锚/个股说明）+基础率锚按主来源分桶（行带来源徽章）+口径桥增机会概念；「竞价强度入选」行随资格门链退役删除。再前 2026-11-30a = 盘前机会早知道栏目节接入（题材证据块 include_article 可选节，窗口/匹配口径同快讯，题面 hash 不动）。更前 2026-11-28b = B2 竞价事实行整理：试盘行只留委买额轨迹（成交/换手归竞价行单一事实源）+过程事实行按维度分组并给首帧→撮合差读数+板块归属行口径桥（推送概念/试盘板块/产业树各轨异名才出）。最早 2026-11-19a = 竞价三字段单一投影层
 
 # 板块级子集（原文复用 v17，一字不改）
 AUCTION_SECTOR_QUESTIONS = ("theme_speculation_depth", "theme_continuation")
@@ -239,7 +239,8 @@ def auction_bid_line(entries: list[dict] | None) -> str | None:
 
     entries = [{"label", "item", "peers"}]；item = bid 日档具名字段（bidding_pct/
     bidding_net/bidding_turnover/bidding_amount/zt_buy_amount）+ 派生
-    ratio_prev_vol（竞昨比，runner 经 get_daban_prev_day_basis 原料派生）；
+    ratio_prev_vol（竞昨比，runner 经 get_daban_prev_day_basis 原料派生）+ real_float
+    （实际流通，2103 quotas 列 15 随竞价档自带，元）；
     peers = 同板其他入选股 [{name, pct, amount}]（对比事实，缺省不出对比段）。
     三字段状态门（2026-11-19 投影层裁决）：item 经 apply_trio 合并后，净额 None=
     未公布缺位 → 净额段整段缺席（无占位符）；**留池撮合后真 0 是事实照出**
@@ -267,6 +268,7 @@ def auction_bid_line(entries: list[dict] | None) -> str | None:
         amt = _qnum(item.get("bidding_amount"))
         ratio = _qnum(item.get("ratio_prev_vol"))
         ztb = _qnum(item.get("zt_buy_amount"))
+        rf = _qnum(item.get("real_float"))
         six = (pct, net, tur, amt, ratio, ztb)
         if not any(v is not None and v != 0 for v in six):
             continue
@@ -279,6 +281,9 @@ def auction_bid_line(entries: list[dict] | None) -> str | None:
         seg += (f" 竞昨比 {ratio:.2f}%（竞价成交量÷昨日全日成交量）"
                 if ratio is not None else "")
         seg += f" 涨停委买额 {_auction_amount(ztb)}" if ztb is not None else ""
+        # 实际流通（2103 quotas 列 15，元，当日实时口径随竞价档刷新）：换手/成交额
+        # 的分母锚；缺位段缺席；单独在场不触发行（行门槛仍=六件套任一可读）
+        seg += f" 实际流通 {_auction_amount(rf)}" if rf is not None and rf > 0 else ""
         peers = [p for p in (entry.get("peers") or []) if isinstance(p, dict)]
         if peers:
             # 身位题硬规则②引用「高开幅度与竞价额均落后」→ peers 额可读必须入叙事

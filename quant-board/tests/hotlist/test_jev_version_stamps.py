@@ -145,7 +145,7 @@ def test_auction_leader_vA5_dedicated_stamps():
     from backend.analysis.hotlist import auction_leader_ammo as al
     from backend.operations import auction_leader_label as ops
     assert al.QUESTION_SET_VERSION_AUCTION_LEADER == "vA8"
-    assert al.AMMO_VERSION_AUCTION_LEADER == "2026-12-03a"   # 竞价语料可读性修正（竞昨比公式+精度统一）底归属股）；前版 2026-11-30b = 多源选股换代（入选来源行 + 盘前机会早知道行 + 基础率锚按主来源分桶 + 口径桥机会概念）；再前 2026-11-28b = B2 竞价事实行整理（试盘行收窄 + 过程事实行分组差读数 + 归属口径桥）；更前 2026-11-28a = vA7 同批（同板试盘对比行 + 涨跌幅限制行 + 撮合涨幅正名 + 金额刻度统一）
+    assert al.AMMO_VERSION_AUCTION_LEADER == "2026-12-03b"   # 竞价行补实际流通段（quotas 列 15 自带，题面 hash 不动）底归属股）；前版 2026-11-30b = 多源选股换代（入选来源行 + 盘前机会早知道行 + 基础率锚按主来源分桶 + 口径桥机会概念）；再前 2026-11-28b = B2 竞价事实行整理（试盘行收窄 + 过程事实行分组差读数 + 归属口径桥）；更前 2026-11-28a = vA7 同批（同板试盘对比行 + 涨跌幅限制行 + 撮合涨幅正名 + 金额刻度统一）
     assert al.QUESTION_SET_HASH_AUCTION_LEADER == "bc993bb9957f"   # vA8（封板题④改竞价三类证据行缺失门）；前代 6a02fc6fcf53 = vA7 / f945412269fd = vA6 / fb671c8f0223 = vA5（跨代不可比）
     assert al.QUESTION_SET_HASH_AUCTION_LEADER == al._questions_hash(al.QUESTIONS_AUCTION_LEADER)
     # vA7 题目结构：个股 4 题（身位题退役，过程形态+偏离依据进场）
