@@ -134,7 +134,7 @@ def test_vA3_hard_oneword_bid_zero_is_true_zero_not_weak():
                                           "zt_buy_amount": 93_013_190.0}}]
     ln = AL.auction_bid_line(bid)
     assert ln is not None and "竞价涨幅 +9.99%" in ln
-    assert "竞价成交额 0.0万" in ln and "竞价净额 0.0万" in ln and "竞价换手 0%" in ln
+    assert "竞价成交额 0.0万" in ln and "竞价净额 0.0万" in ln and "竞价换手 0.00%" in ln
     assert "涨停委买额" in ln          # 委买 9300万 在场（天普 11-13 同款）
 
 
@@ -191,7 +191,7 @@ def test_bid_line_dropped_stock_net_absent_amount_present():
             "bidding_amount": 124381050.0, "zt_buy_amount": 124802850.0,
             "trio_state": "dropped_pre_match", "bidding_net_state": "missing"}
     ln = AL.auction_bid_line([{"label": "华胜天成", "item": item}])
-    assert ln == ("竞价（09:25 匹配价）：华胜天成 竞价涨幅 +9.99% 竞价换手 0.6132% "
+    assert ln == ("竞价（09:25 匹配价）：华胜天成 竞价涨幅 +9.99% 竞价换手 0.61% "
                   "竞价成交额 1.24亿 涨停委买额 1.25亿")
     assert "竞价净额" not in ln and "不可考" not in ln
 

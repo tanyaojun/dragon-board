@@ -419,7 +419,7 @@ def test_rebuild_path_b_fallback_600410(fx):
     ln = bid_lines[0]
     assert "竞价净额" not in ln            # 缺位整段缺席（红线 8）
     assert "竞价成交额 1.24亿" in ln       # col10 掉池前观测
-    assert "竞价换手 0.6132%" in ln        # 派生换手
+    assert "竞价换手 0.61%" in ln        # 派生换手
     assert "竞昨比" not in ln              # 旧 ratio 0.00% 由缺位额派生 = 伪 0 → 剔除
     assert "同板竞价对比 华东重机 +10.04% 额 4.20亿" in ln   # peers 投影值
     assert new["bidLine"] == ln
