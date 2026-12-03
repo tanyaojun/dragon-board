@@ -2037,8 +2037,11 @@ def _seal_unit(item: dict) -> tuple[str, float | None]:
     return ("unknown", None)
 
 
-def seal_quality_line(entries: list[dict]) -> str | None:
+def seal_quality_line(entries: list[dict], *, head_label: str = "封板质量") -> str | None:
     """封板质量行（2026-11-08b，题集 v16 判据引用源）：待判龙一当日封板量级。
+
+    `head_label` 供跨链复用改行头（竞价龙头链 T−1 池档用「昨日封板质量」），
+    默认不变。
 
     `entries` = [{"label": "主板龙一 名称", "item": pool_item | None,
                   "frameAt": "HH:MM" | None, "unsealed": bool}, ...]；item 取自
@@ -2064,13 +2067,13 @@ def seal_quality_line(entries: list[dict]) -> str | None:
     frames = list(dict.fromkeys(str(e.get("frameAt") or "").strip()
                                 for e in entries if str(e.get("frameAt") or "").strip()))
     if not frames:
-        head = "封板质量（时点不可考"
+        head = f"{head_label}（时点不可考"
     elif len(frames) == 1:
-        head = f"封板质量（{frames[0]}"
+        head = f"{head_label}（{frames[0]}"
         if frames[0] < _SEAL_CLOSE_FRAME:
             head += "，非收盘帧"
     else:
-        head = "封板质量（各股时点不同"
+        head = f"{head_label}（各股时点不同"
     head += "）"
 
     parts: list[str] = []

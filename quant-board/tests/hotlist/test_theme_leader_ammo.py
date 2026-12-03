@@ -1471,6 +1471,17 @@ def test_seal_quality_line_missing_fields_never_fake_zero():
     assert A.seal_quality_line([]) is None, "entries 空 → 不出行"
 
 
+def test_seal_quality_line_head_label_default_unchanged():
+    """行头参数化（跨链复用）：默认行头不变；改名后全文其余口径零变化。"""
+    line = A.seal_quality_line([{"label": "龙一 X", "item": SEAL_ITEM,
+                                 "frameAt": "14:35"}], head_label="昨日封板质量")
+    assert line.startswith("昨日封板质量（14:35，非收盘帧）：")
+    assert "封单 0.77亿=实际流通 1.7%" in line
+    base = A.seal_quality_line([{"label": "龙一 X", "item": SEAL_ITEM,
+                                 "frameAt": "14:35"}])
+    assert base.startswith("封板质量（14:35，非收盘帧）：")
+
+
 def test_seal_quality_line_unit_selfcheck_rejects_implausible_value():
     """单位自证：占实际流通比越界（3000%）且无价格可验手假设 → 标单位待校验，
     只透出原样数值，**不出任何占比**（禁猜换算，防错量级入语料）。"""

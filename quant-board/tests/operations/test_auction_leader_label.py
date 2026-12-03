@@ -887,6 +887,48 @@ def test_build_one_pool_miss_cross_seals_structure(monkeypatch):
     assert built["corpusState"]["prevPoolCross"] == "jiuyan_ths"
 
 
+def test_build_one_prev_seal_quality_line_rendered(monkeypatch):
+    """T−1 池档量价在场 → 昨日封板质量行出行，插在昨日结构行后；corpusState 留痕。"""
+    monkeypatch.setattr(L.digest, "build_theme_evidence_block",
+                        lambda *a, **k: {"text": "题材证据块：测试", "state": {}})
+    row = {"code": "603135", "name": "中重科技", "board": "机器人", "pct": 3.0}
+    prev_item = {"zt_tur": 1.12e8, "max_zt_tur": 1.80e8, "real_float": 51.1e8,
+                 "real_turnover": 7.89, "main_net": 85992994.0,
+                 "amount": 389290749.0, "zt_time": 1796176889.0,
+                 "last_zt_time": 1796176889.0, "pool_state": "sealed"}
+    built = L.build_one(
+        None, DATE, "2026-11-12", row, t1_row=None,
+        pool_prev={"items": {"603135": {"item": prev_item, "frameAt": "15:00"}},
+                   "degraded": None}, lanes={}, gene_corpus={},
+        notice_corpus={}, heat_corpus={}, reason_corpus={}, lhb_facts=None,
+        base_rate_stats=None, sector_judgment=None,
+        board_codes=[row], streak_map={})
+    n = built["narrative"]
+    assert "昨日封板质量（15:00）" in n
+    assert "待判龙头 中重科技：封单 1.12亿=实际流通" in n
+    assert "峰值封单 1.80亿（现为峰值 62%）" in n
+    assert "实际换手 7.9%" in n and "主力净额 +0.86亿=成交额" in n
+    assert built["corpusState"]["prevSealRendered"] is True
+    assert n.index("昨日（2026-11-12）结构：") < n.index("昨日封板质量")
+
+
+def test_build_one_prev_seal_quality_line_absent_when_no_pool_item(monkeypatch):
+    """T−1 池档无该股（降级/不在池/断板候选）→ 整行缺席不占位。"""
+    monkeypatch.setattr(L.digest, "build_theme_evidence_block",
+                        lambda *a, **k: {"text": "题材证据块：测试", "state": {}})
+    row = {"code": "603135", "name": "中重科技", "board": "机器人", "pct": 3.0}
+    for pool_prev in ({"items": {}, "degraded": "no_archive"},
+                      {"items": {}, "degraded": None}):
+        built = L.build_one(
+            None, DATE, "2026-11-12", row, t1_row=None,
+            pool_prev=pool_prev, lanes={}, gene_corpus={},
+            notice_corpus={}, heat_corpus={}, reason_corpus={}, lhb_facts=None,
+            base_rate_stats=None, sector_judgment=None,
+            board_codes=[row], streak_map={})
+        assert "昨日封板质量" not in built["narrative"]
+        assert built["corpusState"]["prevSealRendered"] is False
+
+
 def test_frozen_rerun_reuses_morning_narrative(env):
     """2026-11-14b 〇：单只重跑（codes+force）复用晨间原件叙事（防盘后重跑用
     当日 final 重建注入 look-ahead）；判答仍重烧（1 调用），computedAt 真更新。"""

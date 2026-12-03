@@ -74,6 +74,7 @@ from backend.analysis.hotlist.theme_leader_ammo import (
     popularity_rank_line,
     regulatory_risk_line,
     sector_judgment_line,
+    seal_quality_line,
     theme_heat_line,
     zt_gene_line,
 )
@@ -578,6 +579,13 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
     bid_entries = [{"label": f"{row.get('name') or code}",
                     "item": bid_item, "peers": peers}]
     bid_line_txt = auction_bid_line(bid_entries)
+    # 昨日封板质量行：单一事实源=T−1 池档（fetch_pool_quality，与题材链封板质量行
+    # 同源同口径）；item 缺席/全员无量价 → 整行缺席不占位，不伪装「不在池」
+    prev_seal_txt = seal_quality_line(
+        [{"label": f"待判龙头 {row.get('name') or code}", "item": hit.get("item"),
+          "frameAt": hit.get("frameAt")}]
+        if isinstance(hit, dict) and hit.get("item") else [],
+        head_label="昨日封板质量")
     lhb_codes, lhb_roles = _lhb_codes_roles(
         [str(r.get("code")) for r in board_codes], [(code, "待判龙头")])
     lhb_txt = lhb_line(lhb_facts, codes=lhb_codes, roles=lhb_roles) \
@@ -622,6 +630,7 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
         peer_line=auction_trial_peer_line(trial_strength),
         limit_line=auction_limit_line(code),
         structure=auction_structure_line(facts, prev_date=prev_date),
+        seal_quality_line=prev_seal_txt,
         ladder_line=_auction_ladder_line(t1_row, prev_date),
         base_rate=auction_base_rate_line(base_rate_stats, bucket_badge=_bucket_badge),
         sector_judgment=sector_judgment_line(sector_judgment),
@@ -657,6 +666,7 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
                             "basisState": basis_state,
                             "prevPool": pool_prev.get("degraded"),
                             "prevPoolCross": sealed_src,
+                            "prevSealRendered": prev_seal_txt is not None,
                             "l2Date": block.get("l2Date"),
                             "l2FallbackUsed": block.get("l2FallbackUsed"),
                             "lhbDate": prev_date,

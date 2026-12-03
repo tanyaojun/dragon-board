@@ -576,6 +576,7 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
                                    leader_name: str, leader_code: str, board: str | None,
                                    push_line: str | None, bid_line: str | None,
                                    structure: str | None,
+                                   seal_quality_line: str | None = None,
                                    source_line: str | None = None,
                                    opportunity_line: str | None = None,
                                    trial_line: str | None = None,
@@ -608,6 +609,8 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
     source_line = 入选来源行（多源选股：主来源徽章在首，人群构成数据事实）。
     `popularity_rank_line` 接线（身位题证据清单/Top3 例外此前悬空）：与涨停原因行
     同源 reason_corpus，零新采集；None 不出行。
+    `seal_quality_line` = 昨日封板质量行（T−1 池档直读，与题材链封板质量行同源
+    同口径）；纯语料补行，题面 hash 不动，None 不出行。
     """
     belong = f"板块归属：{board}" if board else None
     lines = [f"{date} 交易日 · 竞价龙头盘前投喂"]
@@ -628,7 +631,8 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
     if theme_library_line:
         lines.append(theme_library_line)
     for ln in (source_line, push_line, opportunity_line, limit_line, trial_line,
-               bidding_series_line, peer_line, bid_line, structure, ladder_line,
+               bidding_series_line, peer_line, bid_line, structure, seal_quality_line,
+               ladder_line,
                base_rate, sector_judgment, theme_heat_line, gene_line, reason_line,
                popularity_rank_line, notice_count_line, regulatory_line, lhb_facts_line):
         if ln:
