@@ -2210,20 +2210,20 @@ def lhb_line(facts: dict | None, *, codes: Any, roles: dict[str, str] | None = N
     - 取数失败/双端点均不可用/当日分组榜单未生成且席位机构榜也无命中 → **整行缺席**
       （AGENTS §1.2-8：缺数据不投喂占位；缺席状态留 collect_lhb_facts 结构化降级载荷
       + doc.lhbState 落库留痕，A 2026-11-11）；
-    - 主榜缺席但席位/机构榜相关个股命中 → 兜底事实行（C：只列席位买入/机构净买，
+    - 主榜缺席但席位/机构榜相关个股命中 → 兜底事实行（C：只列席位净买/机构净买，
       主力资金/偏离/上榜额/上榜原因属主榜端点字段，缺位不伪装不出；不带全市场计数）；
     - 双端点均成功且 groups/stocks/席位/机构三源全空 → 「当日全市场无上榜个股」
       （验证后的缺席，一行事实）；注意：个股行端点失败但分组榜单在手**不是**无上榜，
       不得出本行（2026-11-11 前 ok=True+stocks 空会误称无上榜，把已取得的龙虎榜数据丢弃）；
     - 榜单已生成但相关个股 0 只上榜（含席位/机构榜也无命中）→ 显式披露 0 只（事实陈述）；
-    - 有相关上榜 → 按传入 codes 顺序（龙一优先）列主力净额（元→亿）+席位买入/机构净买。
+    - 有相关上榜 → 按传入 codes 顺序（龙一优先）列主力净额（元→亿）+席位净买/机构净买。
     买卖拆分与上榜原因**不进叙事**（2026-11-18a 用户裁决：龙头/竞价四题只消费席位/机构
     分歧与净额量级，买卖拆分/上榜触发条件零判据消费；name 统一 strip 防上游空格残留；
     落库 facts 全字段不动，单一事实源在库）。
     个股行缺位时分组榜单兜底（2026-11-11）：相关代码不在 stocks 时从 groups join
     （偏离/上榜额，纯事实；主力资金字段个股行端点缺位，段内不伪装不出）。
     席位/机构扩维（2026-10-30c）：相关个股若在 GetStockList 营业部个股榜/GetAgencyListV2
-    机构榜（同 facts 归一层，逐端点 fail-visible），追加「席位买入 X亿」「机构净买 X亿
+    机构榜（同 facts 归一层，逐端点 fail-visible），追加「席位净买 X亿」「机构净买 X亿
     （N 家）」；不在榜/端点失败时该段缺席不伪装。机构净买可负（负=净卖出，如实呈现）。
     资金字段非数值一律「--」不伪装 0（复用 jev_lhb_ammo._fmt_yi 单一口径）；主力净额=
     盘中主力大单资金流，非交易所龙虎榜席位额（§13.3 task-3 裁决），行内标注防误消费。
@@ -2277,7 +2277,7 @@ def lhb_line(facts: dict | None, *, codes: Any, roles: dict[str, str] | None = N
                 name = str(((sb_e or ag_e) or {}).get("name") or "").strip() or k
                 segs: list[str] = []
                 if sb_e is not None:
-                    segs.append(f"席位买入 {_fmt_yi(sb_e.get('buy_in'))}")
+                    segs.append(f"席位净买 {_fmt_yi(sb_e.get('buy_in'))}")
                 if ag_e is not None:
                     jn = ag_e.get("join_num")
                     segs.append(f"机构净买 {_fmt_yi(ag_e.get('buy_in'))}"
@@ -2292,9 +2292,10 @@ def lhb_line(facts: dict | None, *, codes: Any, roles: dict[str, str] | None = N
         else:
             name = str(s.get("name") or "").strip() or k
             seg = f"{role} {name}（{k}）：主力净额 {_fmt_yi(s.get('main_net_yuan'))}"
-        # 席位/机构扩维（2026-10-30c）：不在榜/端点失败时缺席，不伪装零（§4.0）
+        # 席位/机构扩维（2026-10-30c）：不在榜/端点失败时缺席，不伪装零（§4.0）；
+        # buy_in=净买入（可负=净卖出，与 App 净买入列实测逐分一致），非席位买入额
         if sb_e is not None:
-            seg += f"；席位买入 {_fmt_yi(sb_e.get('buy_in'))}"
+            seg += f"；席位净买 {_fmt_yi(sb_e.get('buy_in'))}"
         if ag_e is not None:
             jn = ag_e.get("join_num")
             seg += f"；机构净买 {_fmt_yi(ag_e.get('buy_in'))}" + (f"（{jn} 家）" if jn else "")

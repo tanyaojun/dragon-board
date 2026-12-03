@@ -92,5 +92,5 @@ def test_lhb_line_with_joined_facts_renders_full_segment():
         _fetch_agency=lambda d: _raw_agency())
     line = lhb_line(facts, codes=["601188"], roles={"601188": "主板龙一"})
     assert "主板龙一 龙江交通（601188）：主力净额 2.38亿" in line
-    assert "席位买入 1.21亿" in line
+    assert "席位净买 1.21亿" in line
     assert "机构净买 0.03亿（1 家）" in line

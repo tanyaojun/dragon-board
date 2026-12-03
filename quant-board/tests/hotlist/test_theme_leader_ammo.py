@@ -1177,7 +1177,7 @@ def test_lhb_line_seat_agency_fallback_main_absent():
     line = A.lhb_line(facts, codes=["603278"], roles={"603278": "待判龙一"})
     assert line is not None, "席位/机构榜在手不得整行丢弃"
     assert line.startswith("龙虎榜：")
-    assert "待判龙一 大业股份（603278）：席位买入 2.40亿；机构净买 -1.10亿（2 家）" in line
+    assert "待判龙一 大业股份（603278）：席位净买 2.40亿；机构净买 -1.10亿（2 家）" in line
     for banned in ("主力净额", "偏离", "上榜额", "上榜原因"):
         assert banned not in line, f"主榜端点缺位字段不得伪装：{banned}"
 
@@ -1190,7 +1190,7 @@ def test_lhb_line_agency_only_fallback():
                                     "join_num": 1, "turnover": 2.0}}}
     line = A.lhb_line(facts, codes=["603278"])
     assert "相关个股 大业股份（603278）：机构净买 0.30亿（1 家）" in line
-    assert "席位买入" not in line
+    assert "席位净买" not in line
 
 
 def test_lhb_line_seat_fallback_when_code_only_in_seats():
@@ -1200,7 +1200,7 @@ def test_lhb_line_seat_fallback_when_code_only_in_seats():
                                          "join_num": 1, "turnover": 3.2}},
              "agency": {}}
     line = A.lhb_line(facts, codes=["300001"], roles={"300001": "待判龙一"})
-    assert "待判龙一 测试股（300001）：席位买入 0.50亿" in line
+    assert "待判龙一 测试股（300001）：席位净买 0.50亿" in line
     assert "0 只上榜" not in line
 
 
@@ -1264,14 +1264,14 @@ def test_lhb_line_zero_relevant_is_fact_not_direction():
 
 
 def test_lhb_line_seat_and_agency_segments():
-    """席位/机构扩维（2026-10-30c）：相关个股在榜追加席位买入/机构净买段，负净买如实呈现。"""
+    """席位/机构扩维（2026-10-30c）：相关个股在榜追加席位净买/机构净买段，负净买如实呈现。"""
     facts = {**LHB_FACTS,
              "stock_board": {"603278": {"name": "大业股份", "buy_in": "121003701.36",
                                        "join_num": 4, "turnover": 642104876}},
              "agency": {"600715": {"name": "文投控股", "buy_in": -3225162.13,
                                  "join_num": 1, "turnover": 191263535}}}
     line = A.lhb_line(facts, codes=["603278", "600715"], roles={"603278": "待判龙一"})
-    assert "席位买入 1.21亿" in line
+    assert "席位净买 1.21亿" in line
     assert "机构净买 -0.03亿（1 家）" in line, "机构净卖为负如实呈现，不伪装"
 
 
@@ -1280,7 +1280,7 @@ def test_lhb_line_seat_agency_absent_is_silent():
     line_old = A.lhb_line(LHB_FACTS, codes=["603278"])
     line_new = A.lhb_line({**LHB_FACTS, "stock_board": {}, "agency": {}},
                           codes=["603278"])
-    assert "席位买入" not in line_old and "机构净买" not in line_old
+    assert "席位净买" not in line_old and "机构净买" not in line_old
     assert line_old == line_new
 
 
@@ -1291,7 +1291,7 @@ def test_lhb_line_seat_agency_none_and_join_num_missing():
              "agency": {"603278": {"name": "大业股份", "buy_in": 8800000,
                                  "join_num": None}}}
     line = A.lhb_line(facts, codes=["603278"])
-    assert "席位买入" not in line
+    assert "席位净买" not in line
     assert "机构净买 0.09亿" in line and "家）" not in line
 
 
@@ -2038,7 +2038,7 @@ def test_lhb_line_name_strip_and_compact_format():
     line = A.lhb_line(facts, codes=["603078"])
     assert "江化微（603078）：主力净额 0.93亿" in line
     assert "（买 " not in line and "上榜原因" not in line
-    assert "席位买入 0.98亿" in line and "机构净买 -0.05亿（2 家）" in line
+    assert "席位净买 0.98亿" in line and "机构净买 -0.05亿（2 家）" in line
 
 
 def test_baseline_ladder_cap_bucket_renders_plus():
