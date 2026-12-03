@@ -267,6 +267,11 @@ v3 + 审计 `2026-09-30-emotion-score-audit.md` + 校准 `2026-09-30-emotion-sco
   全页签不限时刻重发作废）；④ 会话事件 JSONL 落盘 + death_cause_counts 重启回灌；
   ⑤ 门控运行时覆盖落盘/TTL 到期自动回落/reset 端点（夜间空转建连实证修复）；
   ⑥ auction_window_check.py 语法错误修复（11-20 起不可运行）。全量 5638 passed。
+- **盘中 rst 螺旋归因（2026-12-03 午前，README §3.17）**：毒的是 12-02 恢复的
+  **池级 2013 订阅形态**（断流自 12-02 21:02 起，夜间 12h 零有效推送，detail 未开
+  排除嫌疑）；阶梯验证 A（12-02 形态恢复）→ B（+2013 走 B）均健康 → 定案
+  「毒=池级形态而非 2013 本身」，池级永久作废、走 B 唯一；detail 退回关待阶段 C。
+  教训：新订阅形态必须当日盘中验证后再过夜。
 - **凭据红线（2026-10-27 提交前脱敏）**：KPL_USER_ID/KPL_TOKEN 代码零默认值（默认游客 userId=0），
   正式账户值只走环境变量注入（本地参考值存 gitignored 的 `.tmp_review/kpl_credentials.env`）；
   任何 KPL 凭据/token/盐值不得入仓。
