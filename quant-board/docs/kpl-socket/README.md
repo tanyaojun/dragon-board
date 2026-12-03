@@ -2180,3 +2180,30 @@ relay_page HTML 守卫 11 + series 压缩日期依赖 1，HEAD worktree 同复�
   `2026-11-30a`（题面 hash 不动）。
 - 测试：collect 15 用例 + digest 7 用例（全 mock 零真实 HTTP）；探针样本
   `data/backups/kpl-article-*-probe-20261130.json`（gitignored）。
+
+
+## 十七、热点话题「明天炒什么」事件要点个股（2026-12-03）
+
+> 第 4 选股源语料面（预登记
+> [auction-leader-tomorrow-topic-mbl-gate-preregistration-20261203.md](../hotlist-jev/auction-leader-tomorrow-topic-mbl-gate-preregistration-20261203.md)）。
+> 事件列表 `c=Topic&a=InfoList` 与详情 `c=Topic&a=InfoGet` 已在题材语料链
+> （`kpl_theme_fetch/collect/store`，集合 `kpl_topic_events`）在采；本节仅增**事件要点个股**端点：
+
+- 端点 `applhb.longhuvip.com c=Topic&a=InfoJiYao&ID=`（反编译 `ox0.M4`；App 详情页
+  要素节同源）→ `TopicSummaryItem{List:[SummaryItem{ID, Title, Stks, TName, Time}]}`，
+  `Stks`="|"分隔 StockID（App 每要点只展示前 3 只，全量在 Stks）；StockID 取末 6 位，
+  末 6 位非数字剔除。
+- 落库：`kpl_topic_events` 增 `zsCode`/`themeID`/`themeClassID`/`jiYaoID`（P2 探针：
+  新题材事件带非空 ThemeID/ZSCode，公告类为空）+ `summary`（要点 items）+
+  `summaryFetched`（只补缺失，空载荷不覆盖）；采集并入 `kpl_theme_collect` 步骤②后
+  （对象=事件日 [T−1, T] 且未拉事件，单轮上限 6，计 `kpl_api_calls` source
+  `topic_summary`，日预算共用 40）；调度零改动（preopen/preopen2 槽覆盖）。
+- **第 4 源个股锚三级**（2026-12-03 P1/P2 探针定案）：①题材映射锚——事件
+  `ThemeID` → `theme_stock_mappings`（mapping_refresh 08:30 每日刷新先于
+  09:25 run 槽，App「题材库」同口径，行级 stockTags 披露子题材）；②summary
+  结构化锚；③正文行首名匹配（韭研股名字典 longest-prefix，`extract_topic_text_stocks`
+  纯函数，同名多码剔除披露）。合同见预登记 §3/§7。
+- 事件日语义（库读裁定）：`day`=报纸期号（期 T 收录 [T ~15:00, T+1 09:26) 发布）；
+  交易日 T 盘前消费 `day ∈ [前一交易日, T]`。
+- 消费：`_collect_tomorrow`（`auction_selection_sources.py` 第 4 源 `tomorrow_topic`，
+  徽章「明」）+ MBL 池门禁（见预登记 §4）。

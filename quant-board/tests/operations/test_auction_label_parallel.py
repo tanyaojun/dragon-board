@@ -146,6 +146,8 @@ def test_parallel_threads_start_before_roster(env, monkeypatch):
 def test_mbl_join_budget_parallel_pending(env, monkeypatch):
     db, calls = env
     monkeypatch.setattr(L, "_RUN_BUDGET_S", 0.0)
+    # 门禁前置有界等待随夹具收紧（超时后仍无冻结档 → parallel_pending 披露）
+    monkeypatch.setattr(L, "_MBL_GATE_WAIT_S", 0.05)
 
     def slow_mbl(db_, date, holder):
         time.sleep(0.3)
@@ -154,9 +156,24 @@ def test_mbl_join_budget_parallel_pending(env, monkeypatch):
     res = L.run(DATE, confirm_budget=True)
     assert res["ok"], res
     assert res["timings"]["mbl_wait_s"] < 0.2   # 预算 0 → 不等审计源
+    assert res["timings"]["mbl_gate_wait_s"] < 0.2   # 门禁前置加等同样有界
     assert any(((d.get("corpusState") or {}).get("mblState") or {}).get("state")
                == "parallel_pending"
                for d in db[L.COLLECTION].docs.values())
+
+
+def test_mbl_gate_wait_lets_frozen_archive_land(env, monkeypatch):
+    """门禁前置加等窗口内冻结线程完成 → mblState 收敛 ok（终值帧入池）。"""
+    db, calls = env
+    monkeypatch.setattr(L, "_RUN_BUDGET_S", 0.0)
+
+    def quick_mbl(db_, date, holder):
+        holder["state"] = {"state": "ok", "n_rows": 1}
+    monkeypatch.setattr(L, "_mbl_audit_worker", quick_mbl)
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"], res
+    assert any(((d.get("corpusState") or {}).get("mblState") or {}).get("state")
+               == "ok" for d in db[L.COLLECTION].docs.values())
 
 
 def test_selection_absent_early_return_has_total_s(env, monkeypatch):

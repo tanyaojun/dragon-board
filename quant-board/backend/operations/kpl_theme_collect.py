@@ -38,6 +38,8 @@ CALENDAR_ST = 50
 TOPIC_LIST_ST = 15          # InfoList 上限（实测覆盖 ~16 日）
 DETAIL_CAP_PER_RUN = 8      # 单轮新事件详情补拉上限（防首日冷启动连发）
 NEWS_DETAIL_CAP_PER_RUN = 30  # 单轮新题正文补拉上限（2026-11-02 预登记 §三；当日新条目实测 10-30/日）
+SUMMARY_CAP_PER_RUN = 6     # 单轮事件要点个股补拉上限（Topic/InfoJiYao；消费窗内事件实测 1-4/日）
+SUMMARY_WINDOW_DAYS = 1     # 要点补拉窗 = 事件日 [T-1, T]（期号语义：期 T 即交易日 T 盘前消费内容）
 
 DEFAULT_DAILY_CALL_BUDGET = 40
 INTER_CALL_DELAY_SECONDS = 3.0
@@ -63,14 +65,14 @@ def collect_once(*, db: Any = None, fetch_date: str | None = None,
 
     budget = daily_call_budget() if budget is None else int(budget)
     used = S.calls_recorded(db, fetch_date)
-    # 计划调用：1(topic list) + 1(news) + 1(calendar) + 新事件详情数（运行中才知道，
-    # 先按上限预留判额——不够就只拉列表不补详情，fail-visible）；
+    # 计划调用：1(topic list) + 1(news) + 1(calendar) + 新事件详情数 + 要点补拉数
+    # （运行中才知道，先按上限预留判额——不够就只拉列表不补详情/要点，fail-visible）；
     # news 正文不进预留上限：③阶段按实际剩余额度截取（2026-11-02 正文预登记 §三，
-    # 避免预留上限 41>40 误伤默认路径；总调用仍 ≤ 预算，超出部分显式 skippedByBudget）
-    planned_max = 3 + DETAIL_CAP_PER_RUN
+    # 避免预留上限误伤默认路径；总调用仍 ≤ 预算，超出部分显式 skippedByBudget）
+    planned_max = 3 + DETAIL_CAP_PER_RUN + SUMMARY_CAP_PER_RUN
     skipped_by_budget: list[str] = []
     if used + planned_max > budget:
-        skipped_by_budget = ["topic_detail"]
+        skipped_by_budget = ["topic_detail", "topic_summary"]  # 要点随详情同跳
         logger.warning("KPL 采集额度紧张：已用 %d + 预留 %d > 预算 %d，本轮只拉三主源不补详情/正文",
                        used, planned_max, budget)
 
@@ -133,6 +135,45 @@ def collect_once(*, db: Any = None, fetch_date: str | None = None,
     if not dry_run and events:
         topic_stats = S.save_topic_events(db, fetch_date=fetch_date, events=events,
                                           details=details)
+
+    # ②b 事件要点个股补拉（Topic/InfoJiYao，明天炒什么源人群原料）：对象=列表窗内
+    # 事件日 ∈ [T-1, T] 且 summaryFetched≠true 的事件；只补缺失，单轮上限
+    # SUMMARY_CAP_PER_RUN，计入日预算（source=topic_summary）；失败进 detailFailures
+    # 不翻红（同事件详情惯例，只影响该事件补充进度）
+    summaries: dict[str, list[dict]] = {}
+    summary_state = {"planned": 0, "fetched": 0}
+    if events and "topic_detail" not in skipped_by_budget:   # 预算紧张日要点随详情同跳
+        _d = datetime.strptime(fetch_date, "%Y-%m-%d")
+        since = (_d - timedelta(days=SUMMARY_WINDOW_DAYS)).strftime("%Y-%m-%d")
+        want_ids = []
+        for ev in events:
+            eid, day = str(ev.get("eventId") or ""), str(ev.get("day") or "")
+            if not eid or not (since <= day <= fetch_date):
+                continue
+            doc = db[S.COLLECTION_TOPIC].find_one(
+                {"_id": f"{day}:{eid}"}, {"summaryFetched": 1}) or {}
+            if not doc.get("summaryFetched"):
+                want_ids.append(eid)
+        summary_state["planned"] = len(want_ids)
+        remaining = budget - S.calls_recorded(db, fetch_date)
+        take = want_ids[:max(0, min(SUMMARY_CAP_PER_RUN, remaining))]
+        if len(take) < len(want_ids):
+            skipped_by_budget.append("topic_summary")
+            logger.warning("KPL 额度不足以补全部事件要点：%d/%d（预算 %d）",
+                           len(take), len(want_ids), budget)
+        for eid in take:
+            sres = _call("topic_summary", F.fetch_topic_summary, event_id=eid)
+            if sres and sres.get("ok"):
+                summaries[eid] = sres.get("items") or []
+                summary_state["fetched"] += 1
+            else:
+                detail_failures.append(
+                    f"topic_summary[{eid}]: {(sres or {}).get('error') or '空要点'}")
+    if not dry_run and events and summaries:
+        S.save_topic_events(db, fetch_date=fetch_date, events=events,
+                            summaries=summaries)
+    topic_stats["summaryPlanned"] = summary_state["planned"]
+    topic_stats["summaryFetched"] = summary_state["fetched"]
 
     # ③ 题材新闻流（Kword 标签 + 关联股）→ 当日新条目补正文（只补缺失，同事件详情惯例）
     news_res = _call("theme_news", F.fetch_news_list, news_type=-1, st=NEWS_ST)

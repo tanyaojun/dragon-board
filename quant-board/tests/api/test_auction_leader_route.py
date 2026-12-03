@@ -1176,3 +1176,30 @@ def test_row_of_malformed_model_answers_degraded_no_crash():
         row = R._row_of(d, None, False, None, None)
         assert row["code"] == "300703" and row["status"] == "degraded"
         assert row["modelChoice"] is None
+
+
+def test_get_excluded_rows_and_count(client):
+    """MBL 门禁被剔行（2026-12-03 预登记）：冻结档 selection.mblGate.excluded
+    → status=excluded 行（labelMissing=True，不投喂≠不可见）；excludedRows 计数；
+    已打标/冻结/picks 命中不重复出行。"""
+    c, db = client
+    db["hotlist_jev_auction_leader_selections"].docs[DATE] = {
+        "_id": DATE, "frozenAt": f"{DATE}T09:26:10+08:00",
+        "selection": {"unionN": 1, "mblGate": {
+            "state": "ok", "poolN": 1, "seriesFrameN": 2, "frozen": True,
+            "reasons": [], "keptN": 1, "excludedN": 1,
+            "excluded": [{"code": "600999", "name": "池外股", "board": "机器人",
+                          "selectionSources": ["tomorrow_topic"]}]}},
+        "rows": [{"code": "600100", "name": "甲", "board": "机器人",
+                  "selectionSources": ["auction_push"], "primarySource": "auction_push"}]}
+    doc = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
+    assert doc["ok"]
+    rows = {x["code"]: x for x in doc["leaders"]}
+    ex = rows["600999"]
+    assert ex["status"] == "excluded" and ex["labelMissing"] is True
+    assert ex["selectionSources"] == ["tomorrow_topic"]
+    assert ex["board"] == "机器人"
+    assert doc["nodeFilter"]["excludedRows"] == 1
+    assert rows["600100"].get("status") != "excluded"
+    # selection 披露块透出 mblGate（前端可读被剔原因）
+    assert doc["selection"]["mblGate"]["excludedN"] == 1

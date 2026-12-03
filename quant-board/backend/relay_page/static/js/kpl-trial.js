@@ -972,8 +972,9 @@ function atRender(){
       : '名称无数据。';
     const picked = !!(AT.picks || {})[r.code6];
     const chips = (AT.sourceChips || {})[r.code6] || [];
+    const chipCls = { '手动': 'b-purple', '直播': 'b-blue', '机会': 'b-amber', '明': 'b-teal' };
     const chipHtml = chips.length
-      ? chips.map(b => `<span class="badge ${b === '手动' ? 'b-purple' : b === '直播' ? 'b-blue' : b === '机会' ? 'b-amber' : 'b-gray'}">${esc(b)}</span>`).join(' ')
+      ? chips.map(b => `<span class="badge ${chipCls[b] || 'b-gray'}">${esc(b)}</span>`).join(' ')
       : '<span style="color:var(--muted2)">--</span>';
     html += `<tr>`
       + `<td class="kpl-uni"><input type="checkbox" ${picked ? 'checked' : ''} ${AT.pickBusy ? 'disabled' : ''} title="勾选＝加入竞价龙头打标链（手动源）" onchange="atTogglePick('${js(r.code6)}', '${js(name)}', this.checked)"></td>`

@@ -6,7 +6,8 @@
 入站空载荷不得覆盖已采证据（§4.0，同 `jiuyan_theme_store` 口径）。
 
 - `kpl_topic_events`：题材事件池。_id="{day}:{eventId}"；day(事件日)/title/content(详情全文)/
-  source/hotVal/num/isVote/eventTime/detailFetched。
+  source/hotVal/num/isVote/eventTime/detailFetched/summary(要点个股，Topic/InfoJiYao，
+  [{id,title,tName,time,stocks:[code6]}])/summaryFetched。
 - `kpl_theme_news`：题材新闻流。_id="news:{CID}"；kword(题材标签)/eventDate/timeStamp/
   stocks[{code,name,rate,setTop}]。
 - `kpl_theme_calendar`：前瞻日历。_id="cal:{PID}"；date/tagName/brief/stocks。
@@ -53,9 +54,12 @@ def _base_doc(existing: dict | None, fetch_date: str) -> dict:
 
 
 def save_topic_events(db: Any, *, fetch_date: str, events: list[dict],
-                      details: dict[str, dict] | None = None) -> dict:
-    """题材事件池幂等 upsert。`details` = 本次新拉的详情（eventId → detail）。"""
-    written = detail_fetched = 0
+                      details: dict[str, dict] | None = None,
+                      summaries: dict[str, list[dict]] | None = None) -> dict:
+    """题材事件池幂等 upsert。`details` = 本次新拉的详情（eventId → detail）；
+    `summaries` = 本次新拉的要点个股（eventId → items），只在缺失时补
+    （空载荷不覆盖已有 summary，同详情惯例）。"""
+    written = detail_fetched = summary_fetched = 0
     for ev in events:
         eid, day = str(ev.get("eventId") or ""), str(ev.get("day") or "")
         if not eid or not day:
@@ -63,12 +67,19 @@ def save_topic_events(db: Any, *, fetch_date: str, events: list[dict],
         _id = f"{day}:{eid}"
         existing = db[COLLECTION_TOPIC].find_one(
             {"_id": _id}, {"firstSeenAt": 1, "firstSeenDate": 1, "content": 1, "source": 1,
-                           "title": 1, "num": 1, "eventTime": 1}) or {}
+                           "title": 1, "num": 1, "eventTime": 1, "zsCode": 1, "themeID": 1,
+                           "themeClassID": 1, "jiYaoID": 1,
+                           "summary": 1, "summaryFetched": 1}) or {}
         detail = (details or {}).get(eid) or {}
         # 详情只在缺失时补：已有全文不重拉（省调用），已有正文不被空详情覆盖（§4.0）；
         # num/eventTime 同理——重采（列表窗内再次出现）不得抹掉首轮详情（review 2026-10-23）
         content = detail.get("content") or existing.get("content") or ""
         num = detail.get("num") if detail.get("num") is not None else existing.get("num")
+        # 要点个股只在缺失时补：已拉过（summaryFetched）不被空载荷/未拉轮次覆盖
+        _fetched = eid in (summaries or {})
+        summary = (summaries or {}).get(eid)
+        if summary is None:
+            summary = existing.get("summary")
         doc = {
             "_id": _id, "kind": "kpl_topic_event", "eventId": eid, "day": day,
             "title": ev.get("title") or detail.get("title") or existing.get("title") or "",
@@ -77,14 +88,24 @@ def save_topic_events(db: Any, *, fetch_date: str, events: list[dict],
             "hotVal": ev.get("hotVal"), "num": num,
             "isVote": ev.get("isVote"),
             "eventTime": detail.get("time") or existing.get("eventTime"),
+            # 结构化题材关联（P2 探针）：详情或既有首次非空为准，空不覆盖
+            "zsCode": detail.get("zsCode") or existing.get("zsCode") or "",
+            "themeID": detail.get("themeID") or existing.get("themeID") or "",
+            "themeClassID": detail.get("themeClassID") or existing.get("themeClassID") or "",
+            "jiYaoID": detail.get("jiYaoID") or existing.get("jiYaoID") or [],
             "detailFetched": bool(content),
+            "summary": summary if summary is not None else [],
+            "summaryFetched": bool(existing.get("summaryFetched") or _fetched),
             **_base_doc(existing, fetch_date),
         }
         db[COLLECTION_TOPIC].replace_one({"_id": _id}, doc, upsert=True)
         written += 1
         if detail.get("content"):
             detail_fetched += 1
-    return {"written": written, "detailFetched": detail_fetched}
+        if _fetched:
+            summary_fetched += 1
+    return {"written": written, "detailFetched": detail_fetched,
+            "summaryFetched": summary_fetched}
 
 
 def save_news_items(db: Any, *, fetch_date: str, items: list[dict],
@@ -168,7 +189,9 @@ def get_topic_events(db: Any, *, date: str, include_past_recent: int = 3,
     """题材事件（按事件日取窗，热度降序）——「当日/近两日炒什么」的事件池。"""
     docs = db[COLLECTION_TOPIC].find(
         {"day": _window(date, include_past_recent, window_days)},
-        {"day": 1, "eventId": 1, "title": 1, "content": 1, "source": 1, "hotVal": 1, "num": 1},
+        {"day": 1, "eventId": 1, "title": 1, "content": 1, "source": 1, "hotVal": 1, "num": 1,
+         "eventTime": 1, "zsCode": 1, "themeID": 1, "themeClassID": 1, "jiYaoID": 1,
+         "summary": 1, "summaryFetched": 1},
     )
     return sorted(docs, key=lambda d: (d.get("day") or "", -(d.get("hotVal") or 0)))
 

@@ -28,7 +28,7 @@ from backend.analysis.hotlist.theme_leader_ammo import (
 )
 
 QUESTION_SET_VERSION_AUCTION_LEADER = "vA8"   # 2026-12-02 证据门收窄换代（预登记 auction-leader-vA8-kpl-theme-fallback-preregistration-20261202，用户裁决）：封板题④「三层题材证据缺失判 insufficient」改为「竞价三类证据行全部缺席判 insufficient，题材证据缺席不是 insufficient 理由」（题材证据仅作③背景，与门控收窄同口径；程序门只强制催化硬度题）；板块归属增 KPL 题材库兜底（叙事新增题材库归属行，题面不变）。前版 vA7 = 2026-11-28 过程形态换代（预登记 auction-leader-vA7-process-shape-seat-retirement-20261128，用户裁决）：身位题退役（85 份已结算档 core/contested 差 4.6pp 且必引证据 0 在场）、trial_settlement_pattern 换 auction_process_shape（一字/非一字 72%/48% 主轴保留、时点轴退役）、封板题竞昨比改正+催化升档确证删除（soft_meme 73%>hard_fact 36% 反直觉）+偏离依据结构化小题 seal_deviation_basis。前版 vA6 = f945412269fd（跨代不可比）
-AMMO_VERSION_AUCTION_LEADER = "2026-12-03b"   # 竞价语料可读性修正（竞昨比行内公式+精度统一；题面 hash 不动）eme-fallback-preregistration-20261202，用户裁决）：题材库归属行（仅题材库兜底归属股：主板块+另属题材清单，板内解析/产业树各轨归位不变）。前版 2026-11-30b = 多源选股换代（预登记 auction-leader-multi-source-selection-preregistration-20261130，用户裁决）：入选来源行（主来源徽章）+盘前机会早知道行（文章标题/时点/题材锚/个股说明）+基础率锚按主来源分桶（行带来源徽章）+口径桥增机会概念；「竞价强度入选」行随资格门链退役删除。再前 2026-11-30a = 盘前机会早知道栏目节接入（题材证据块 include_article 可选节，窗口/匹配口径同快讯，题面 hash 不动）。更前 2026-11-28b = B2 竞价事实行整理：试盘行只留委买额轨迹（成交/换手归竞价行单一事实源）+过程事实行按维度分组并给首帧→撮合差读数+板块归属行口径桥（推送概念/试盘板块/产业树各轨异名才出）。最早 2026-11-19a = 竞价三字段单一投影层
+AMMO_VERSION_AUCTION_LEADER = "2026-12-04a"   # 第4源「明天炒什么」接入（预登记 auction-leader-tomorrow-topic-mbl-gate-preregistration-20261203）：明天源入选股增叙事行（事件标题/时点/题材名/要点说明，纯数据事实）+板块归属口径桥增明天炒什么题材轨（题面 hash 不动）。前版 2026-12-03b = 竞价语料可读性修正（竞昨比行内公式+精度统一；题面 hash 不动）。再前 2026-12-02a = 题材库兜底换代（预登记 auction-leader-vA8-kpl-theme-fallback-preregistration-20261202，用户裁决）：题材库归属行（仅题材库兜底归属股：主板块+另属题材清单，板内解析/产业树各轨归位不变）。前版 2026-11-30b = 多源选股换代（预登记 auction-leader-multi-source-selection-preregistration-20261130，用户裁决）：入选来源行（主来源徽章）+盘前机会早知道行（文章标题/时点/题材锚/个股说明）+基础率锚按主来源分桶（行带来源徽章）+口径桥增机会概念；「竞价强度入选」行随资格门链退役删除。再前 2026-11-30a = 盘前机会早知道栏目节接入（题材证据块 include_article 可选节，窗口/匹配口径同快讯，题面 hash 不动）。更前 2026-11-28b = B2 竞价事实行整理：试盘行只留委买额轨迹（成交/换手归竞价行单一事实源）+过程事实行按维度分组并给首帧→撮合差读数+板块归属行口径桥（推送概念/试盘板块/产业树各轨异名才出）。最早 2026-11-19a = 竞价三字段单一投影层
 
 # 板块级子集（原文复用 v17，一字不改）
 AUCTION_SECTOR_QUESTIONS = ("theme_speculation_depth", "theme_continuation")
@@ -489,8 +489,9 @@ def auction_theme_library_line(themes: list | None, primary: str | None = None) 
 
 
 def auction_opportunity_line(payload: dict | None,
-                             board_hint: str | None = None) -> str | None:
-    """盘前机会早知道行（机会源入选股专属；纯数据事实）。
+                             board_hint: str | None = None,
+                             head: str = "盘前机会早知道：") -> str | None:
+    """机会/明天源叙事行（sourcePayload 纯数据事实；head=栏目名，调用方可覆写）。
 
     payload = {title, ctimeHHMM, note}（机会源 sourcePayload 载荷；msgId 审计走
     落库字段不进叙事）；board_hint = 正文题材锚名。分段缺席规则：标题/时点/题材
@@ -502,7 +503,6 @@ def auction_opportunity_line(payload: dict | None,
     hm = str(payload.get("ctimeHHMM") or "").strip()
     note = str(payload.get("note") or "").strip()
     concept = str(board_hint or "").strip()
-    head = "盘前机会早知道："
     head += f"《{title}》" if title else ""
     head += f"（{hm}）" if hm else ""
     head += f"【{concept}】" if concept else ""
@@ -586,6 +586,7 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
                                    seal_quality_line: str | None = None,
                                    source_line: str | None = None,
                                    opportunity_line: str | None = None,
+                                   topic_line: str | None = None,
                                    trial_line: str | None = None,
                                    bidding_series_line: str | None = None,
                                    peer_line: str | None = None,
@@ -603,6 +604,7 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
                                    push_board: str | None = None,
                                    trial_board: str | None = None,
                                    opportunity_board: str | None = None,
+                                   topic_board: str | None = None,
                                    industry_name: str | None = None,
                                    theme_library_line: str | None = None,
                                    evidence_block: str) -> str:
@@ -611,8 +613,9 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
     板块归属行口径桥：归属板名外的同股异名各轨并列——push_board（KPL 推送的
     题材炒作概念，2026-11-13 裁决：板块归属取韭研板块名，推送概念作事实并列
     披露）、trial_board（试盘板块 root 名，与 ABM 归属分轨）、opportunity_board
-    （盘前机会早知道正文题材锚名）、industry_name（产业树节点名）；各轨仅在
-    与归属板名异名时出现（产业树名另与试盘板块名去重），同名不占位。
+    （盘前机会早知道正文题材锚名）、topic_board（明天炒什么要点题材名）、
+    industry_name（产业树节点名）；各轨仅在与归属板名异名时出现（产业树名另与
+    试盘板块名去重），同名不占位。
     source_line = 入选来源行（多源选股：主来源徽章在首，人群构成数据事实）。
     `popularity_rank_line` 接线（身位题证据清单/Top3 例外此前悬空）：与涨停原因行
     同源 reason_corpus，零新采集；None 不出行。
@@ -630,6 +633,8 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
             bridges.append(f"试盘板块：{trial_board}")
         if opportunity_board and opportunity_board != board:
             bridges.append(f"机会概念：{opportunity_board}")
+        if topic_board and topic_board != board:
+            bridges.append(f"明天炒什么题材：{topic_board}")
         if industry_name and industry_name != board and industry_name != trial_board:
             bridges.append(f"产业树：{industry_name}")
         if bridges:
@@ -637,9 +642,9 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
         lines.append(belong)
     if theme_library_line:
         lines.append(theme_library_line)
-    for ln in (source_line, push_line, opportunity_line, limit_line, trial_line,
-               bidding_series_line, peer_line, bid_line, structure, seal_quality_line,
-               ladder_line,
+    for ln in (source_line, push_line, opportunity_line, topic_line, limit_line,
+               trial_line, bidding_series_line, peer_line, bid_line, structure,
+               seal_quality_line, ladder_line,
                base_rate, sector_judgment, theme_heat_line, gene_line, reason_line,
                popularity_rank_line, notice_count_line, regulatory_line, lhb_facts_line):
         if ln:

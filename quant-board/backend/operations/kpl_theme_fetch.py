@@ -7,6 +7,8 @@
 
 - `applhb.longhuvip.com  c=Topic&a=InfoList`      题材事件列表（按日分组，带热度/投票）
 - `applhb.longhuvip.com  c=Topic&a=InfoGet&ID=`   题材事件详情（全文+来源+精确时间）
+- `applhb.longhuvip.com  c=Topic&a=InfoJiYao&ID=`  事件要点个股（SummaryItem.Stks="|"分隔
+                                                   StockID；App 详情页要点节同源）
 - `apparticle.longhuvip.com c=ThemeNews&a=GetList` 题材新闻流（Type=-1，Kword 题材标签+关联个股）
                                                    / 题材日历（Type=3，前瞻事件+日期+类型）
 
@@ -69,7 +71,12 @@ def parse_topic_list(data: dict) -> list[dict]:
 
 
 def parse_topic_detail(data: dict) -> dict:
-    """`c=Topic&a=InfoGet` → {title, content, source, time, hotVal, num}。"""
+    """`c=Topic&a=InfoGet` → {title, content, source, time, hotVal, num,
+    zsCode, themeID, themeClassID, jiYaoID}。
+
+    结构化题材关联（2026-12-03 P2 探针，预登记 §7）：新题材事件带非空
+    ZSCode/ThemeID（App 详情页「相关个股」=ZSCode、「题材库」=ThemeID 页签），
+    公告类事件两者为空；JiYaoID 为列表。"""
     return {
         "title": str(data.get("Title") or ""),
         "content": str(data.get("Content") or ""),
@@ -77,7 +84,36 @@ def parse_topic_detail(data: dict) -> dict:
         "time": str(data.get("Time") or ""),
         "hotVal": data.get("HotVal"),
         "num": data.get("Num"),
+        "zsCode": str(data.get("ZSCode") or ""),
+        "themeID": str(data.get("ThemeID") or ""),
+        "themeClassID": str(data.get("ThemeClassID") or ""),
+        "jiYaoID": [str(x) for x in (data.get("JiYaoID") or [])],
     }
+
+
+def parse_topic_summary(data: dict) -> list[dict]:
+    """`c=Topic&a=InfoJiYao` → 逐要点：[{id, title, tName, time, stocks:[code6]}]。
+
+    根对象 = TopicSummaryItem{List:[SummaryItem{ID,Title,Stks,TName,Time}]}；
+    Stks="|"分隔 StockID（App 每要点只展示前 3 只，全量在此），StockID 取末 6 位，
+    末 6 位非数字（指数/水印占位）剔除。"""
+    out: list[dict] = []
+    for it in data.get("List") or []:
+        if not isinstance(it, dict):
+            continue
+        stocks: list[str] = []
+        for sid in str(it.get("Stks") or "").split("|"):
+            c6 = sid.strip()[-6:]
+            if len(c6) == 6 and c6.isdigit() and c6 not in stocks:
+                stocks.append(c6)
+        out.append({
+            "id": str(it.get("ID") or ""),
+            "title": str(it.get("Title") or ""),
+            "tName": str(it.get("TName") or ""),
+            "time": str(it.get("Time") or ""),
+            "stocks": stocks,
+        })
+    return out
 
 
 def _ts_to_date(ts: Any) -> str:
@@ -152,6 +188,19 @@ def fetch_topic_detail(event_id: str) -> dict:
     if err:
         return err
     return {"ok": True, "detail": parse_topic_detail(data)}
+
+
+def fetch_topic_summary(event_id: str) -> dict:
+    params = {**_TOPIC_BASE, "a": "InfoJiYao", "c": "Topic", "ID": str(event_id)}
+    try:
+        data = _get_json(f"{KPL_TOPIC_HOST}?{urlencode(params)}")
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        return {"ok": False, "errorCode": "http_error", "error": f"{type(exc).__name__}: {exc}"[:160]}
+    err = _check_errcode(data)
+    if err:
+        return err
+    items = parse_topic_summary(data)
+    return {"ok": True, "items": items, "empty": not items}
 
 
 def fetch_news_list(*, news_type: int = -1, st: int = 50, index: int = 0) -> dict:

@@ -84,12 +84,14 @@ from backend.operations.auction_bidding_facts import (
     _bid_line_state as _trio_line_state,
     apply_trio,
     resolve_bidding_trio)
+from backend.operations.auction_mbl_gate import apply_mbl_gate, load_mbl_pool
 from backend.operations.auction_selection_sources import (
     PICKS_COLLECTION,
     SOURCE_JIUYAN_DRAGON,
     SOURCE_MANUAL,
     SOURCE_OPPORTUNITY,
     SOURCE_PUSH,
+    SOURCE_TOMORROW,
     SOURCE_TRIAL_STRENGTH,
     badge_map,
     collect_population,
@@ -242,9 +244,9 @@ def load_frozen_selection(db: Any, date: str) -> tuple[dict | None, dict]:
 
 
 def save_frozen_selection(db: Any, date: str, rows: list, selection: dict) -> dict:
-    """选择段后立即冻结当日人群（单写者=label run；2026-11-20 任务 C 前移：
-    先于 jev 叙事标注，保龙头 09:26 前选出硬约束）。写失败 fail-visible 不阻断
-    返回（freezeState 留痕 save_failed:*）。"""
+    """MBL 门禁后冻结当日人群（单写者=label run；2026-12-03 起冻结档=门禁后
+    人群快照，被剔者不入档；仍先于 jev 叙事标注，保龙头 09:26 前选出硬约束）。
+    写失败 fail-visible 不阻断返回（freezeState 留痕 save_failed:*）。"""
     try:
         db[SELECTION_FREEZE_COLLECTION].update_one(
             {"_id": date},
@@ -304,10 +306,11 @@ def _resolve_population_rows(db: Any, raw_rows: list[dict], bctx: dict,
 
     板籍 = 主来源线索走 ABM.resolve_leader_board（T−1 涨停分组优先，miss 回退
     线索概念本身，boardSource 结构化留痕）；逐源线索分键保留（叙事口径桥：
-    pushBoard=推送概念 / opportunityBoard=文章题材锚）；对比载荷 last_amount 透传。
-    线索为空且不在 T−1 分组时走 KPL 题材库兜底（kpl=ABM.build_kpl_context
-    产物；kpl_text=机会文章标题+说明文本，供四级序第②级）；kpl 字段随
-    boardMapping 落库（kplThemes/kplPickedBy/kplState/kplUpdatedAt/kplNewsOk）。
+    pushBoard=推送概念 / opportunityBoard=文章题材锚 / topicBoard=明天炒什么
+    要点题材）；对比载荷 last_amount 透传。线索为空且不在 T−1 分组时走 KPL 题材库
+    兜底（kpl=ABM.build_kpl_context 产物；kpl_text=机会文章标题+说明、明天源事件
+    标题+要点说明文本，供四级序第②级）；kpl 字段随 boardMapping 落库
+    （kplThemes/kplPickedBy/kplState/kplUpdatedAt/kplNewsOk）。
     """
     names: dict = {}
     try:
@@ -327,7 +330,10 @@ def _resolve_population_rows(db: Any, raw_rows: list[dict], bctx: dict,
         opp_payload = (r.get("sources") or {}).get(SOURCE_OPPORTUNITY) or {}
         _opp_parts = [str(opp_payload.get(k) or "").strip()
                       for k in ("title", "note")]
-        kpl_text = "；".join(p for p in _opp_parts if p) or None
+        topic_payload = (r.get("sources") or {}).get(SOURCE_TOMORROW) or {}
+        _topic_parts = [str(topic_payload.get(k) or "").strip()
+                        for k in ("title", "note")]
+        kpl_text = "；".join(p for p in (_opp_parts + _topic_parts) if p) or None
         res = ABM.resolve_leader_board(bctx, code, hint, kpl=kpl, kpl_text=kpl_text)
         push_payload = (r.get("sources") or {}).get(SOURCE_PUSH) or {}
         bm = {"pickedBy": res["pickedBy"],
@@ -349,6 +355,7 @@ def _resolve_population_rows(db: Any, raw_rows: list[dict], bctx: dict,
                     "boardMapping": bm,
                     "pushBoard": hints.get(SOURCE_PUSH),
                     "opportunityBoard": hints.get(SOURCE_OPPORTUNITY),
+                    "topicBoard": hints.get(SOURCE_TOMORROW),
                     "sourcePayload": r.get("sources") or {},
                     "last_amount": r.get("last_amount")})
     return out
@@ -610,6 +617,7 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
     _prim = row.get("primarySource") or primary_source(row.get("selectionSources"))
     _bucket_badge = badge_map().get(_prim)
     opportunity_payload = (row.get("sourcePayload") or {}).get(SOURCE_OPPORTUNITY)
+    topic_payload = (row.get("sourcePayload") or {}).get(SOURCE_TOMORROW)
     # 题材库归属行：仅题材库兜底归属股出行（主板块+另属题材，人群构成事实）
     _bm = row.get("boardMapping") or {}
     theme_library_line = (auction_theme_library_line(_bm.get("kplThemes"), board)
@@ -622,11 +630,15 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
         push_board=row.get("pushBoard"),
         trial_board=(trial_strength or {}).get("board"),
         opportunity_board=row.get("opportunityBoard"),
+        topic_board=row.get("topicBoard"),
         industry_name=(block.get("industry") or {}).get("name"),
         theme_library_line=theme_library_line,
         source_line=selection_source_line(row.get("selectionSources")),
         opportunity_line=auction_opportunity_line(opportunity_payload,
                                                   board_hint=row.get("opportunityBoard")),
+        topic_line=auction_opportunity_line(topic_payload,
+                                            board_hint=row.get("topicBoard"),
+                                            head="明天炒什么："),
         push_line=None,   # 推送行由 run() 注入（全日共用 entries，个股级只列自身）
         bid_line=bid_line_txt,
         trial_line=auction_trial_line((trial or {}).get("row")),
@@ -854,6 +866,8 @@ def _label_one(db, col, date: str, built: dict, *,
                "selectionSources": row.get("selectionSources") or [SOURCE_PUSH],
                "primarySource": row.get("primarySource")
                or primary_source(row.get("selectionSources")),
+               "topicBoard": row.get("topicBoard"),
+               "mblTabs": row.get("mblTabs"),
                # 逐源载荷（机会文章 title/note 等；旧档缺 → {}）
                "sourcePayload": row.get("sourcePayload") or {},
                # 试盘对比载荷（板内排位；读口/relay 徽章透传，旧档缺→None）
@@ -940,6 +954,10 @@ def _label_one(db, col, date: str, built: dict, *,
 # 帧 75 行 vs 冻结 89 行），下界前不归档盘前态。timings 逐相耗时进返回态
 # （scheduler 日志前 200 字符可见）。
 _RUN_BUDGET_S = 40.0
+# MBL 门禁前置有界等待：现 join 预算在冻结线程落库前到期（线程 09:26:00 才起采），
+# 为「门禁含撮合后终值帧」在预算到期且线程仍活时加等（常态 ~10s）；到期仍无 →
+# 仅序列帧门禁（state=series_only 披露），不无限等。
+_MBL_GATE_WAIT_S = 25.0
 _MBL_FROZEN_FLOOR_HM = "09:26:00"
 
 
@@ -1231,6 +1249,16 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                     db, date, ctx=reg_ctx, codes=set(outside))
                 extra_rows = _resolve_population_rows(db, extra_raw, bctx, prev_date,
                                           trial_rows=trial_rows, kpl=kpl_ctx)
+                # 扩展行过当日 MBL 池门禁（受门禁源须入池过；手动源豁免）：
+                # 被剔者只披露不投喂；冻结人群已在冻结前过门，不重判
+                _kept_x, _exc_x, _meta_x = apply_mbl_gate(
+                    extra_rows, load_mbl_pool(db, date))
+                # 扩展门禁披露嵌套在冻结档原披露下（原 excluded 保留可见，
+                # 扩展人群被剔名单在 mblGate.extended.excluded）
+                selection["mblGate"] = {
+                    **(selection.get("mblGate") or {}),
+                    "extended": _meta_x, "scope": "extended_codes"}
+                extra_rows = _kept_x
                 population_rows = population_rows + extra_rows
                 rows = rows + extra_rows
                 selection["extendedCodes"] = outside
@@ -1298,10 +1326,12 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                 selection["sources"][s] = selection["sources"].get(s, 0) + 1
         selection["unionN"] = len(auto_rows)
         selection["sourceStates"] = source_states
-        if codes is None and not dry_run and not force and auto_rows \
-                and freeze_state.get("state") == "absent":
-            freeze_state = save_frozen_selection(
-                db, date, [dict(r) for r in auto_rows], dict(selection))
+        # C 冻结后移至 MBL 门禁之后（2026-12-03 裁决：冻结档=门禁后人群快照，
+        # 被剔者不入档）；此处只记资格，落库在门禁后统一执行
+        should_freeze = (codes is None and not dry_run and not force
+                         and bool(auto_rows)
+                         and freeze_state.get("state") == "absent")
+        auto_codes = {r["code"] for r in auto_rows}
     # 同板试盘对比载荷（板内排位单源，无资格门）：新式行（无 trialStrength）
     # 补载荷；历史冻结档 trialStrength 快照原样（不重算）；冻结时缺席的载荷
     # 重试按当时库值自愈补齐
@@ -1374,6 +1404,14 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         mbl_state = mbl_holder.get("state") or {
             "state": "parallel_pending", "floor": _MBL_FROZEN_FLOOR_HM,
             "note": "审计源不阻断投喂，线程独立完成归档"}
+        # 门禁前置有界等待：现预算到期时冻结线程常未落库，加等至终值帧入池
+        # （常态 ~10s）；到期仍活 → 门禁只用已落库序列帧（frozen_pending 语义）
+        if not dry_run and mbl_thread.is_alive():
+            _ts2 = time.monotonic()
+            mbl_thread.join(timeout=_MBL_GATE_WAIT_S)
+            timings["mbl_gate_wait_s"] = round(time.monotonic() - _ts2, 2)
+            if not mbl_thread.is_alive():
+                mbl_state = mbl_holder.get("state") or mbl_state
     # 竞价三字段单一投影层（2026-11-19 用户裁决）：腾讯补源合并 + MBL 审计源
     # join 后、语料构造前调 apply_trio → 龙头/板块两条叙事链同修（peers 对比段
     # 同用投影值）。投影值权威（2026-11-21 sup_live_only 清退，红线 1）：腾讯注入
@@ -1390,6 +1428,36 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         lanes["bidTrioState"] = _trio["state"]
     except Exception as exc:  # noqa: BLE001 — 投影失败不阻断（raw 值照旧+留痕）
         lanes["bidTrioState"] = {"state": f"trio_failed:{type(exc).__name__}"}
+    # ── MBL 池门禁（2026-12-03 裁决）：直播/机会/明天源入选股须当日 MBL 竞价池
+    # 入池过（窗内全帧并集 ∪ 09:26 撮合后冻结档）才投喂，中途掉池不豁免；
+    # 手动源豁免。冻结命中全日跑不重判（冻结档=门禁后快照）；现算人群统一过门。
+    if frozen_doc is None:
+        kept_rows, _excluded_rows, gate_meta = apply_mbl_gate(
+            population_rows, load_mbl_pool(db, date))
+        selection["mblGate"] = gate_meta
+        if not kept_rows:
+            # 受门禁源全被剔（含池不可得）：不冻结、零 jev，交调度重试自愈
+            timings["total_s"] = round(time.monotonic() - _t0, 2)
+            return {"ok": True, "date": date, "timings": timings, "leaders": 0,
+                    "skippedReason": ("mbl_unverifiable"
+                                      if gate_meta.get("state") == "unverifiable"
+                                      else "mbl_gate_excluded_all"),
+                    "selection": selection, "sourceStates": source_states,
+                    "selectionFrozen": False, "freezeState": freeze_state,
+                    "forcedOutsideSelection": forced_outside,
+                    **({"dryRun": True} if dry_run else {})}
+        population_rows = kept_rows
+        rows = [r for r in kept_rows if codes is None or r["code"] in codes]
+        rows.sort(key=lambda r: (str(r.get("board") or ""), str(r.get("code"))))
+        if force and codes:
+            have = {r["code"] for r in rows}
+            forced_outside = sorted(c for c in codes if c not in have)
+        # C 冻结落档（首跑即冻结，先于 jev）：只收门禁后的 auto 人群
+        if should_freeze and any(r["code"] in auto_codes for r in population_rows):
+            freeze_state = save_frozen_selection(
+                db, date,
+                [dict(r) for r in population_rows if r["code"] in auto_codes],
+                dict(selection))
     gene_corpus = fetch_gene_corpus(db, prev_date) if prev_date else {}
     notice_corpus = fetch_notice_corpus(db, prev_date) if prev_date else {}
     heat_corpus = fetch_theme_heat(db, prev_date) if prev_date else {}

@@ -181,6 +181,8 @@ def _row_of(d: dict, sector: dict | None, with_narrative: bool,
         "primarySource": d.get("primarySource"),
         "sourcePayload": d.get("sourcePayload"),
         "opportunityBoard": d.get("opportunityBoard"),
+        "topicBoard": d.get("topicBoard"),
+        "mblTabs": d.get("mblTabs"),
         "trialStrength": d.get("trialStrength"),
         "lhbState": d.get("lhbState"), "sectorJudgmentState": d.get("sectorJudgmentState"),
         "model": d.get("model"), "usage": d.get("usage"), "latencyMs": d.get("latencyMs"),
@@ -247,6 +249,7 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
         if rng2:
             live_q = {"_id": rng2}
     missing = 0
+    excluded_n = 0
     roster_truncated = False
     live_index_error = None
     live_docs: list[dict] = []
@@ -281,7 +284,7 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
     except Exception as exc:  # noqa: BLE001 — 结算异常不阻断清单
         settle_err = f"{type(exc).__name__}: {exc}"
     seen = {(r["tradingDate"], r["code"]) for r in rows}
-    nf: dict[str, Any] = {"labelMissingRows": 0, "pendingRows": 0}
+    nf: dict[str, Any] = {"labelMissingRows": 0, "pendingRows": 0, "excludedRows": 0}
     pending_n = 0
     # 试盘行同源加载（load_trial_rows 单实现，§7.17 raw 退役，与打标链/试盘读口
     # 同序，禁第二套）：逐行对齐字段（竞价涨幅 pct0915/开盘涨幅 pct0925+分源/
@@ -333,6 +336,22 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
                              "selectionSources": ["manual_pick"],
                              "primarySource": "manual_pick",
                              "status": "pending", "labelMissing": False})
+            # ③ MBL 门禁被剔行（2026-12-03 裁决，fail-visible：不投喂 ≠ 不可见）：
+            # 冻结档 selection.mblGate.excluded 展示为 status=excluded（含门禁
+            # 结构化原因于 selection 披露块）
+            _sel = (frozen or {}).get("selection") or {}
+            for ex in ((_sel.get("mblGate") or {}).get("excluded") or []):
+                c6 = str(ex.get("code") or "")[-6:]
+                if not c6 or (d0, c6) in seen:
+                    continue
+                seen.add((d0, c6))
+                excluded_n += 1
+                rows.append({"tradingDate": d0, "code": c6,
+                             "name": ex.get("name"), "board": ex.get("board"),
+                             "auctionPct": None,
+                             "selectionSources": ex.get("selectionSources"),
+                             "primarySource": None,
+                             "status": "excluded", "labelMissing": True})
     except Exception as exc:  # noqa: BLE001 — 补行读失败不阻断 labels 清单
         nf["pendingRowsError"] = f"{type(exc).__name__}: {exc}"
     # 试盘同源字段逐行对齐（labels 行与 roster 行同构；trial 行缺席=None，前端显 '-'）
@@ -364,6 +383,7 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
         open_check_error = f"{type(exc).__name__}: {exc}"
     nf["labelMissingRows"] = missing
     nf["pendingRows"] = pending_n
+    nf["excludedRows"] = excluded_n
     if settle_state is not None and (settle_state.get("results")
                                      or settle_state.get("error")):
         nf["settleState"] = {"settledDates": settle_state["settledDates"],

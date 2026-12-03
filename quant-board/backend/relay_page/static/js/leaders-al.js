@@ -55,6 +55,7 @@ const AL_SOURCE_CN = {
   manual_pick: '手动',
   auction_push: '直播',
   preopen_opportunity: '机会',
+  tomorrow_topic: '明',
   auction_trial_strength: '试盘强度',
   jiuyan_dragon_t1: '龙序',
 }
@@ -62,6 +63,7 @@ const AL_SOURCE_BADGE = {
   manual_pick: 'b-purple',
   auction_push: 'b-blue',
   preopen_opportunity: 'b-amber',
+  tomorrow_topic: 'b-teal',
   auction_trial_strength: 'b-gray',
   jiuyan_dragon_t1: 'b-gray',
 }
@@ -91,7 +93,11 @@ function alRows() {
   // （labelMissing，含试盘对比载荷）与手动名单待打标行（status=pending）；
   // 二者皆显示选股与竞价数据；无载荷缺档行（无 trialStrength 且非 pending）不进表
   return all.filter(
-    (r) => !r.labelMissing || r.trialStrength || r.status === 'pending',
+    (r) =>
+      !r.labelMissing ||
+      r.trialStrength ||
+      r.status === 'pending' ||
+      r.status === 'excluded',
   )
 }
 function alKey(r) {
@@ -529,7 +535,10 @@ function alRowHtml(r, f) {
   const dkey = js(r.tradingDate || '')
   const sourceCell = r.status === 'pending'
     ? badge('待打标', 'b-amber', '手动选股已入名单，待晨跑/即时打标')
-    : alSourceBadges(r) || '-'
+    : (alSourceBadges(r) || '-') +
+      (r.status === 'excluded'
+        ? badge('未入池', 'b-gray', '未进入过当日 MBL 竞价池，不投喂（结构化原因见 selection 披露）')
+        : '')
   return (
     '<tr class="lg-row' +
     (open ? ' open' : '') +

@@ -849,3 +849,43 @@ def test_hygiene_auction_theme_library_line():
     _assert_absent(AL.auction_theme_library_line(None), "auction_theme_library_line(None)")
     _assert_absent(AL.auction_theme_library_line([]), "auction_theme_library_line([])")
     _assert_absent(AL.auction_theme_library_line(["", "  "]), "auction_theme_library_line(空白名)")
+
+
+def test_hygiene_auction_tomorrow_topic_line():
+    """第4源「明天炒什么」叙事行（2026-12-03 预登记）：head 栏目名覆写复用
+    机会行纯数据事实渲染；分段缺席规则同机会行；口径桥「明天炒什么题材」轨。"""
+    from backend.analysis.hotlist import auction_leader_ammo as AL
+    ln = AL.auction_opportunity_line(
+        {"title": "明天炒什么·事件", "ctimeHHMM": "20:31", "note": "回购要点",
+         "tName": "机器人", "eventId": "2591"},
+        board_hint="机器人", head="明天炒什么：")
+    _assert_clean(ln, "auction_topic_line")
+    assert ln == "明天炒什么：《明天炒什么·事件》（20:31）【机器人】；说明：回购要点"
+    # 分段缺席：无标题/时点 → 只出题材与说明段（与机会行同规则）
+    ln2 = AL.auction_opportunity_line({"note": "只有说明"}, board_hint=None,
+                                      head="明天炒什么：")
+    _assert_clean(ln2, "auction_topic_line(分段缺席)")
+    assert ln2 == "说明：只有说明"
+    _assert_absent(AL.auction_opportunity_line(None, head="明天炒什么："),
+                   "topic(无载荷)")
+    # 板块归属口径桥：明天炒什么题材轨（与归属板名异名才出）
+    n1 = AL.build_auction_leader_narrative(
+        date="2026-12-03", prev_date="2026-12-02", leader_name="甲股",
+        leader_code="600001", board="机器人", push_board=None, trial_board=None,
+        opportunity_board=None, topic_board="回购", industry_name=None,
+        source_line=None, opportunity_line=None, topic_line=ln,
+        push_line=None, bid_line=None, trial_line=None,
+        bidding_series_line=None, peer_line=None, limit_line=None,
+        structure=None, evidence_block="题材证据块：测试")
+    assert "明天炒什么题材：回购" in n1
+    assert "明天炒什么：《明天炒什么·事件》（20:31）" in n1
+    # 同名不占位：topic_board == board → 桥轨缺席
+    n2 = AL.build_auction_leader_narrative(
+        date="2026-12-03", prev_date="2026-12-02", leader_name="甲股",
+        leader_code="600001", board="机器人", push_board=None, trial_board=None,
+        opportunity_board=None, topic_board="机器人", industry_name=None,
+        source_line=None, opportunity_line=None, topic_line=None,
+        push_line=None, bid_line=None, trial_line=None,
+        bidding_series_line=None, peer_line=None, limit_line=None,
+        structure=None, evidence_block="题材证据块：测试")
+    assert "明天炒什么题材" not in n2

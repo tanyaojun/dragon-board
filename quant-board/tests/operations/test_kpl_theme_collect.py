@@ -242,6 +242,8 @@ def test_collect_once_persists_all_three(monkeypatch):
         "ok": True, "events": F.parse_topic_list(TOPIC_LIST_PAYLOAD), "empty": False})
     monkeypatch.setattr(F, "fetch_topic_detail", lambda event_id: {
         "ok": True, "detail": F.parse_topic_detail(TOPIC_DETAIL_PAYLOAD)})
+    monkeypatch.setattr(F, "fetch_topic_summary", lambda event_id: {
+        "ok": True, "items": [], "empty": True})
     monkeypatch.setattr(F, "fetch_news_list", lambda news_type, **kw: (
         {"ok": True, "items": F.parse_news_list(NEWS_PAYLOAD), "empty": False}
         if news_type == -1 else
@@ -250,9 +252,12 @@ def test_collect_once_persists_all_three(monkeypatch):
     assert out["ok"] is True and out["degraded"] == []
     assert out["topic"]["written"] == 3 and out["topic"]["newDetails"] == 3
     assert out["news"]["written"] == 2 and out["calendar"]["written"] == 1
-    assert out["callsUsedTodayAfter"] == 8, "3 主源 + 3 新事件详情 + 2 新题正文（2026-11-02 正文预登记）"
+    assert out["callsUsedTodayAfter"] == 11, "3 主源 + 3 新事件详情 + 3 要点个股 + 2 新题正文"
+    assert out["topic"]["summaryFetched"] == 3
     # 事件详情落库
     assert db[S.COLLECTION_TOPIC].docs["2026-10-21:2498"]["source"] == "央视新闻"
+    # 要点补拉过的事件 summaryFetched=True（空载荷也是事实，不重拉）
+    assert db[S.COLLECTION_TOPIC].docs["2026-10-21:2498"]["summaryFetched"] is True
 
 
 def test_collect_once_skips_details_for_known_events(monkeypatch):
@@ -313,23 +318,26 @@ def test_collect_once_dry_run_writes_nothing_but_counts(monkeypatch):
     # 发起 3 次 HTTP（断网时重试计数变 9 直接 fail），与「全部离线」矛盾
     monkeypatch.setattr(F, "fetch_topic_detail", lambda event_id: {
         "ok": True, "detail": F.parse_topic_detail(TOPIC_DETAIL_PAYLOAD)})
+    monkeypatch.setattr(F, "fetch_topic_summary", lambda event_id: {
+        "ok": True, "items": [], "empty": True})
     monkeypatch.setattr(F, "fetch_news_list", lambda news_type, **kw: {"ok": True, "items": []})
     out = C.collect_once(db=db, fetch_date="2026-10-22", dry_run=True)
     assert out["dryRun"] is True
     assert (not db.cols.get(S.COLLECTION_TOPIC) or not db.cols.get(S.COLLECTION_TOPIC).docs)
     assert (not db.cols.get(S.COLLECTION_NEWS) or not db.cols.get(S.COLLECTION_NEWS).docs)
-    assert out["callsUsedTodayAfter"] == 6, "dry-run 也真发 HTTP（含 3 条新事件详情），额度照扣"
+    assert out["callsUsedTodayAfter"] == 9, "dry-run 也真发 HTTP（3 详情+3 要点），额度照扣"
 
 
 def test_budget_tight_skips_details_but_keeps_main_sources(monkeypatch):
-    """额度紧张：三主源优先，新事件详情补拉跳过（fail-visible，不静默）。"""
+    """额度紧张：三主源优先，新事件详情/要点补拉同跳（fail-visible，不静默）。"""
     db = FakeDb()
     monkeypatch.setattr(F, "fetch_topic_list", lambda **kw: {
         "ok": True, "events": F.parse_topic_list(TOPIC_LIST_PAYLOAD), "empty": False})
     monkeypatch.setattr(F, "fetch_news_list", lambda news_type, **kw: {"ok": True, "items": []})
     out = C.collect_once(db=db, fetch_date="2026-10-22", budget=5)
-    assert out["skippedByBudget"] == ["topic_detail"]
+    assert out["skippedByBudget"] == ["topic_detail", "topic_summary"]
     assert out["topic"]["newDetails"] == 0 and out["topic"]["written"] == 3
+    assert out["topic"]["summaryFetched"] == 0
 
 
 NEWS_DETAIL_PAYLOAD = {"Info": {"CID": 7954, "Content": "<p>财联社11月2日讯 马斯克预测轨道算力。</p>",

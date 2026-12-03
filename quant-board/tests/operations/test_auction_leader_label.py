@@ -137,6 +137,16 @@ def env(monkeypatch):
     monkeypatch.setattr(L, "_sleep_until_mbl_floor", lambda: None)
     monkeypatch.setattr(L, "collect_auction_bidding_direct",
                         lambda db_, d: {"state": "skipped_offline_guard"})
+    # MBL 池门禁离线化（门禁专项用例自行还原真实现 + 种当日池档）：默认夹具无
+    # MBL 归档，真门禁会把全部 auto 人群判 unverifiable 全剔
+    def _gate_offline(rows, pool, gated_ids=None):
+        for r in rows:
+            r.setdefault("mblTabs", ["0"])
+        return rows, [], {"state": "ok", "poolN": len(rows), "seriesFrameN": 0,
+                          "frozen": True, "reasons": [], "keptN": len(rows),
+                          "excludedN": 0, "excluded": [],
+                          "exemptSource": "manual_pick"}
+    monkeypatch.setattr(L, "apply_mbl_gate", _gate_offline)
     monkeypatch.setattr(L.digest, "build_theme_evidence_block",
                         lambda *a, **k: {"text": "题材证据块：测试", "state": {},
                                          "events": [], "news": []})
@@ -1851,3 +1861,124 @@ def test_gate_narrowed_to_hardness_only(env, monkeypatch):
     assert d["leaderCatalystHardness"] == "insufficient"
     sec = db[L.COLLECTION].docs[f"{DATE}:board:机器人"]
     assert set(sec["gate"]["forcedKeys"]) <= {"theme_speculation_depth", "theme_continuation"}
+
+
+# ── MBL 池门禁（2026-12-03 裁决专项；还原真门禁实现 + 种当日池档） ─────────
+
+def _restore_gate(monkeypatch):
+    """还原 env 级门禁离线 mock 为真实现。"""
+    import backend.operations.auction_mbl_gate as G
+    monkeypatch.setattr(L, "apply_mbl_gate", G.apply_mbl_gate)
+    monkeypatch.setattr(L, "load_mbl_pool", G.load_mbl_pool)
+
+
+def _seed_mbl_raw(db, codes):
+    db["kpl_morning_bidding_raw"].docs[DATE] = {
+        "_id": DATE, "state": "ok",
+        "rows": {c: {"plate": "机器人"} for c in codes},
+        "tabs": {c: ["0"] for c in codes}}
+
+
+def test_mbl_gate_drops_unpooled_auto_rows(env, monkeypatch):
+    """受门禁源入选股未入过当日 MBL 池 → 剔除不投喂（零调用、不冻结），
+    selection.mblGate 结构化披露被剔名单。"""
+    db, calls = env
+    _restore_gate(monkeypatch)
+    _seed_mbl_raw(db, ["603135"])
+    _push(db, stocks=[
+        {"code": "603135", "name": "中重科技", "pct": 3.0, "board": "机器人",
+         "boardRaw": "机器人"},
+        {"code": "600999", "name": "池外股", "pct": 5.0, "board": "机器人",
+         "boardRaw": "机器人"}])
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"] and "skippedReason" not in res
+    gate = res["selection"]["mblGate"]
+    assert gate["excludedN"] == 1 and gate["state"] == "frozen_only"
+    assert gate["excluded"][0]["code"] == "600999"
+    assert len(calls) == 2   # 入池股 603135 个股档 + 机器人板块档
+    assert f"{DATE}:600999" not in db[L.COLLECTION].docs
+    fz = db[L.SELECTION_FREEZE_COLLECTION].docs[DATE]
+    assert [r["code"] for r in fz["rows"]] == ["603135"]
+    assert fz["selection"]["mblGate"]["excluded"][0]["code"] == "600999"
+
+
+def test_mbl_gate_unverifiable_skips_run_without_freeze(env, monkeypatch):
+    """池不可得（序列档与冻结档均无）→ 受门禁源整批剔除：skippedReason=
+    mbl_unverifiable，零调用零冻结（交调度重试自愈）。"""
+    db, calls = env
+    _restore_gate(monkeypatch)
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"] and res["skippedReason"] == "mbl_unverifiable"
+    assert res["selection"]["mblGate"]["state"] == "unverifiable"
+    assert calls == []
+    assert db[L.COLLECTION].docs == {}
+    assert db[L.SELECTION_FREEZE_COLLECTION].docs == {}
+
+
+def test_mbl_gate_manual_exempt_on_unverifiable_day(env, monkeypatch):
+    """池不可得日手动源豁免：picks 照常打标（手动股入池与否不受门禁）。"""
+    db, calls = env
+    _restore_gate(monkeypatch)
+    db["kpl_live_daily"].docs[DATE]["auctionPush"]["stocks"] = []
+    db["kpl_live_daily"].docs[DATE]["auctionPush"]["entries"] = []
+    rows = {"600100": _srow(jj_percent=7.0)}
+    gen = _multi_source_setup(monkeypatch, db, rows, {"机器人": ["600100"]})
+    next(gen)
+    try:
+        ASS.add_picks(db, DATE, [{"code": "600100", "name": "手动股"}])
+        db["kpl_morning_bidding_raw"].docs.clear()   # 池档撤掉→池不可得（unverifiable）
+        res = L.run(DATE, confirm_budget=True)
+        assert res["ok"] and "skippedReason" not in res
+        assert res["selection"]["mblGate"]["state"] == "unverifiable"
+        # 直播源已清空：603135 不在人群，无被剔行；仅手动股 600100 豁免入链
+        assert res["selection"]["mblGate"]["excluded"] == []
+        assert len(calls) == 1
+        assert db[L.COLLECTION].docs[f"{DATE}:600100"]["selectionSources"] == ["manual_pick"]
+        assert db[L.COLLECTION].docs[f"{DATE}:600100"]["primarySource"] == "manual_pick"
+    finally:
+        next(gen, None)
+
+
+def test_mbl_gate_frozen_hit_not_regated(env, monkeypatch):
+    """冻结命中全日跑不重复门禁（冻结档=门禁后快照）：selection.mblGate 随
+    冻结档原样透传；池档被撤也不影响冻结人群。"""
+    db, calls = env
+    _restore_gate(monkeypatch)
+    _seed_mbl_raw(db, ["603135"])
+    L.run(DATE, confirm_budget=True)   # 首跑过门禁并冻结
+    n = len(calls)
+    db["kpl_morning_bidding_raw"].docs.clear()   # 池档消失也不重判
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"] and "skippedReason" not in res
+    assert res["selectionFrozen"] is True
+    assert res["selection"]["mblGate"]["excludedN"] == 0
+    assert len(calls) == n   # 幂等：ok 档不重烧
+
+
+def test_mbl_gate_extended_codes_gated(env, monkeypatch):
+    """冻结外 codes 扩展行过当日门禁：未入池扩展股只披露不投喂。"""
+    db, calls = env
+    _restore_gate(monkeypatch)
+    _seed_mbl_raw(db, ["603135"])
+    L.run(DATE, confirm_budget=True)   # 首跑冻结=[603135]
+    n = len(calls)
+    _push(db, stocks=[
+        {"code": "603135", "name": "中重科技", "pct": 3.0, "board": "机器人",
+         "boardRaw": "机器人"},
+        {"code": "600999", "name": "池外扩展股", "pct": 5.0, "board": "机器人",
+         "boardRaw": "机器人"}])
+    res = L.run(DATE, confirm_budget=True, codes={"600999"})
+    assert res["ok"]
+    gate = res["selection"]["mblGate"]
+    assert gate["scope"] == "extended_codes"
+    # 冻结档原披露保留可见（review minor-3），扩展被剔嵌套在 extended 下
+    assert gate["extended"]["excludedN"] == 1
+    assert gate["extended"]["excluded"][0]["code"] == "600999"
+    assert len(calls) == n   # 被剔股零调用
+    assert f"{DATE}:600999" not in db[L.COLLECTION].docs
+
+
+def test_mbl_gate_wait_constant_and_wiring():
+    """门禁前置有界等待：常量与二段 join 接线存在（常态 ~10s 至冻结档落库）。"""
+    assert L._MBL_GATE_WAIT_S == 25.0
+    assert L._MBL_GATE_WAIT_S < 60.0

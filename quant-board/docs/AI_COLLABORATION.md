@@ -453,3 +453,23 @@ v3 + 审计 `2026-09-30-emotion-score-audit.md` + 校准 `2026-09-30-emotion-sco
   test_kpl_trading_gate_api 的 TestClient fixture 显式置 0（否则真实 KplCollectorService
   会在测试中被拉起）。测试 test_kpl_auto_start_api 3 例（默认拉起恰一次 / 显式关 /
   已运行不重复）。README §5.2 同步。
+- **竞价龙头第 4 源「明天炒什么」+ MBL 池门禁（2026-12-03 用户裁决）**：KPL 热点话题体系
+  （`c=Topic&a=InfoList/InfoGet` 已在采）增事件详情结构化题材字段（`zsCode/themeID/
+  themeClassID/jiYaoID`）与要点个股端点 `Topic/InfoJiYao`（`kpl_theme_collect` 步骤②b，
+  source=topic_summary，单轮上限 6，日预算共用 40；落 `kpl_topic_events.summary` 只补缺失）。
+  探针 P1/P2（2026-12-03）：新题材事件带 ThemeID（App「题材库」页签），公告类事件为空、
+  个股名只在正文文本行首——第 4 源个股锚三级：①题材映射锚（事件 ThemeID →
+  `theme_stock_mappings`，mapping_refresh 08:30 每日刷新先于 09:25 run 槽，行级 stockTags
+  披露子题材）；②summary 结构化锚；③正文行首名匹配（韭研股名字典 longest-prefix，
+  `extract_topic_text_stocks`，同名多码剔除披露）。
+  事件日语义（库读裁定）：`day`=报纸期号（期 T 收录 [T ~15:00, T+1 09:26) 发布），
+  交易日 T 盘前消费 `day ∈ [前一交易日, T]`（`events_for_trading_day` 纯函数）。第 4 源
+  `tomorrow_topic`（徽章「明」，登记序第 4）纯库读展开锚；`SelectionSource` 增
+  `mbl_gated` 字段（直播/机会/明天 True，手动豁免）。MBL 门禁 `auction_mbl_gate.py`：
+  池 = `kpl_mbl_series` 帧并集 ∪ `kpl_morning_bidding_raw` 冻结档；受门禁源未入池 → 剔除
+  不投喂（`selection.mblGate.excluded` 披露，读口 status=excluded「未入池」可见）；池不可得 →
+  `mbl_unverifiable` skip 重试自愈；冻结后移至门禁之后 + `_MBL_GATE_WAIT_S=25s` 有界加等
+  （join 预算到期时冻结线程常态未落库）。AMMO `2026-12-04a`（明天行+口径桥明天炒什么题材轨，
+  题面 hash 不动）。合同唯一来源：预登记
+  `docs/hotlist-jev/auction-leader-tomorrow-topic-mbl-gate-preregistration-20261203.md`
+  + kpl-socket README §十七。

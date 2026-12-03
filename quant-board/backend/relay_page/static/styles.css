@@ -53,6 +53,7 @@
   .b-gray{background:#f1f5f9;color:var(--muted)}
   .b-blue{background:var(--blue-bg);color:var(--blue)}
   .b-purple{background:var(--purple-bg);color:var(--purple)}
+  .b-teal{background:#ccfbf1;color:#0f766e}
   .bar{height:6px;border-radius:3px;background:#e2e8f0;overflow:hidden;min-width:80px}
   .bar i{display:block;height:100%;border-radius:3px}
   .empty{color:var(--muted2);font-size:13px;padding:24px;text-align:center}
