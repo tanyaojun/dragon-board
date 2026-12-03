@@ -691,6 +691,8 @@ def rebuild_auction_bid_lines(db: Any, date: str, *,
     - 路径 B（存量档无 bidLine）：行首前缀 fallback 定位，报告逐 doc old/new。
     - 冻结守卫：corpusFrozen=True 默认拒绝（skipped_frozen_n）；显式
       authorize_frozen_bypass=True 才绕过（用户授权留痕 rebuildReason/rebuiltAt）。
+    - 补源股守卫：bidSource=tencent_auction 的档 new=None 不删行（补源数值只在
+      runner 内存、盘后不可重采，删行=丢晨间已取得事实；preserved_supplement_n）。
     - 零 jev（§1.2-7）、零外呼：basis 离线不可恢复 → 竞昨比段原串保留
       （伪 0 剔除）；**禁止整篇 narrative 重生成**。
     - 单写者 = 本入口：update_one 字段级 $set（narrative/bidLine/bidLineState/
@@ -723,6 +725,7 @@ def rebuild_auction_bid_lines(db: Any, date: str, *,
     report: dict[str, Any] = {"ok": True, "date": date, "docs_n": len(docs),
                               "replaced_n": 0, "removed_n": 0, "no_change_n": 0,
                               "fallback_n": 0, "skipped_frozen_n": 0,
+                              "preserved_supplement_n": 0,
                               "census": census, "trioState": trio["state"],
                               "per_doc": []}
     now = datetime.now(_TZ_CST).isoformat(timespec="seconds")
@@ -776,6 +779,16 @@ def rebuild_auction_bid_lines(db: Any, date: str, *,
         if old_line is not None:
             idx = lines.index(old_line)   # 整行精确（路径 A 串即整行；B 前缀定位行）
             if new_line is None:
+                # 补源股守卫：腾讯补源（bidSource 留痕）数值只在 runner 内存、不落
+                # 日档/trio，盘后重建宇宙看不到 → new=None 是数据源盲区而非晨间行
+                # 无信息量；删行=丢弃晨间已取得事实（不可重采），保留原行 fail-visible
+                bid_src = str(((doc.get("corpusState") or {}).get("bidSource")) or "")
+                if bid_src == "tencent_auction":
+                    report["preserved_supplement_n"] = (
+                        report.get("preserved_supplement_n", 0) + 1)
+                    entry_diff["action"] = "preserved_supplement"
+                    report["per_doc"].append(entry_diff)
+                    continue
                 lines.pop(idx)
                 report["removed_n"] += 1
                 entry_diff["action"] = "removed"

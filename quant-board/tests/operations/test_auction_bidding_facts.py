@@ -481,6 +481,20 @@ def test_rebuild_path_a_exact_replace_and_remove(fx):
     assert g2["bidLine"] is None
     e2 = next(d for d in rep2["per_doc"] if d["_id"] == ghost["_id"])
     assert e2["action"] == "removed" and rep2["removed_n"] >= 1
+    # 补源股守卫：bidSource=tencent_auction 的档 new=None 不删行（补源数值盘后
+    # 不可重采，删行=丢晨间已取得事实）
+    supp = {**ghost, "_id": f"{DATE}:999998", "code": "999998",
+            "corpusState": {"bidSource": "tencent_auction", "bidIn": True}}
+    supp["narrative"] = (f"{DATE} 交易日 · 竞价龙头盘前投喂\n待判龙头：榜外股（999998）\n"
+                         "竞价（09:25 匹配价）：榜外股 竞价涨幅 +5.00%\n题材证据块：测试")
+    supp["bidLine"] = "竞价（09:25 匹配价）：榜外股 竞价涨幅 +5.00%"
+    col.docs[supp["_id"]] = supp
+    rep3 = M.rebuild_auction_bid_lines(db, DATE)
+    g3 = col.docs[supp["_id"]]
+    assert "竞价（09:25 匹配价）：榜外股 竞价涨幅 +5.00%" in g3["narrative"]
+    assert g3["bidLine"] == supp["bidLine"]
+    e3 = next(d for d in rep3["per_doc"] if d["_id"] == supp["_id"])
+    assert e3["action"] == "preserved_supplement" and rep3["preserved_supplement_n"] >= 1
 
 
 def test_rebuild_frozen_guard_default_deny(fx):

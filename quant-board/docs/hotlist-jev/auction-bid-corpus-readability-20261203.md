@@ -40,3 +40,26 @@
 - 缺席纪律：缺位/非正 → 段缺席不占位；**单独在场不触发行**（行门槛仍=六件套
   任一可读，防「只有市值」怪档出行）。
 - 题面 vA8 无「实际流通」引用，hash 不动；AMMO 戳 2026-12-03b。
+
+## 五、重跑语料冻结真因与历史档重建（同日第三轮）
+
+- **用户盘后 rerun 看不到新文案的真因**：单只重跑语料冻结（auction_leader_label
+  1467，2026-11-14b 裁决 / 11-30 扩展）——codes+force 重跑对晨间原件
+  （corpusFrozen 或 ≤09:40 落档）复用 narrative/bidLine，防盘后终值 look-ahead。
+  重跑永远重判答案、语料不重拼；代码更新只能经晨间跑批或 rebuild 入口生效。
+- **历史档外科重建**：`rebuild_auction_bid_lines(2026-12-03, authorize_frozen_bypass
+  =True)` 正式入口零 jev 落库：28 replaced + 28 removed，603583 竞价行新文案
+  （竞昨比公式/换手 2 位/实际流通 56.27亿）已入库。
+- **暴露 rebuild 入口缺陷并修复**：腾讯补源股（bidSource=tencent_auction，榜外
+  股）数值只在 runner 内存不落库，盘后重建宇宙（日档+trio）看不到 →
+  ①603080 行被误删（new=None→删行）②其他行 peers 段补源股只出名无值。修复：
+  rebuild 删行分支加守卫——new=None 且 bidSource=tencent_auction → 保留原行
+  （preserved_supplement_n，fail-visible 不丢晨间已取得事实）；测试补用例。
+- **603080 行部分恢复**：竞价涨幅 +2.01%/成交额 498.0万取自 603583 晨间原件
+  备份（data/backups/auction_leader_label_overwrites/2026-12-03.jsonl）peers；
+  净额/换手/竞昨比/涨停委买额/实际流通盘后不可重采逐项缺席；bidLineRestored
+  Partial=true + rebuildReason 留痕。
+- **遗留待办（pre-registered）**：①runner 组装时把腾讯补源 item 数值落库
+  （corpusState 或日档旁路），晨间值可审计、rebuild 可全量重建；②rebuild 的
+  peers 重建序=leader docs find 序，与晨间 board_codes 序不一致 + 补源 peer
+  无值——待补源落库后统一修。
