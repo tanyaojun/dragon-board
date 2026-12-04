@@ -287,9 +287,9 @@ def collect_mbl_frame_series(db: Any, date: str, now: Any = None) -> dict[str, A
 # 09:25 撮合后 col5/8/7 冻结为撮合终值；col2 价/col3 实时涨幅仅 09:30 前=开盘价/开盘涨幅
 # （09:30 后变实时值，不得作开盘口径）。掉池股早退值=App 同屏口径（App 自身亦如此，
 # 全面对齐不超 App；原残留 3「Wzs 差异」=Wzs 另源，不在对齐范围）。
-# 供给形态（零新增外呼优先）：①投影—— labeling 链每日 ~09:26 已落 kpl_morning_bidding_raw
-# 冻结快照（fetchedAt≥09:25 即撮合后），纯库投影为终值档；②直采兑底——raw 缺档/撮合前
-# 快照时直请 MorningBiddingList（实时端点，仅返回最近交易日，day 守卫防错档）。
+# 供给形态（零新增外呼优先）：①投影—— 采集器 09:26 审计槽已落 kpl_morning_bidding_raw
+# 冻结快照（fetchedAt≥09:25 即撮合后；原打标链审计线程已移出 run），纯库投影为终值档；
+# ②直采兑底——raw 缺档/撮合前快照时直请 MorningBiddingList（实时端点，仅返回最近交易日，day 守卫防错档）。
 # 频控预算（红线 10）：仅 09:26 早盘槽启用，常态投影零外呼；
 # 直采兑底 ≤2 次/日（≤MAX_PAGES 页），走 _post_form 全局 ≥2s 锁；页面/读口只读库。
 # 跨会话合同：rows[code]={pct,price,amount,turnover,end_time}（pct=col5 撮合终值；

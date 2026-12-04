@@ -882,6 +882,38 @@ _BASIS_MAX_CODES = 800
 _BASIS_CONCURRENCY = 8
 _basis_lock = threading.Lock()
 _basis_cache: Dict[str, Dict[str, Any]] = {}   # date → {"map": {code: basis}, "failed": {code: ts}}
+# 日K 请求长连接客户端：逐股请求复用同一连接池（新建连接的握手成本远高于请求本身）；
+# 连接级失败（对端回收连接等）换新客户端重试一次。
+_BASIS_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0 Safari/537.36"
+_basis_client: Optional[httpx.Client] = None
+_basis_client_lock = threading.Lock()
+
+
+def _new_basis_client() -> httpx.Client:
+    return httpx.Client(trust_env=False, timeout=_BASIS_FETCH_TIMEOUT,
+                        headers={"User-Agent": _BASIS_UA, "Referer": "https://gu.qq.com/"})
+
+
+def _basis_http_client() -> httpx.Client:
+    """进程级竞昨比日K 客户端（线程安全；首次使用时创建）。"""
+    global _basis_client
+    with _basis_client_lock:
+        if _basis_client is None:
+            _basis_client = _new_basis_client()
+        return _basis_client
+
+
+def _basis_http_get(url: str) -> httpx.Response:
+    """日K GET：长连接复用；连接级失败（建连失败/对端回收连接）换新客户端重试一次
+    （超时不重试，单请求耗时上界不变）；仍失败如实上抛。旧客户端不主动 close：
+    并发下同池其他线程可能仍有在途请求，立即关闭会误伤它们（连接交给 GC 收尾）。"""
+    global _basis_client
+    try:
+        return _basis_http_client().get(url)
+    except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.CloseError):
+        with _basis_client_lock:
+            _basis_client = None
+        return _basis_http_client().get(url)
 
 
 def _tencent_symbol(code: str) -> str:
@@ -903,11 +935,8 @@ def _fetch_tencent_prev_bar(code: str, date: str) -> Dict[str, Any]:
     d = datetime.strptime(date, "%Y-%m-%d").date()
     start = (d - timedelta(days=20)).strftime("%Y-%m-%d")
     sym = _tencent_symbol(code)
-    url = (f"{_TENCENT_KLINE_URL}?param={sym},day,{start},{date},20,qfq")
-    resp = httpx.get(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                                                 "Chrome/126.0 Safari/537.36",
-                                  "Referer": "https://gu.qq.com/"},
-                     trust_env=False, timeout=_BASIS_FETCH_TIMEOUT)
+    url = f"{_TENCENT_KLINE_URL}?param={sym},day,{start},{date},20,qfq"
+    resp = _basis_http_get(url)
     resp.raise_for_status()
     node = ((resp.json() or {}).get("data") or {}).get(sym) or {}
     rows = node.get("qfqday") or node.get("day") or []

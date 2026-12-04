@@ -1174,6 +1174,9 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.Co
   get_daban_prev_day_basis`，腾讯 ifzq 日K：**param 必须带 sh/sz/bj 前缀**，裸码返 param error；
   qfq 前复权价=除权基准价，与 App 竞价涨幅分母同口径；量列不复权=手）。按日缓存 12h、
   失败单股 10 分钟内不重试，`missing` 显式透出（fail-visible，列显 `--` 不猜数）。
+  传输：进程级长连接客户端（连接池复用；连接级失败换新客户端重试一次，超时不重试），
+  并发 8 / 请求数 ≤调用股数不变（竞价龙头晨跑时延收口，见
+  `docs/hotlist-jev/auction-leader-label-latency-optimization-20261124.md` §9）。
   口径自洽校验（2026-10-28 盘中样本 8/8）：`竞价成交额/实际流通` 与 2103 `竞价换手` 逐只吻合
   （0.46↔0.46、0.54↔0.55、0.12↔0.12…）；竞昨比实测 0.51%–4.29%。
 - **空帧抑制（2026-10-28 盘中修复）**：风向标页（pid 6）上游帧全部为 Resp 形态（无 push），且在
@@ -2206,4 +2209,5 @@ relay_page HTML 守卫 11 + series 压缩日期依赖 1，HEAD worktree 同复�
 - 事件日语义（库读裁定）：`day`=报纸期号（期 T 收录 [T ~15:00, T+1 09:26) 发布）；
   交易日 T 盘前消费 `day ∈ [前一交易日, T]`。
 - 消费：`_collect_tomorrow`（`auction_selection_sources.py` 第 4 源 `tomorrow_topic`，
-  徽章「明」）+ MBL 池门禁（见预登记 §4）。
+  徽章「明」）+ 试盘池门禁（2026-12-04 二次裁决，覆盖 12-03 初版 MBL 池口径，
+  见预登记 §4/§9）。

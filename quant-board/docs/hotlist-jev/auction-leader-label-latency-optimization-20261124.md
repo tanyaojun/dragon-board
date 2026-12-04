@@ -24,11 +24,14 @@
    `schedule.py _AUCTION_LEADER_DISPATCH_DEADLINE="09:30:00"` 经
    `--dispatch-deadline` 传入。重跑路径（codes/force，不经调度传参）不受限。
    **已拆除（2026-11-30 用户裁决，见 §8）**。
-2. **两相有界并发派发**：板块相/个股相各自经 `_label_pool`（单源）并发，
-   `AUCTION_LEADER_LABEL_CONCURRENCY` 默认 4（上限 8）——jev 按调用计费无客户端
-   频控，并发不增 token 只压墙钟；健康日 22 发 ≈1min→≈20s。板块判答注入个股
-   叙事的依赖序保留（板块相完成→个股相注入再派发）。
-3. **单 doc 异常隔离**：`_label_pool` 逐 doc try/except，traceback 留痕继续
+2. **板块→个股流水线有界并发派发**：单池全局并发帽（`_label_pipeline`），
+   `AUCTION_LEADER_LABEL_CONCURRENCY` 默认 12（上限 16）——jev 按调用计费
+   无客户端频控，并发不增 token 只压墙钟；上限依据 typesafe 官方限流
+   （组织级 100k tok/s + 80 req/s，docs.typesafe.ai/models §Rate limits；
+   单发 ≈6k tok ≈1.4s，并发 16 峰值 ≈70k tok/s ≈11 req/s，不触发 429）。
+   判答依赖序以板为粒度保留：板块档先派，涉入个股等该板判答回填后注入
+   再派发，板块档不涉入个股（无板块档/未归属）即时派发不等板块相。
+3. **单 doc 异常隔离**：`_label_pipeline` 逐 doc try/except，traceback 留痕继续
    （该 doc degraded，run 不弃）——防 11-24 式 run1 一崩全 run 弃、run2 重启烧 6min。
 4. **run_state attempt 历史留痕**：`_label_state_mark_result` 逐次追加
    `attemptHistory`（读改写 $set，非原子但单写者=调度槽串行；dict 结果整包入档——
@@ -202,3 +205,79 @@ lastResult，被 run2 成功覆写（attemptHistory 当时不存在）；②调�
 自愈替代整日零档+人工抢救；盘后单股重跑随时可用且零 look-ahead。
 遗留登记：除权参考价因子（P1-1）现恒原口径，恢复须先接入新日程源；adj 参数面
 （ammo/shell 8 调用点）保留空表语义不扩 diff，整链退役另轮裁决。
+
+## 9. 2026-12-04 三轮：选股→打标完成 09:29:35 的四段解剖（生产库实测）
+
+**病案（12-04，`hotlist_jev_label_run_state` attemptHistory.timings + labels/selections 档时间戳）**
+
+| 段 | 时刻 | 耗时 | 根因（逐段实测验证，非推测） |
+|---|---|---|---|
+| 槽 09:25:20 → 子进程起跑 | 09:26:13 | 53s | `run_jiuyan_loop` 固定 `sleep(60)`：槽时点的 20s 秒偏移被整分钟轮询吞掉（12-02 晚 47s、12-03 晚 14s，逐日随 tick 相位漂移） |
+| 取数相 `prev_ctx_wait_s` | 51s | 51s | `_prev_context_bundle` 内 `day_leader_rows(space_mode)` → TDX 日线**逐股串行**建连（223 次外呼 × ~0.14s ≈ 25–48s，逐日随节点健康波动）+ 龙虎榜 4 发 ~6s 同线程串行 |
+| 竞昨比原料 `basis_wait_s` | 89s | **89s** | `_fetch_tencent_prev_bar` 每请求 `httpx.get` 新建连接：单发 4–7s（握手成本），60 只 / 并发 8 ≈ 89s；12-03 为 47s |
+| 叙事构建（冻结 09:28:51 → 板块首发 09:29:09） | 18s | 18s | `_bidding_series_line_for` **每股**重读全量竞价序列档并重算逐股事实（60 次），逐档串行组装 |
+| 板块相 / 个股相派发（并发 4，15+60 发） | 5.6s + 21s | 27s | 既有合同（§2），不动 |
+
+合计 `total_s=186.5` + 槽迟到 53s = 09:29:35 完成，用户仅剩 ~25s。
+
+**修复（四项，全部不改题集/叙事/频控预算：外呼请求数与并发上限不变）**
+
+1. **调度循环按槽时点对齐**（`scheduler.jiuyan_loop_sleep_s`）：睡眠目标 =
+   最近的分钟边界或当日未到的秒级槽时点（09:25:20 / 09:25:35），+0.5s 余量，
+   上限 60s / 下限 1s；分钟粒度槽行为不变。
+2. **竞昨比原料长连接**（`kpl_ranking_service`）：进程级 `httpx.Client`
+   （trust_env=False，同款 UA/Referer）连接池复用——实测单发 4–7s → 0.04s；
+   连接级失败（ConnectError/RemoteProtocolError/CloseError）换新客户端重试一次，
+   **超时不重试**（单请求耗时上界 10s 不变）；请求总数、`_BASIS_CONCURRENCY=8`、
+   12h 按日缓存、失败 10 分钟不重试全部不变（vA2 预登记 §6 预算台账零变更）。
+3. **TDX 日线批量预热并发**（`tdx_daily_bars.prefetch_daily_bars`）：
+   `fetch_gains10` / `covering_day_change_fetcher` 首档（15 根）未命中缓存的 code
+   经 4 线程并发预热（每股独立连接），结果/负缓存语义与逐股串行逐值相同；
+   覆盖式升档、健康节点粘滞不变。消费方（题材龙头 17:30 链、market/theme cycle、
+   kpl_lead）同步受益。龙虎榜事实改独立线程，与 T−1 库读并行。
+4. **叙事构建去重 + 有界并发**（`auction_leader_label`）：当日竞价序列档一轮内
+   只读一次（`load_series_facts`），逐股 `corpusState.seriesState` 缺席态逐值保留
+   （no_series_archive / stock_absent / series_read_failed:*）；板块档/个股档组装
+   （纯库读 + 文本拼装，零网络零模型）经 `_build_pool` 4 线程，产物同序、单档异常
+   原样上抛。派发两相依赖序与并发 4 不变。
+
+**实测（12-04 盘中 dry-run，零 jev 零写入）**
+
+| 指标 | 修前 | 修后 |
+|---|---|---|
+| `prev_ctx_wait_s` | 51–77s | **9.2s** |
+| `day_leader_rows` 冷启动 | 25–48s | 9.9s（223 次外呼同数） |
+| 竞昨比原料 60 只 | 47–89s | ≈4–5s（10 只 3.6–4.0s，8 路首连握手为主） |
+| 叙事构建 60 档 | ~18s | ≈5.5s |
+| 槽迟到 | 14–53s | ≤1s |
+
+**投影时间线（正常日，第四轮终态）**：09:25:20 起跑 → 取数相 ~09:25:42
+→ 构建 ~5s → 流水线派发（并发 12）≈10s → **≈09:26:0x–09:26:20 完成**（原 09:29:35）。
+无任何门禁/join 等待：试盘池门禁无等待（冻结档∪序列观测现读现判）；MBL 审计直采
+已移出 run（采集器 09:26 槽归档）；叙事三字段在 raw 档落库前用序列过程值
+（open0925Src 来源留痕，盘后 rebuild/重跑读归档权威值）；试盘冻结档落库
+（实测 09:27:18–09:29:43）与 run 无依赖。
+
+**测试**（全部零真实 jev / 零网络）：`jiuyan_loop_sleep_s` 秒偏移槽/分钟边界/
+上下限合同；竞昨比客户端复用 + 连接级失败重建 + 超时不重试（原两用例的
+`httpx.get` 打桩改打在客户端缝，消除一处真外呼缺口）；TDX 预热并发有界/结果同值/
+负缓存不重拉/单股失败不连带；`load_series_facts` 一轮一次（run 级）+ 逐股缺席态；
+`_build_pool` 同序/有界/异常上抛；`_prev_context_bundle` 龙虎榜线程取回/失败降级/
+无 T−1 不外呼（原用例含 1 次真实龙虎榜外呼，一并改假件）。
+
+**遗留①②已实施（同日第二轮，用户裁决）**：派发并发 4→12（上限 16，依据
+typesafe 官方限流组织级 100k tok/s + 80 req/s，docs.typesafe.ai/models §Rate
+limits；实测单发 ≈6k tok ≈1.4s，并发 12 峰值 ≈50k tok/s ≈9 req/s）+
+板块→个股流水线化（`_label_pipeline` 单池全局并发帽：板块档先派、涉入个股
+等该板判答回填后注入再派发、无板块档个股即时派发；判答依赖序以板为粒度
+保留）。个股相 21s→≈7s、板块相省去单独等待 ≈5s。
+**遗留③已实施（同日第四轮，用户裁决：取消 MBL 审计 join 预算）**：run 内 MBL
+审计线程整体移除（不等待不采集，`_RUN_BUDGET_S`/地板睡眠/`_mbl_audit_worker`
+淘汰，timings 无 `mbl_wait_s`）；归档单写者改采集器 09:26:00 审计槽
+（`schedule.run_auction_bidding_audit_once`：当日撮合后快照在场零外呼跳过，
+失败 09:26–09:30 窗内逐分钟重试 ≤4 次同原重试预算）。代价与披露：叙事三字段
+在 raw 档落库前用序列过程值（`open0925Src` 来源留痕），盘后 rebuild/重跑/自检
+读归档权威值；matched 早盘槽投影缺 raw 时直采兑底不变。
+背景：门禁本已无等待（12-04 二次裁决：池=试盘冻结档∪序列在库观测，纯库读
+现读现判，实测 frozen_at 09:27:18–09:29:43 落库但 run 早已完成，非关键路径）；
+本轮取消的 join 服务的是三字段权威投影（run 内等待与质量权衡的翻转裁决）。

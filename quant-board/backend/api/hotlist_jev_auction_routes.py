@@ -337,9 +337,9 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
                              "primarySource": "manual_pick",
                              "status": "pending", "labelMissing": False})
             # ③ MBL 门禁被剔股（2026-12-04 裁决：不打标不进列表）：不出行，仅计数
-            # 披露；逐股结构化披露仍在冻结档 selection.mblGate.excluded（审计可见）
+            # 披露；逐股结构化披露仍在冻结档 selection.trialGate.excluded（审计可见）
             _sel = (frozen or {}).get("selection") or {}
-            excluded_n += len((_sel.get("mblGate") or {}).get("excluded") or [])
+            excluded_n += len((_sel.get("trialGate") or {}).get("excluded") or [])
     except Exception as exc:  # noqa: BLE001 — 补行读失败不阻断 labels 清单
         nf["pendingRowsError"] = f"{type(exc).__name__}: {exc}"
     # 试盘同源字段逐行对齐（labels 行与 roster 行同构；trial 行缺席=None，前端显 '-'）

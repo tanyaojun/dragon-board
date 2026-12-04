@@ -9,7 +9,9 @@ from __future__ import annotations
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
+import httpx
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -370,16 +372,67 @@ class TestDabanPrevDayBasis:
 
         captured = {}
 
-        def fake_get(url, headers=None, trust_env=None, timeout=None):
+        def fake_get(url):
             captured["url"] = url
             return _FakeResp()
 
-        monkeypatch.setattr(svc.httpx, "get", fake_get)
+        monkeypatch.setattr(svc, "_basis_http_client", lambda: SimpleNamespace(get=fake_get))
         b = svc._fetch_tencent_prev_bar("603028", "2026-10-28")
         # 只取 date 之前最近一根（当日盘中K不得混入）；量列不复权
         assert b == {"prev_date": "2026-10-27", "prev_close": 9.66,
                      "prev_volume_shou": 200000.0}
         assert "param=sh603028,day,2026-10-08,2026-10-28,20,qfq" in captured["url"]
+
+    def test_client_reused_and_rebuilt_on_connection_error(self, monkeypatch):
+        """逐股请求复用同一客户端；连接级失败（对端回收连接）换新客户端重试一次，
+        超时不重试（单请求耗时上界不变）。全 mock，零真实上游。"""
+
+        class _Resp:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"data": {"sh603028": {"qfqday": [
+                    ["2026-10-27", "9.15", "9.66", "9.70", "9.10", "200000.0"]]}}}
+
+        class _FakeClient:
+            def __init__(self, result):
+                self.result = result      # 响应 或 待抛异常
+                self.closed = False
+
+            def get(self, url):
+                if isinstance(self.result, Exception):
+                    raise self.result
+                return self.result
+
+            def close(self):
+                self.closed = True
+
+        created = []
+
+        def new_client(result):
+            c = _FakeClient(result)
+            created.append(c)
+            return c
+
+        pending = [new_client(httpx.RemoteProtocolError("server closed")), new_client(_Resp())]
+        monkeypatch.setattr(svc, "_basis_client", None)
+        monkeypatch.setattr(svc, "_new_basis_client", lambda: pending.pop(0))
+        b = svc._fetch_tencent_prev_bar("603028", "2026-10-28")
+        assert b == {"prev_date": "2026-10-27", "prev_close": 9.66,
+                     "prev_volume_shou": 200000.0}
+        # 失败客户端已被替换（不主动 close：并发下同池在途请求不受误伤，连接交
+        # GC 收尾）；重建后的客户端继续复用
+        assert not created[0].closed and not created[1].closed
+        assert svc._fetch_tencent_prev_bar("603028", "2026-10-28") == b
+        assert len(created) == 2
+
+        monkeypatch.setattr(svc, "_basis_client", None)
+        monkeypatch.setattr(svc, "_new_basis_client",
+                            lambda: new_client(httpx.ReadTimeout("slow")))
+        with pytest.raises(httpx.ReadTimeout):
+            svc._fetch_tencent_prev_bar("603028", "2026-10-28")
+        assert len(created) == 3   # 超时不触发换客户端重试
 
     def test_no_prev_kline_fail_visible(self, monkeypatch):
         class _FakeResp:
@@ -389,7 +442,8 @@ class TestDabanPrevDayBasis:
             def json(self):
                 return {"data": {"sz888888": {"qfqday": []}}}
 
-        monkeypatch.setattr(svc.httpx, "get", lambda *a, **k: _FakeResp())
+        monkeypatch.setattr(svc, "_basis_http_client",
+                            lambda: SimpleNamespace(get=lambda url: _FakeResp()))
         with pytest.raises(KplRankingError) as ei:
             svc._fetch_tencent_prev_bar("888888", "2026-10-28")
         assert ei.value.reason == "no_prev_kline"

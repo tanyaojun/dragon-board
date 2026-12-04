@@ -913,3 +913,69 @@ def test_collect_gate_supplement_enabled_end_to_end(monkeypatch):
     assert doc["rows"]["603324"]["pct"] == 10            # 主源不动
     assert doc["supplement_rows"]["603030"]["pct"] == -9.83   # 榜外补源
     assert doc["supplement_state"]["source"] == "tencent_open"
+
+
+# ── 采集器 09:26 审计槽（原打标链 MBL 审计线程移出，run 不等待不采集）──
+
+def test_run_auction_bidding_audit_once_skips_when_frozen(monkeypatch):
+    """幂等：当日 raw 档已为撮合后快照（fetchedAt ≥ 09:25 同日）→ 零外呼跳过。"""
+    from backend.operations import schedule as S
+    db = FakeMblDb()
+    db.docs["2026-11-20"] = {"_id": "2026-11-20", "rows": {"603324": {}},
+                             "state": "ok", "fetchedAt": "2026-11-20T09:26:12"}
+
+    def boom(*a, **k):
+        raise AssertionError("已有撮合后快照不得外呼")
+    monkeypatch.setattr(M, "fetch_morning_bidding_list", boom)
+    monkeypatch.setattr(S.repository_factory, "get_runtime_mongodb_database",
+                        lambda: db)
+    out = S.run_auction_bidding_audit_once(today="2026-11-20")
+    assert out["ok"] and out["state"] == "already_frozen"
+    assert out["fetchedAt"] == "2026-11-20T09:26:12"
+
+
+def test_run_auction_bidding_audit_once_prefetch_refetches(monkeypatch):
+    """当日 raw 档为撮合前快照（fetchedAt < 09:25）→ 重采（终值口径覆盖）。"""
+    from backend.operations import schedule as S
+    db = FakeMblDb()
+    db.docs["2026-11-20"] = {"_id": "2026-11-20", "rows": {"603324": {}},
+                             "fetchedAt": "2026-11-20T09:24:59"}
+    monkeypatch.setattr(M, "fetch_morning_bidding_list", lambda: {
+        "state": "ok", "rows": {"603324": {"name": "x"}}, "pages": 1,
+        "n_rows": 1, "day": "2026-11-20"})
+    monkeypatch.setattr(S.repository_factory, "get_runtime_mongodb_database",
+                        lambda: db)
+    out = S.run_auction_bidding_audit_once(today="2026-11-20")
+    assert out["ok"] and out["state"] == "ok" and out["n_rows"] == 1
+    assert db.docs["2026-11-20"]["fetchedAt"] >= "2026-11-20T09:25"
+
+
+def test_run_auction_bidding_audit_once_fetch_failed_visible(monkeypatch):
+    """直采失败：结构化返回不抛（advisory，调用方窗内重试）；坏档不落库。"""
+    from backend.operations import schedule as S
+    db = FakeMblDb()
+    monkeypatch.setattr(M, "fetch_morning_bidding_list",
+                        lambda: {"state": "upstream_5xx", "rows": {}})
+    monkeypatch.setattr(S.repository_factory, "get_runtime_mongodb_database",
+                        lambda: db)
+    out = S.run_auction_bidding_audit_once(today="2026-11-20")
+    assert out["ok"] is False and out["state"] == "upstream_5xx"
+    assert "2026-11-20" not in db.docs   # 非 ok 且 0 行不写
+
+
+def test_run_auction_bidding_audit_once_partial_refetches(monkeypatch):
+    """幂等仅认撮合后完好档：partial（部分页签失败，state≠ok 且有 rows）档不算
+    已冻结 → 窗内重采覆写（与 matched 投影拒收非 ok 档同口径）。"""
+    from backend.operations import schedule as S
+    db = FakeMblDb()
+    db.docs["2026-11-20"] = {"_id": "2026-11-20", "rows": {"603324": {}},
+                             "state": "partial_page_failed",
+                             "fetchedAt": "2026-11-20T09:26:10"}
+    monkeypatch.setattr(M, "fetch_morning_bidding_list", lambda: {
+        "state": "ok", "rows": {"603324": {"name": "x"}, "603325": {"name": "y"}},
+        "pages": 1, "n_rows": 2, "day": "2026-11-20"})
+    monkeypatch.setattr(S.repository_factory, "get_runtime_mongodb_database",
+                        lambda: db)
+    out = S.run_auction_bidding_audit_once(today="2026-11-20")
+    assert out["ok"] and out["state"] == "ok" and out["n_rows"] == 2
+    assert db.docs["2026-11-20"]["state"] == "ok"   # 覆写为完好档

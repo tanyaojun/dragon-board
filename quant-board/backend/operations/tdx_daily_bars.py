@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 TDX_HOSTS_PATH = Path(r"D:\dragon-board\python-bridge\tdx_hosts.json")
@@ -134,13 +135,45 @@ def gain10_from_bars(bars: dict[str, dict] | None, end_date: str,
     return round((series[-1] / base - 1) * 100, 2)
 
 
+# 批量预热并发度：每股独立连接，未命中缓存的 code 并发拉取（请求总数不变）
+_PREFETCH_WORKERS = 4
+
+
+def prefetch_daily_bars(codes, offset: int = _BAR_OFFSET_LADDER[0]) -> None:
+    """并发预热 (code, offset) 日线缓存：仅拉未命中缓存的 code，结果/负缓存语义
+    与 fetch_daily_bars 单股调用一致；单股异常不连带其余股。"""
+    need: list[str] = []
+    seen: set[str] = set()
+    for c in codes or []:
+        c6 = str(c)[-6:]
+        if c6 and c6 not in seen and (c6, int(offset)) not in _BARS_CACHE:
+            seen.add(c6)
+            need.append(c6)
+    if not need:
+        return
+
+    def _one(code: str) -> None:
+        try:
+            fetch_daily_bars(code, offset=offset)
+        except Exception:  # noqa: BLE001 — 单股失败由后续覆盖式取数如实落 None
+            pass
+
+    if len(need) == 1:
+        _one(need[0])
+        return
+    with ThreadPoolExecutor(max_workers=min(_PREFETCH_WORKERS, len(need))) as pool:
+        list(pool.map(_one, need))
+
+
 def fetch_gains10(codes, end_date: str, window: int = 10,
                   offsets: tuple[int, ...] | None = None) -> dict[str, float | None]:
     """批量 10 日涨幅：{code: gain%}；拉不到的 code 值为 None（fail-visible 由调用方处置）。
 
     走覆盖式日线（bars_covering，min_dates=window+1）：当日链在首档 15 根即命中
     （零额外成本）；历史回填日自动升档，不再把深日期误判「TDX 日线不可用」。
+    首档按 prefetch_daily_bars 并发预热，逐股取数随后命中缓存。
     """
+    prefetch_daily_bars(codes, (offsets or _BAR_OFFSET_LADDER)[0])
     return {c: gain10_from_bars(bars_covering(c, end_date, min_dates=window + 1,
                                               offsets=offsets),
                                 end_date, window) for c in codes}
@@ -151,8 +184,9 @@ def covering_day_change_fetcher(codes, date: str,
     """当日涨跌幅%（close vs 前收，覆盖式；2026-11-16 自 leader_wzs 下沉单源）。
 
     断板候选跌停剔除用；当日不在轴/前收缺失 → None（调用方不剔除，不猜）。
-    与 bars_covering 同一 (code, offset) 缓存。
+    与 bars_covering 同一 (code, offset) 缓存；首档按 prefetch_daily_bars 并发预热。
     """
+    prefetch_daily_bars(codes, (offsets or _BAR_OFFSET_LADDER)[0])
     out: dict[str, float | None] = {}
     for c in codes:
         out[c] = None

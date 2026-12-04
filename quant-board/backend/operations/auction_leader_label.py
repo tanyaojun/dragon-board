@@ -29,8 +29,10 @@ import sys
 import threading
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor
+from concurrent.futures import wait as cf_wait
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -78,13 +80,11 @@ from backend.analysis.hotlist.theme_leader_ammo import (
     theme_heat_line,
     zt_gene_line,
 )
-from backend.operations.auction_bidding_direct import (
-    collect_auction_bidding_direct)
 from backend.operations.auction_bidding_facts import (
     _bid_line_state as _trio_line_state,
     apply_trio,
     resolve_bidding_trio)
-from backend.operations.auction_mbl_gate import apply_mbl_gate, load_mbl_pool
+from backend.operations.auction_trial_gate import apply_trial_gate, load_trial_pool
 from backend.operations.auction_selection_sources import (
     PICKS_COLLECTION,
     SOURCE_JIUYAN_DRAGON,
@@ -496,35 +496,44 @@ def _auction_ladder_line(t1_row: dict | None, prev_date: str | None) -> str | No
     return f"昨日（{prev_date}）{out}" if out else None
 
 
-def _bidding_series_line_for(db: Any, date: str, code: str,
-                             state_out: dict | None = None,
-                             matched_pct: float | None = None) -> str | None:
-    """竞价过程事实行（kpl_bidding_series 派生；纯库读零外呼；缺档/异常=None 整行缺席）。
+def load_series_facts(db: Any, date: str) -> tuple[dict | None, dict]:
+    """当日竞价序列档一次性读取 + 逐股过程事实派生（一轮投喂内逐股共用）。
 
-    matched_pct = 当日撮合涨幅（形态题过程轴差读数锚，取值序见 build_one）。
-    state_out 缺席原因结构化透出（§4.0：缺席与缺档不可静默合并）：
-    no_series_archive=当日无序列档 / stock_absent=序列档无该股 /
-    series_read_failed:*=读口异常。
-    """
+    返回 (逐股事实 | None, 状态)：no_series_archive=当日无序列档 /
+    series_read_failed:*=读口异常；读失败不抛，由逐股行按缺席处理。"""
     try:
-        from backend.analysis.hotlist.auction_leader_ammo import bidding_series_line
         from backend.services.kpl_daban_archiver import (
             derive_stock_series_facts, load_bidding_series)
         sdoc = load_bidding_series(db, date)
         if not sdoc:
-            if state_out is not None:
-                state_out["state"] = "no_series_archive"
-            return None
-        facts_all = derive_stock_series_facts(sdoc.get("ticks") or [])
-        line = bidding_series_line(facts_all.get(str(code)[-6:]),
-                                   matched_pct=matched_pct)
-        if state_out is not None:
-            state_out["state"] = "ok" if line else "stock_absent"
-        return line
+            return None, {"state": "no_series_archive"}
+        return derive_stock_series_facts(sdoc.get("ticks") or []), {"state": "ok"}
     except Exception as exc:  # noqa: BLE001 — 语料行缺席不阻断投喂；原因进 corpusState
-        if state_out is not None:
-            state_out["state"] = f"series_read_failed:{type(exc).__name__}"
+        return None, {"state": f"series_read_failed:{type(exc).__name__}"}
+
+
+def _bidding_series_line_for(db: Any, date: str, code: str,
+                             state_out: dict | None = None,
+                             matched_pct: float | None = None,
+                             series: tuple[dict | None, dict] | None = None) -> str | None:
+    """竞价过程事实行（kpl_bidding_series 派生；纯库读零外呼；缺档/异常=None 整行缺席）。
+
+    matched_pct = 当日撮合涨幅（形态题过程轴差读数锚，取值序见 build_one）。
+    series = load_series_facts 产物（一轮内共用，免逐股重复读全量序列档）；缺省现读。
+    state_out 缺席原因结构化透出（§4.0：缺席与缺档不可静默合并）：
+    no_series_archive=当日无序列档 / stock_absent=序列档无该股 /
+    series_read_failed:*=读口异常。
+    """
+    facts_all, state = series if series is not None else load_series_facts(db, date)
+    if state_out is not None:
+        state_out.update(state)
+    if facts_all is None:
         return None
+    from backend.analysis.hotlist.auction_leader_ammo import bidding_series_line
+    line = bidding_series_line(facts_all.get(str(code)[-6:]), matched_pct=matched_pct)
+    if state_out is not None:
+        state_out["state"] = "ok" if line else "stock_absent"
+    return line
 
 
 def build_one(db: Any, date: str, prev_date: str | None, row: dict,
@@ -537,8 +546,11 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
               bid_supplement: str | None = None,
               prev_cross: dict | None = None, streak_map: dict | None = None,
               trial: dict | None = None, reg_corpus: dict | None = None,
-              trial_strength: dict | None = None) -> dict:
+              trial_strength: dict | None = None,
+              series_facts: tuple[dict | None, dict] | None = None) -> dict:
     """个股级投喂组装（零网络零模型）：T−1 语料 + 当日竞价 + 推送行。
+
+    series_facts = load_series_facts 产物（当日竞价序列逐股事实，一轮内共用；缺省现读）。
 
     trial = 试盘源载荷（增量2 骨架，合同定案前恒 None → trialState=contract_pending，
     叙事无试盘行；定案后 = {"row": 盯盘试盘行具名字段, "source", "fetchedAt",
@@ -643,7 +655,8 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
         bid_line=bid_line_txt,
         trial_line=auction_trial_line((trial or {}).get("row")),
         bidding_series_line=_bidding_series_line_for(db, date, code, series_state,
-                                                     matched_pct=matched_pct),
+                                                     matched_pct=matched_pct,
+                                                     series=series_facts),
         peer_line=auction_trial_peer_line(trial_strength),
         limit_line=auction_limit_line(code),
         structure=auction_structure_line(facts, prev_date=prev_date),
@@ -791,9 +804,9 @@ def _archive_overwritten_doc(old: dict, *, archive_dir: Path | None = None) -> s
     """覆写前旧档追加归档（每日 JSONL；单写者=label run，§1.2-1）。
 
     返回归档路径；失败 logger.exception 留痕返回 None（advisory，不阻塞打标）。
-    并发前提（评审 P2-2，2026-11-24 更新）：并行打标已引入（_label_pool），
-    同进程追加用 _ARCHIVE_LOCK 串行保护（Windows O_APPEND 大字符串多次底层
-    write 非原子，可致 JSONL 行交错）；跨进程靠调度防重入。"""
+    并发前提：并行打标下同进程多线程追加用 _ARCHIVE_LOCK 串行保护
+    （Windows O_APPEND 大字符串多次底层 write 非原子，可致 JSONL 行交错）；
+    跨进程靠调度防重入。"""
     try:
         root = Path(archive_dir) if archive_dir is not None else OVERWRITE_ARCHIVE_DIR
         root.mkdir(parents=True, exist_ok=True)
@@ -943,41 +956,14 @@ def _label_one(db, col, date: str, built: dict, *,
     return bool(parsed["ok"]), _usage_tokens(parsed.get("usage"))
 
 
-# ── 2026-11-19 用户裁决 1+2：并行取数相（09:26 deadline 根治，预登记增补三）──
-# 旧串行链实测：09:26 槽 → roster HTTP ≈16s → T-1 DB bundle/basis/腾讯串行 ≈120s
-# → MBL 09:28:1x → 投喂完成 09:28:28–09:29:14（三日一致）。现：MBL 审计线程与
-# T-1 DB bundle 线程在 run 入口即启动，与 roster HTTP 并行；basis 与腾讯榜外补源
-# 并行；MBL join 受 40s 总预算约束（槽 09:25:20 + 40s = 09:26），超时 parallel_pending
-# 披露、线程独立完成归档（单写者 replace 幂等）。MBL 冻结下界 09:26:00 = 撮合后
-# 逐股公布完成实测上界 09:25:50（2026-11-19 kpl_auction_matched 净额最晚股到齐时刻，
-# 额/换手 ~09:25:13 起分批到位）+ 10s 余量；更早帧仍盘前虚拟态（如 series 09:24:51
-# 帧 75 行 vs 冻结 89 行），下界前不归档盘前态。timings 逐相耗时进返回态
-# （scheduler 日志前 200 字符可见）。
-_RUN_BUDGET_S = 40.0
-# MBL 门禁前置有界等待：现 join 预算在冻结线程落库前到期（线程 09:26:00 才起采），
-# 为「门禁含撮合后终值帧」在预算到期且线程仍活时加等（常态 ~10s）；到期仍无 →
-# 仅序列帧门禁（state=series_only 披露），不无限等。
-_MBL_GATE_WAIT_S = 25.0
-_MBL_FROZEN_FLOOR_HM = "09:26:00"
-
-
-def _sleep_until_mbl_floor() -> None:
-    """睡到 MBL 冻结下界（CST）；已过则零睡。独立函数供测试 monkeypatch。"""
-    from datetime import datetime as _dt, time as _dtime, timedelta, timezone
-    now = _dt.now(timezone(timedelta(hours=8)))
-    h, m, s = (int(x) for x in _MBL_FROZEN_FLOOR_HM.split(":"))
-    floor = now.replace(hour=h, minute=m, second=s, microsecond=0)
-    if now < floor:
-        time.sleep((floor - now).total_seconds())
-
-
-def _mbl_audit_worker(db: Any, date: str, holder: dict) -> None:
-    """MBL 并行审计源采集线程：冻结下界后现采落库（单写者=本线程）。"""
-    try:
-        _sleep_until_mbl_floor()
-        holder["state"] = collect_auction_bidding_direct(db, date)
-    except Exception as exc:  # noqa: BLE001 — 审计源失败不阻断投喂（fail-visible）
-        holder["state"] = {"state": f"fetch_failed:{exc}"}
+# ── 并行取数相（2026-11-19 用户裁决 1+2 的现行形态）──
+# 旧串行链实测：09:26 槽 → roster HTTP ≈16s → T-1 DB bundle/basis/腾讯串行 ≈120s。
+# 现：T-1 DB bundle 线程在 run 入口即启动与 roster HTTP 并行；basis 与腾讯榜外补源
+# 并行。原 MBL 审计线程（睡到冻结下界后直采归档）已整体移出 run：run 不等待不采集
+# （join 预算取消，用户裁决），归档由采集器 09:26:00 独立槽完成
+# （schedule.run_auction_bidding_audit_once）；下界依据=撮合后逐股公布完成实测
+# 上界 09:25:50（2026-11-19 kpl_auction_matched 净额最晚股到齐，额/换手 ~09:25:13
+# 起分批）+ 10s 余量；更早帧仍盘前虚拟态。timings 逐相耗时进返回态。
 
 
 def _basis_worker(date: str, codes: list, holder: dict) -> None:
@@ -995,6 +981,11 @@ def _prev_context_bundle(db: Any, date: str, prev_dates: list,
     """T-1 语料/池/交叉源/lanes 纯 DB bundle（与 roster HTTP 并行；原串行块原样移入）。"""
     from backend.operations.jev_label_jiuyan import market_facts_line
     prev_date = prev_dates[-1] if prev_dates else None
+    lhb_thread = None
+    if prev_date:
+        lhb_thread = threading.Thread(target=_lhb_worker, args=(prev_date, holder),
+                                      daemon=True)
+        lhb_thread.start()
     try:
         holder["bctx"] = ABM.load_board_context(db, prev_date)
         holder["market_line"] = (market_facts_line(db, prev_date, dataset_id)
@@ -1026,28 +1017,51 @@ def _prev_context_bundle(db: Any, date: str, prev_dates: list,
         holder["prev_cross"] = prev_cross
         holder["streak_map"] = streak_map
         holder["lanes"] = fetch_daban_lanes(db, date)
-        # 龙虎榜事实（T−1 外呼，秒级）随 bundle 线程并行取回，不占 join 后主线程串行段
-        if prev_date:
-            try:
-                holder["lhb_facts"] = collect_lhb_facts(prev_date)
-            except Exception as exc:  # noqa: BLE001 — fail-visible 不阻断投喂
-                holder["lhb_facts"] = {"ok": False, "degraded": True,
-                                       "reason": f"fetch_failed: {exc}"}
+        # 龙虎榜事实（T−1 外呼，秒级）独立线程取回，与 T−1 日线/池档库读并行，
+        # 不占 join 后主线程串行段
+        if lhb_thread is not None:
+            lhb_thread.join()
     except Exception as exc:  # noqa: BLE001 — bundle 意外异常结构化上抛（run join 后 raise）
         holder["error"] = f"prev_context_bundle_failed:{type(exc).__name__}: {exc}"
+
+
+def _lhb_worker(prev_date: str, holder: dict) -> None:
+    """龙虎榜事实线程（T−1 榜单）：失败结构化降级不抛（fail-visible 不阻断投喂）。"""
+    try:
+        holder["lhb_facts"] = collect_lhb_facts(prev_date)
+    except Exception as exc:  # noqa: BLE001 — fail-visible 不阻断投喂
+        holder["lhb_facts"] = {"ok": False, "degraded": True,
+                               "reason": f"fetch_failed: {exc}"}
+
+
+# 叙事构建并发度：板块档/个股档组装为纯库读 + 文本拼装（零网络零模型），逐档独立。
+_BUILD_CONCURRENCY = 4
+
+
+def _build_pool(jobs: list[Any]) -> list[dict]:
+    """叙事构建有界并发：jobs=[callable]（已绑定参数），返回与 jobs 同序的构建产物；
+    单档异常原样上抛（与串行构建同语义）。"""
+    if len(jobs) <= 1:
+        return [job() for job in jobs]
+    with ThreadPoolExecutor(max_workers=min(_BUILD_CONCURRENCY, len(jobs))) as ex:
+        return list(ex.map(lambda job: job(), jobs))
 
 
 # ── 派发并发（2026-11-24 延迟优化）────────────────────────────────────
 # 背景：_with_retry 退避（2+5+15+30s 睡眠）+调用 ≈54-78s/doc，串行 22 doc
 # 在通道故障日拖过当时 09:35 窗上界（11-23 实测：6 板块×78s→整日 abandoned
 # 弃标、龙头 0 档）；健康日 22 发串行也 ≈1min。并发派发不增 token（按调用
-# 计费），有界默认 4。单 doc 异常隔离（11-24 实测：run1 个股相一崩全 run
+# 计费），有界默认 12。单 doc 异常隔离（11-24 实测：run1 个股相一崩全 run
 # 弃→run2 重启烧 6min，且失败证据被 run_state 单槽覆写）。
+# 上限 16 依据 typesafe 官方限流（组织级 100k tok/s + 80 req/s，docs.typesafe.ai
+# models §Rate limits）：单发 ≈6k tok、单发延迟 ≈1.4s，并发 16 峰值占用
+# ≈70k tok/s、≈11 req/s，余量充足不触发 429。
 # 派发硬截止 09:30（2026-11-24 裁决）已拆除（2026-11-30 用户裁决：修复后
 # 正常日 ~09:27 前完成、异常日宁产不弃，越线档以 computedAt 自然披露；
-# 竞价数据面腾讯补源仅窗内、MBL 09:26:00 冻结，盘后派发无现价污染面）。
+# 竞价数据面腾讯补源仅窗内、试盘池门禁 09:26:00 冻结，盘后派发无现价污染面）。
 _LABEL_CONCURRENCY_ENV = "AUCTION_LEADER_LABEL_CONCURRENCY"
-_LABEL_CONCURRENCY_DEFAULT = 4
+_LABEL_CONCURRENCY_DEFAULT = 12
+_LABEL_CONCURRENCY_MAX = 16
 # 覆写归档 JSONL 追加锁：并行打标下多线程追加同日 JSONL，Windows O_APPEND 大 write
 # 非原子可致行交错，锁保护审计档完整。
 _ARCHIVE_LOCK = threading.Lock()
@@ -1058,38 +1072,80 @@ def _label_concurrency() -> int:
         n = int(os.environ.get(_LABEL_CONCURRENCY_ENV, "") or _LABEL_CONCURRENCY_DEFAULT)
     except ValueError:
         n = _LABEL_CONCURRENCY_DEFAULT
-    return max(1, min(n, 8))
+    return max(1, min(n, _LABEL_CONCURRENCY_MAX))
 
 
-def _label_pool(db, col, date: str, items: list[dict], sample_origin: str,
-                errors: dict[str, str] | None = None) -> list[tuple[bool, int]]:
-    """两相共用有界并发派发（单源）：单 doc 异常隔离 traceback 留痕继续
-    （degraded 计数，run 不弃）。errors：异常身份 {code/board: "ExcType: msg"}
-    随 run 结果落 attemptHistory——子进程 stderr 在 returncode=0 时被调度层丢弃，
-    异常身份进 DB 后不依赖日志即可归因。"""
-    if not items:
-        return []
-    results: list[tuple[bool, int]] = [(False, 0)] * len(items)
+def _label_pipeline(db, col, date: str, built_sectors: list[dict],
+                    built_leaders: list[dict], sample_origin: str,
+                    errors: dict[str, str] | None = None, *,
+                    sector_answers: dict[str, dict],
+                    inject: Any) -> dict:
+    """板块→个股流水线派发（单池有界并发，全局并发帽共用）：板块档先派；
+    板块档不涉入的个股即时派发；涉入个股按板等该板块档派发完成——判答 ok
+    注入判答行后再派发，非 ok 按 sector_missing 剖行（与先板块后个股串行
+    同语义）。单 doc 异常隔离留痕继续（degraded 计数，run 不弃）；errors：
+    异常身份 {code/board: "ExcType: msg"} 随 run 结果落 attemptHistory——
+    子进程 stderr 在 returncode=0 时被调度层丢弃，异常身份进 DB 后不依赖
+    日志即可归因。返回计数与两相窗口耗时（两窗重叠，audit 用）。"""
+    empty = {"okN": 0, "degradedN": 0, "tokens": 0, "leaderOkN": 0,
+             "leaderDispatchedN": 0, "sectorLabelS": 0.0, "leaderLabelS": 0.0}
+    if not built_sectors and not built_leaders:
+        return empty
+    agg = {"ok": 0, "degraded": 0, "tokens": 0, "leader_ok": 0, "leader_n": 0}
+    agg_lock = threading.Lock()
 
-    def _one(i: int) -> None:
+    def _one(b: dict, is_leader: bool) -> None:
         try:
-            results[i] = _label_one(db, col, date, items[i], sample_origin=sample_origin)
+            ok, tk = _label_one(db, col, date, b, sample_origin=sample_origin)
         except Exception as exc:
             traceback.print_exc()
             if errors is not None:
-                key = str((items[i].get("row") or {}).get("code")
-                          or items[i].get("board") or f"#{i}")
+                key = str((b.get("row") or {}).get("code")
+                          or b.get("board") or f"?")
                 errors[key] = f"{type(exc).__name__}: {exc}"[:300]
-            results[i] = (False, 0)
+            ok, tk = False, 0
+        with agg_lock:
+            agg["ok"] += 1 if ok else 0
+            agg["degraded"] += 0 if ok else 1
+            agg["tokens"] += tk
+            if is_leader:
+                agg["leader_n"] += 1
+                agg["leader_ok"] += 1 if ok else 0
+        if not is_leader and ok:
+            sector_answers[str(b["board"])] = b.get("answers") or {}
 
-    n = max(1, min(_label_concurrency(), len(items)))
-    if n <= 1:
-        for i in range(len(items)):
-            _one(i)
-    else:
-        with ThreadPoolExecutor(max_workers=n) as ex:
-            list(ex.map(_one, range(len(items))))
-    return results
+    t0p = time.monotonic()
+    pending_boards = {str(b["board"]) for b in built_sectors}
+    sector_futs: dict[Any, dict] = {}
+    leader_futs: list[Any] = []
+    groups: dict[str, list[dict]] = {}
+    with ThreadPoolExecutor(max_workers=max(1, _label_concurrency())) as ex:
+        for b in built_sectors:
+            sector_futs[ex.submit(_one, b, False)] = b
+        for b in built_leaders:
+            board = str((b.get("row") or {}).get("board") or "未归属")
+            if board in pending_boards:
+                groups.setdefault(board, []).append(b)
+            else:
+                # 板块档缺席（未归属/非涨停分组板/重跑跳过）：判答行注入即时终判，
+                # 不等板块相（原串行同语义，只是不再排队在板块相后）
+                inject(b, sector_answers.get(board))
+                leader_futs.append(ex.submit(_one, b, True))
+        remaining = set(sector_futs)
+        while remaining:
+            done, remaining = cf_wait(remaining, return_when=FIRST_COMPLETED)
+            for f in done:
+                for lb in groups.pop(str(sector_futs[f]["board"]), []):
+                    inject(lb, sector_answers.get(str(sector_futs[f]["board"])))
+                    leader_futs.append(ex.submit(_one, lb, True))
+        sector_s = round(time.monotonic() - t0p, 2)
+        if leader_futs:
+            cf_wait(leader_futs)
+    return {**empty, "okN": agg["ok"], "degradedN": agg["degraded"],
+            "tokens": agg["tokens"], "leaderOkN": agg["leader_ok"],
+            "leaderDispatchedN": agg["leader_n"],
+            "sectorLabelS": sector_s,
+            "leaderLabelS": round(time.monotonic() - t0p, 2)}
 
 
 def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
@@ -1140,18 +1196,13 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     if sample_origin is None:
         sample_origin = (SAMPLE_ORIGIN_LIVE if date == time.strftime("%Y-%m-%d")
                          else SAMPLE_ORIGIN_BACKFILL)
-    # 并行取数相（2026-11-19 裁决 1+2）：MBL 审计线程 + T-1 DB bundle 线程入口即启动，
-    # 与 roster HTTP 并行；dry_run 零外呼零写入（MBL 线程不启动，bundle 纯 DB 读保留）。
+    # 并行取数相：T-1 DB bundle 线程入口即启动，与 roster HTTP 并行
+    # （MBL 审计直采已移交采集器 09:26 槽，run 无审计线程不等待不采集）；
+    # dry_run 零外呼零写入（bundle 纯 DB 读保留）。
     _t0 = time.monotonic()
     timings: dict = {}
     prev_dates = trading_dates_before(db, date, 2, dataset_id)
     prev_date = prev_dates[-1] if prev_dates else None
-    mbl_holder: dict = {}
-    mbl_thread = None
-    if not dry_run and _in_auction_window():
-        mbl_thread = threading.Thread(target=_mbl_audit_worker,
-                                      args=(db, date, mbl_holder), daemon=True)
-        mbl_thread.start()
     ctx_holder: dict = {}
     ctx_thread = threading.Thread(target=_prev_context_bundle,
                                   args=(db, date, prev_dates, dataset_id, ctx_holder),
@@ -1251,12 +1302,12 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                                           trial_rows=trial_rows, kpl=kpl_ctx)
                 # 扩展行过当日 MBL 池门禁（受门禁源须入池过；手动源豁免）：
                 # 被剔者只披露不投喂；冻结人群已在冻结前过门，不重判
-                _kept_x, _exc_x, _meta_x = apply_mbl_gate(
-                    extra_rows, load_mbl_pool(db, date))
+                _kept_x, _exc_x, _meta_x = apply_trial_gate(
+                    extra_rows, load_trial_pool(db, date))
                 # 扩展门禁披露嵌套在冻结档原披露下（原 excluded 保留可见，
-                # 扩展人群被剔名单在 mblGate.extended.excluded）
-                selection["mblGate"] = {
-                    **(selection.get("mblGate") or {}),
+                # 扩展人群被剔名单在 trialGate.extended.excluded）
+                selection["trialGate"] = {
+                    **(selection.get("trialGate") or {}),
                     "extended": _meta_x, "scope": "extended_codes"}
                 extra_rows = _kept_x
                 population_rows = population_rows + extra_rows
@@ -1393,32 +1444,17 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     # 主链一环）。WzsLinker（第三方非官方代理，11-16 实证故障）**已退役出链**：
     # 判据链零依赖；auction_trial_raw 已于 2026-11-18 整集合退役（§7.17，归档 backups）。
     # 竞价列表真源头直采（2026-11-16 MITM 定案合同：kaipanla.com MorningBiddingList
-    # Type=4 PidType=0；与试盘 fetch 同窗一次，冻结态全量快照落 kpl_morning_bidding_raw）
-    mbl_state: dict = {"state": "skipped_dry_run" if dry_run else "skipped_out_of_window"}
-    if mbl_thread is not None:
-        _ts = time.monotonic()
-        # 选择段（硬闸门）已在审计 join 前完成，join 只受 run 总预算约束
-        _join_budget = max(0.0, _RUN_BUDGET_S - (time.monotonic() - _t0))
-        mbl_thread.join(timeout=_join_budget)
-        timings["mbl_wait_s"] = round(time.monotonic() - _ts, 2)
-        mbl_state = mbl_holder.get("state") or {
-            "state": "parallel_pending", "floor": _MBL_FROZEN_FLOOR_HM,
-            "note": "审计源不阻断投喂，线程独立完成归档"}
-        # 门禁前置有界等待：现预算到期时冻结线程常未落库，加等至终值帧入池
-        # （常态 ~10s）；到期仍活 → 门禁只用已落库序列帧（frozen_pending 语义）
-        if not dry_run and mbl_thread.is_alive():
-            _ts2 = time.monotonic()
-            mbl_thread.join(timeout=_MBL_GATE_WAIT_S)
-            timings["mbl_gate_wait_s"] = round(time.monotonic() - _ts2, 2)
-            if not mbl_thread.is_alive():
-                mbl_state = mbl_holder.get("state") or mbl_state
-    # 竞价三字段单一投影层（2026-11-19 用户裁决）：腾讯补源合并 + MBL 审计源
-    # join 后、语料构造前调 apply_trio → 龙头/板块两条叙事链同修（peers 对比段
-    # 同用投影值）。投影值权威（2026-11-21 sup_live_only 清退，红线 1）：腾讯注入
-    # 项与普通项同语义，有投影 fact → 投影值覆写，无 fact → 原样保留。
-    # 纯库读零外呼，dry-run 亦可用；失败降级留痕不阻断投喂（§4.0）。
-    # parallel_pending 态冻结未落库 → 投影读既有源（mbl_series 帧/bid/series），
-    # 缺位如实披露，不等待不阻断。
+    # Type=4 PidType=0；冻结态全量快照落 kpl_morning_bidding_raw）已移交采集器
+    # 09:26 审计槽（run 不等待不采集，join 预算取消）；本档静态披露审计源归属，
+    # 三字段投影读库内既有源（raw 档落库前用序列过程值，来源留痕如实披露）。
+    mbl_state: dict = {"state": "collector_slot", "floor": "09:26:00",
+                       "note": "审计直采归档由采集器 09:26 槽完成，run 不等待不采集"}
+    # 竞价三字段单一投影层（2026-11-19 用户裁决）：腾讯补源合并 + 语料构造前调
+    # apply_trio → 龙头/板块两条叙事链同修（peers 对比段同用投影值）。投影值权威
+    # （2026-11-21 sup_live_only 清退，红线 1）：腾讯注入项与普通项同语义，
+    # 有投影 fact → 投影值覆写，无 fact → 原样保留。
+    # 纯库读零外呼，dry-run 亦可用；raw 档未落库时投影读既有源（mbl_series 帧/
+    # bid/series），缺位如实披露，不等待不阻断。
     try:
         _trio = resolve_bidding_trio(db, date)
         if bid_items:
@@ -1428,20 +1464,21 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         lanes["bidTrioState"] = _trio["state"]
     except Exception as exc:  # noqa: BLE001 — 投影失败不阻断（raw 值照旧+留痕）
         lanes["bidTrioState"] = {"state": f"trio_failed:{type(exc).__name__}"}
-    # ── MBL 池门禁（2026-12-03 裁决）：直播/机会/明天源入选股须当日 MBL 竞价池
-    # 入池过（窗内全帧并集 ∪ 09:26 撮合后冻结档）才投喂，中途掉池不豁免；
-    # 手动源豁免。冻结命中全日跑不重判（冻结档=门禁后快照）；现算人群统一过门。
+    # ── 试盘池门禁（2026-12-04 二次裁决，覆盖 12-03 初版 MBL 池口径）：
+    # 直播/机会/明天源入选股须进入过当日试盘池（试盘冻结档 ∪ 序列在库观测
+    # 派生行）才投喂；手动源豁免。冻结命中全日跑不重判（冻结档=门禁后快照）；
+    # 现算人群统一过门。
     if frozen_doc is None:
-        kept_rows, _excluded_rows, gate_meta = apply_mbl_gate(
-            population_rows, load_mbl_pool(db, date))
-        selection["mblGate"] = gate_meta
+        kept_rows, _excluded_rows, gate_meta = apply_trial_gate(
+            population_rows, load_trial_pool(db, date))
+        selection["trialGate"] = gate_meta
         if not kept_rows:
             # 受门禁源全被剔（含池不可得）：不冻结、零 jev，交调度重试自愈
             timings["total_s"] = round(time.monotonic() - _t0, 2)
             return {"ok": True, "date": date, "timings": timings, "leaders": 0,
-                    "skippedReason": ("mbl_unverifiable"
+                    "skippedReason": ("trial_gate_unverifiable"
                                       if gate_meta.get("state") == "unverifiable"
-                                      else "mbl_gate_excluded_all"),
+                                      else "trial_gate_excluded_all"),
                     "selection": selection, "sourceStates": source_states,
                     "selectionFrozen": False, "freezeState": freeze_state,
                     "forcedOutsideSelection": forced_outside,
@@ -1521,17 +1558,20 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     for d in col.find({"tradingDate": date, "docKind": DOC_KIND_SECTOR, "status": "ok"}):
         if d.get("board"):
             sector_answers[str(d["board"])] = d.get("answers") or {}
-    built_sectors: list[dict] = []
-    for board, brows in by_board_all.items():
-        if board in todo_boards and board != "未归属":
-            built_sectors.append(build_sector_one(
+    # 当日竞价序列逐股事实一轮内只读一次（逐股叙事共用同一快照）
+    series_facts = load_series_facts(db, date)
+    built_sectors = _build_pool([
+        partial(build_sector_one,
                 db, date, prev_date, board, brows, t1_rows=t1_rows,
                 pool_prev=pool_prev, lanes=lanes, reason_corpus=reason_corpus,
                 lhb_facts=lhb_facts, market_line=market_line,
                 base_rate_stats=base_rate_stats, push_entries=push_entries,
                 basis_map=basis_map, basis_state=basis_state,
-                prev_cross=prev_cross, reg_corpus=reg_corpus))
-    built_leaders: list[dict] = []
+                prev_cross=prev_cross, reg_corpus=reg_corpus)
+        for board, brows in by_board_all.items()
+        if board in todo_boards and board != "未归属"])
+    pre_leaders: list[tuple[dict, dict | None, dict | None]] = []
+    build_jobs: list[Any] = []
     for r in todo:
         board = str(r.get("board") or "未归属")
         is_trial = r.get("boardSource") == BOARD_SOURCE_TRIAL
@@ -1547,20 +1587,26 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         # 无此值——恒 None 的审计字段不再落库（fetchedAt 缺席=序列档派生）
         trial = ({"row": trow, "source": "kpl_bidding_series_derived",
                   "prevPercentCross": None} if trow else None)
-        built = build_one(db, date, prev_date, r,
-                          t1_row=t1_rows.get(r["code"]), pool_prev=pool_prev,
-                          lanes=lanes, gene_corpus=gene_corpus,
-                          notice_corpus=notice_corpus, heat_corpus=heat_corpus,
-                          reason_corpus=reason_corpus, lhb_facts=lhb_facts,
-                          base_rate_stats=_anchor_for(r),
-                          basis_map=basis_map, basis_state=basis_state,
-                          bid_supplement=bid_supplement,
-                          sector_judgment=sector_answers.get(board),
-                          board_codes=(by_board_trial if (is_trial and not _is_abm_trial(r)) else by_board).get(board, [r]),
-                          prev_cross=prev_cross, streak_map=streak_map,
-                          trial=trial, reg_corpus=reg_corpus,
-                          mbl_state=mbl_state,
-                          trial_strength=r.get("trialStrength"))
+        pre_leaders.append((r, rerun_doc, trial))
+        build_jobs.append(partial(
+            build_one, db, date, prev_date, r,
+            t1_row=t1_rows.get(r["code"]), pool_prev=pool_prev,
+            lanes=lanes, gene_corpus=gene_corpus,
+            notice_corpus=notice_corpus, heat_corpus=heat_corpus,
+            reason_corpus=reason_corpus, lhb_facts=lhb_facts,
+            base_rate_stats=_anchor_for(r),
+            basis_map=basis_map, basis_state=basis_state,
+            bid_supplement=bid_supplement,
+            sector_judgment=sector_answers.get(board),
+            board_codes=(by_board_trial if (is_trial and not _is_abm_trial(r)) else by_board).get(board, [r]),
+            prev_cross=prev_cross, streak_map=streak_map,
+            trial=trial, reg_corpus=reg_corpus,
+            mbl_state=mbl_state,
+            trial_strength=r.get("trialStrength"),
+            series_facts=series_facts))
+    built_leaders: list[dict] = []
+    for (r, rerun_doc, trial), built in zip(pre_leaders, _build_pool(build_jobs)):
+        board = str(r.get("board") or "未归属")
         if (rerun_doc and rerun_doc.get("narrative")
                 and is_morning_original(rerun_doc, date)):
             built["narrative"] = rerun_doc["narrative"]
@@ -1601,7 +1647,7 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                     _lines.insert(_i + 1, push_txt)
                     break
             built["narrative"] = "\n".join(_lines)
-        # 板块判定态预置：随板块档在场与否；标注循环判答回填后由注入循环终判。
+        # 板块判定态预置：随板块档在场与否；流水线派发时判答回填后注入终判。
         built["sectorJudgmentState"] = (
             "injected" if sector_answers.get(board) else "sector_missing")
         built_leaders.append(built)
@@ -1620,32 +1666,23 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     if not confirm_budget:
         print(f"{date} 预计 {len(built_all)} 调用 ≈{est} tokens；真实开火需 --confirm-budget")
         raise SystemExit(2)
-    # 先板块后个股（板块判答注入个股叙事，v17 同款）。两相各自有界并发派发
-    # （_label_pool 单源）；板块相完成后个股相注入判答再派发（依赖序保留）。
+    # 板块→个股流水线（板块判答注入个股叙事，v17 同款；判答依赖序以板为粒度
+    # 保留）：板块档先派，板块档不涉入的个股即时派发，涉入个股等该板块判答
+    # 回填后注入再派发。单池有界并发，全局并发帽共用。
     ok_n = degraded_n = tokens = 0
     doc_errors: dict[str, str] = {}
-    _label_t0 = time.monotonic()
-    sector_results = _label_pool(db, col, date, built_sectors, sample_origin, doc_errors)
-    timings["sector_label_s"] = round(time.monotonic() - _label_t0, 2)
-    for b, res in zip(built_sectors, sector_results):
-        ok, tk = res
-        ok_n += 1 if ok else 0
-        degraded_n += 0 if ok else 1
-        tokens += tk
-        if ok:
-            sector_answers[str(b["board"])] = b.get("answers") or {}
-    for b in built_leaders:
-        board = str((b.get("row") or {}).get("board") or "未归属")
+
+    def _inject_sector_judgment(b: dict, sa: dict | None) -> None:
         # 板块判定行注入幂等（先剔陈旧行），冻结档亦刷新：冻结保护的是原始语料行，
         # 板块判定是派生判答行（T−1 题材结构，非未来信息）；晨间无板块档致冻结
         # 叙事缺该行，重跑补入；状态随当前板块档在场与否重判（与冻结无关）。
-        _sa = sector_answers.get(board) or {}
+        _sa = sa or {}
         _d = _sa.get("theme_speculation_depth") or {}
         _c = _sa.get("theme_continuation") or {}
         b["sectorJudgmentSnapshot"] = {
             "depth": _d.get("choice"), "depthConfidence": _d.get("confidence"),
             "continuation": _c.get("choice"), "continuationConfidence": _c.get("confidence")}
-        line = sector_judgment_line(sector_answers.get(board))
+        line = sector_judgment_line(sa)
         if line:
             b["narrative"] = _inject_auction_sector_judgment(b["narrative"], line)
             b["sectorJudgmentState"] = "injected"
@@ -1655,17 +1692,18 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             b["sectorJudgmentState"] = "sector_missing"
         b["chars"] = len(b["narrative"])
         b["estimatedTokens"] = estimate_tokens(b["chars"])
-    _label_t0 = time.monotonic()
-    leader_results = _label_pool(db, col, date, built_leaders, sample_origin, doc_errors)
-    timings["leader_label_s"] = round(time.monotonic() - _label_t0, 2)
-    leader_ok_n = leader_dispatched_n = 0
-    for res in leader_results:
-        leader_dispatched_n += 1
-        ok, tk = res
-        ok_n += 1 if ok else 0
-        leader_ok_n += 1 if ok else 0
-        degraded_n += 0 if ok else 1
-        tokens += tk
+
+    pipeline = _label_pipeline(db, col, date, built_sectors, built_leaders,
+                               sample_origin, doc_errors,
+                               sector_answers=sector_answers,
+                               inject=_inject_sector_judgment)
+    ok_n = pipeline["okN"]
+    degraded_n = pipeline["degradedN"]
+    tokens = pipeline["tokens"]
+    leader_ok_n = pipeline["leaderOkN"]
+    leader_dispatched_n = pipeline["leaderDispatchedN"]
+    timings["sector_label_s"] = pipeline["sectorLabelS"]
+    timings["leader_label_s"] = pipeline["leaderLabelS"]
     timings["total_s"] = round(time.monotonic() - _t0, 2)
     # C 冻结落档（首跑即冻结，2026-11-19 裁决 D3）：成功执行后写；冻结命中重试/
     # 单股重跑（codes）/force 均不覆写（单写者=label run 全日跑，§1.2-1）。

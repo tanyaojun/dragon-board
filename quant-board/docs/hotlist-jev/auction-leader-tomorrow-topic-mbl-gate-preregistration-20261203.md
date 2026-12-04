@@ -159,6 +159,25 @@
 - 实弹：下一交易日晨跑 `--dry-run` 预览被剔名单 → `--confirm-budget` 逐字核对
   `selection.mblGate`、明天行/来源行/锚行、被剔行清单可见、手动豁免成立。
 
+## 9. 二次裁决（2026-12-04）：门禁口径从 MBL 竞价池改为试盘池
+
+12-03 初版上线首日实弹发现：量子科技题材映射锚带出的大盘蓝筹（联通/移动/电信等）
+每天必在 MBL 竞价列表（全市场竞价行情列表，12-04 共 483 只）有行情，全部过门被打标，
+但它们不在试盘池（竞价试盘订阅宇宙派生，12-04 冻结档 417 只）内、无试盘观测载荷。
+用户裁决：**不打标不进列表的同一逻辑收票到池口径——受门禁源入选股须「进入过当日
+试盘池」才投喂**，覆盖 12-03 初版 MBL 池定义。合同变更：
+
+- 池定义 = `kpl_auction_trial_frozen` 试盘冻结档派生行 ∪ 序列在库观测派生行
+  （`derive_trial_rows_from_series` 纯库读，冻结档未落库时覆盖 09:25 run 时点）；
+- 门禁前置 MBL 加等（`_MBL_GATE_WAIT_S`）随口径取消：试盘池不依赖 MBL 撮合后
+  终值帧落库；
+- 披露键 `selection.mblGate` → `selection.trialGate`；skip 语义
+  `trial_gate_unverifiable` / `trial_gate_excluded_all`；
+- 被剔股不进列表（同日裁决，见 §5/§6）；手动源豁免、fail-closed 重试自愈不变；
+- 实测：12-04 明天源打标面 41→29（12 只蓝筹题材锚股退出）。
+
+模块 `auction_mbl_gate.py` → `auction_trial_gate.py`（git mv）。
+
 ## 8. 失败模式表（fail-visible 全覆盖）
 
 | 失败 | 行为 |

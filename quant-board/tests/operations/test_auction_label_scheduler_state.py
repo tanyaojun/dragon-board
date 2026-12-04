@@ -243,13 +243,16 @@ def test_matched_gate_slot_constants_contract():
 
 
 def test_mbl_frozen_floor_contract():
-    """MBL 冻结下界两侧合同：≥ 撮合后逐股公布完成实测上界（更早=盘前虚拟态
-    入档风险），≤ 上界 + 10s 余量（过晚则审计档滞后、join 预算内更难赶上）。
-    实测上界 = 2026-11-19 净额最晚股 09:25:50 到齐（额/换手 ~09:25:13 起分批）。"""
-    h, m, s = (int(x) for x in L._MBL_FROZEN_FLOOR_HM.split(":"))
-    floor_s = h * 3600 + m * 60 + s
+    """冻结下界槽时点两侧合同（审计直采已移交采集器 09:26 槽）：
+    ≥ 撮合后逐股公布完成实测上界（更早=盘前虚拟态入档风险），≤ 上界 + 10s 余量
+    （过晚则审计档滞后）。实测上界 = 2026-11-19 净额最晚股 09:25:50 到齐
+    （额/换手 ~09:25:13 起分批）。"""
+    audit_s = (S._AUCTION_BIDDING_AUDIT_AT.hour * 3600
+               + S._AUCTION_BIDDING_AUDIT_AT.minute * 60
+               + S._AUCTION_BIDDING_AUDIT_AT.second)
     pub_done_ub_s = 9 * 3600 + 25 * 60 + 50
-    assert pub_done_ub_s <= floor_s <= pub_done_ub_s + 10
+    assert pub_done_ub_s <= audit_s <= pub_done_ub_s + 10
+    assert S._AUCTION_BIDDING_AUDIT_STOP_AT == datetime.time(9, 30)   # 09:30 后 col2/col3 变实时值
 
 
 # ── C：当日人群冻结 ──────────────────────────────────────────────────────────
@@ -530,3 +533,27 @@ def test_attempt_history_abandoned_also_recorded(state_db):
     assert doc["abandonedWindow"] is True
     assert len(doc["attemptHistory"]) == 1
     assert doc["attemptHistory"][0]["result"]["state"] == "abandoned_window"
+
+
+def test_jiuyan_loop_sleep_honors_second_offset_slots():
+    """调度循环睡眠：秒偏移槽（竞价龙头 09:25:20）前的最后一轮睡到槽时点而非整分钟，
+    槽的秒偏移不被 60s 轮询吞掉；无秒级槽时按分钟边界对齐，上限 60s 下限 1s。"""
+    def d(h, m, s=0, us=0):
+        return datetime.datetime(2026, 12, 4, h, m, s, us, tzinfo=S.TZ_SHANGHAI)
+
+    # 09:24:19 起的一轮：下一分钟边界 09:25:00 早于槽时点 → 睡到 09:25:00
+    assert S.jiuyan_loop_sleep_s(d(9, 24, 19)) == pytest.approx(41.5)
+    # 09:25:00 整：最近的唤醒目标=槽 09:25:20（+0.5s 余量）
+    assert S.jiuyan_loop_sleep_s(d(9, 25, 0)) == pytest.approx(20.5)
+    # 09:25:10 → 距槽 10s
+    assert S.jiuyan_loop_sleep_s(d(9, 25, 10)) == pytest.approx(10.5)
+    # 龙头槽时点已过 → 下一秒级槽=闸门槽 09:25:35
+    assert S.jiuyan_loop_sleep_s(d(9, 25, 20)) == pytest.approx(15.5)
+    assert S.jiuyan_loop_sleep_s(d(9, 25, 34)) == pytest.approx(1.5)
+    # 两秒级槽均已过 → 回到下一分钟边界
+    assert S.jiuyan_loop_sleep_s(d(9, 25, 35)) == pytest.approx(25.5)
+    assert S.jiuyan_loop_sleep_s(d(9, 25, 59, 900000)) == 1.0   # 下限 1s
+    # 远离秒级槽的时段：恒为到下一分钟边界，上限 60s
+    assert S.jiuyan_loop_sleep_s(d(14, 3, 0)) == 60.0                      # 上限 60s
+    assert S.jiuyan_loop_sleep_s(d(14, 3, 1)) == pytest.approx(59.5)
+    assert S.jiuyan_loop_sleep_s(d(14, 3, 59, 900000)) == 1.0

@@ -747,6 +747,40 @@ def run_auction_matched_gate_once(today: str | None = None) -> dict[str, Any]:
                 "error": f"{type(exc).__name__}: {exc}"}
 
 
+def run_auction_bidding_audit_once(today: str | None = None) -> dict[str, Any]:
+    """竞价列表冻结下界档直采槽（09:26:00，advisory 零 token；原打标链 MBL 审计
+    线程移出，run 不等待不采集——join 预算取消裁决，归档单写者改本槽）。
+
+    下界依据：撮合后逐股公布完成实测上界 09:25:50 + 10s 余量（2026-11-19
+    kpl_auction_matched 净额最晚股到齐时刻，额/换手 ~09:25:13 起分批）；更早帧
+    仍盘前虚拟态（如 series 09:24:51 帧 75 行 vs 冻结 89 行），下界前不归档盘前态。
+    幂等：当日 raw 档已为撮合后快照（fetchedAt ≥ 09:25 同日）→ 零外呼跳过；
+    非交易日/窗外由调用方槽门控；失败由调用方在 09:26–09:30 窗内逐分钟重试
+    （≤4 次，同原打标链 90s×3 重试预算）。"""
+    today = today or datetime.now(_TZ).strftime("%Y-%m-%d")
+    try:
+        db = repository_factory.get_runtime_mongodb_database()
+        from backend.operations.auction_bidding_direct import (
+            COLLECTION_MBL_RAW, collect_auction_bidding_direct)
+        doc = db[COLLECTION_MBL_RAW].find_one(
+            {"_id": today}, {"fetchedAt": 1, "state": 1}) or {}
+        fetched_at = str(doc.get("fetchedAt") or "")
+        # 幂等仅认撮合后完好档：partial/non-ok 档（部分页签失败）不算已冻结，
+        # 继续窗内重采覆写（与 matched 投影拒收非 ok 档同口径）
+        if fetched_at >= f"{today}T09:25" and doc.get("state") == "ok":   # 同日 ISO 字典序可比
+            return {"ok": True, "date": today, "state": "already_frozen",
+                    "fetchedAt": fetched_at}
+        r = collect_auction_bidding_direct(db, today)
+        return {"ok": r.get("state") == "ok", "date": today, "slot": "audit",
+                "state": r.get("state"), "n_rows": r.get("n_rows"),
+                "pages": r.get("pages"), "truncated": r.get("truncated"),
+                "persistState": r.get("persistState"),
+                "message": r.get("message")}
+    except Exception as exc:  # noqa: BLE001 — advisory 步，失败结构化返回
+        return {"ok": False, "date": today, "slot": "audit",
+                "error": f"{type(exc).__name__}: {exc}"}
+
+
 def run_auction_matched_once(today: str | None = None, *,
                              upgrade_gate: bool = False) -> dict[str, Any]:
     """竞价撮合终值采集（09:26 早盘槽，零 token；常态投影零外呼）。

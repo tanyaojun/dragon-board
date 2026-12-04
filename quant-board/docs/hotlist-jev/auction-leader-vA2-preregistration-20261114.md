@@ -93,6 +93,14 @@ sealed_n(b) = |{ s ∈ b.stocks : ¬zhaban(s) ∧ ¬excluded(s) }|   # jiuyan_bo
   11-14 当日 roster = 推送 7 ∪ T−1(11-13) 龙 15（重叠 1）= **21 股**；「其他」行政桶
   剔除后典型 **≈30 调用/日，峰值 ≤45**（vA1 典型 14–20）。tokens 上限仍以
   `estimate_tokens` 干跑估算写入挂链日志；`--max-leaders` 截断护栏沿用。
+  派发限流依据（2026-12-04 同日第二轮）：typesafe 官方限流=组织级
+  **100k tokens/s + 80 requests/s**（docs.typesafe.ai/models §Rate limits +
+  help center《Do you offer higher rate limits?》，实际值以组织 console 为准，
+  更高限额走预付申请）。派发并发默认 12（上限 16）：单发 state+questions
+  ≈6k tok、单发延迟 ≈1.4s → 并发 12 峰值占用 ≈50k tok/s、≈9 req/s，余量
+  充足不触发 429；429 由 jev 客户端既有退避承接（JEV_RETRY_DELAYS）。
+  板块→个股流水线化：判答依赖序以板为粒度保留（涉入个股等该板判答回填
+  注入再派发；无板块档个股即时派发），板块相不再整相等待。
 - 外部取数：直播晨间 1 次/日（st=100）不变；**jiuyan 源零新增外呼源**——
   `jiuyan_board_info`/`jiuyan_board_dragons` 全为库内读（jiuyan_action T−1 final +
   snapshot_frames T−1 15:00 THS 池）；回封补证走既有 `_daily_bars`：**本地 vipdoc 优先**，

@@ -1180,11 +1180,11 @@ def test_row_of_malformed_model_answers_degraded_no_crash():
 
 def test_get_excluded_rows_and_count(client):
     """MBL 门禁被剔股（2026-12-04 裁决：不打标不进列表）：不出行，仅计数披露
-    nodeFilter.excludedRows；逐股明细仍在 selection.mblGate 结构化披露。"""
+    nodeFilter.excludedRows；逐股明细仍在 selection.trialGate 结构化披露。"""
     c, db = client
     db["hotlist_jev_auction_leader_selections"].docs[DATE] = {
         "_id": DATE, "frozenAt": f"{DATE}T09:26:10+08:00",
-        "selection": {"unionN": 1, "mblGate": {
+        "selection": {"unionN": 1, "trialGate": {
             "state": "ok", "poolN": 1, "seriesFrameN": 2, "frozen": True,
             "reasons": [], "keptN": 1, "excludedN": 1,
             "excluded": [{"code": "600999", "name": "池外股", "board": "机器人",
@@ -1197,5 +1197,5 @@ def test_get_excluded_rows_and_count(client):
     assert "600999" not in rows, "被剔股不进列表（不打标不进列表，2026-12-04 裁决）"
     assert doc["nodeFilter"]["excludedRows"] == 1, "被剔股计数披露不缺"
     assert rows["600100"].get("status") != "excluded"
-    # selection 披露块透出 mblGate（逐股被剔明细审计可见）
-    assert doc["selection"]["mblGate"]["excludedN"] == 1
+    # selection 披露块透出 trialGate（逐股被剔明细审计可见）
+    assert doc["selection"]["trialGate"]["excludedN"] == 1

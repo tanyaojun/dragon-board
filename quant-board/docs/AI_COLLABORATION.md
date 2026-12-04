@@ -465,12 +465,34 @@ v3 + 审计 `2026-09-30-emotion-score-audit.md` + 校准 `2026-09-30-emotion-sco
   事件日语义（库读裁定）：`day`=报纸期号（期 T 收录 [T ~15:00, T+1 09:26) 发布），
   交易日 T 盘前消费 `day ∈ [前一交易日, T]`（`events_for_trading_day` 纯函数）。第 4 源
   `tomorrow_topic`（徽章「明」，登记序第 4）纯库读展开锚；`SelectionSource` 增
-  `mbl_gated` 字段（直播/机会/明天 True，手动豁免）。MBL 门禁 `auction_mbl_gate.py`：
-  池 = `kpl_mbl_series` 帧并集 ∪ `kpl_morning_bidding_raw` 冻结档；受门禁源未入池 → 剔除
-  不投喂（逐股披露在 `selection.mblGate.excluded` 结构化字段；2026-12-04 裁决
+  `mbl_gated` 字段（直播/机会/明天 True，手动豁免）。门禁（2026-12-04 二次裁决，
+  覆盖 12-03 初版 MBL 池口径）`auction_trial_gate.py`：池 = 试盘冻结档
+  （`kpl_auction_trial_frozen`）∪ 序列在库观测派生行；受门禁源未入试盘池 → 剔除
+  不投喂（逐股披露在 `selection.trialGate.excluded` 结构化字段；同日裁决
   被剔股不进列表、仅 `nodeFilter.excludedRows` 计数）；池不可得 →
-  `mbl_unverifiable` skip 重试自愈；冻结后移至门禁之后 + `_MBL_GATE_WAIT_S=25s` 有界加等
-  （join 预算到期时冻结线程常态未落库）。AMMO `2026-12-04a`（明天行+口径桥明天炒什么题材轨，
-  题面 hash 不动）。合同唯一来源：预登记
+  `trial_gate_unverifiable` skip 重试自愈（MBL 加等已随口径取消）。AMMO
+  `2026-12-04a`（明天行+口径桥明天炒什么题材轨，题面 hash 不动）。合同唯一来源：预登记
   `docs/hotlist-jev/auction-leader-tomorrow-topic-mbl-gate-preregistration-20261203.md`
   + kpl-socket README §十七。
+- **竞价龙头晨跑时延三轮收口（2026-12-04）**：12-04 选股→打标完成 09:29:35（用户仅剩
+  ~25s）。生产库逐段解剖四根因：①`run_jiuyan_loop` 固定 60s 轮询吞掉 09:25:20 槽的秒
+  偏移（迟到 14–53s）②`day_leader_rows` TDX 日线逐股串行建连（25–48s）③竞昨比原料
+  腾讯日K 每请求新建连接（60 只 89s）④逐股重读全量竞价序列档（构建 18s）。修复：
+  调度循环睡到最近分钟边界或秒级槽时点；竞昨比原料进程级长连接客户端（连接级失败
+  重建重试一次、超时不重试）；`tdx_daily_bars.prefetch_daily_bars` 首档 4 线程预热
+  （消费方同步受益）；`auction_leader_label` 竞价序列档一轮一读 + `_build_pool`
+  叙事构建 4 线程。题集/叙事/外呼请求数/并发上限零变更。投影完成 ≈09:26:15–09:26:30
+  （同日第三轮修正：门禁无等待后剩余等待=MBL 审计源 join 预算上限 ≈09:26:05，
+  服务竞价三字段权威投影；试盘冻结档落库非 run 关键路径）。病案/实测/遗留见
+  `docs/hotlist-jev/auction-leader-label-latency-optimization-20261124.md` §9。
+- **竞价龙头第四轮：取消 MBL 审计 join 预算（2026-12-04 用户裁决）**：run 内
+  MBL 审计线程整体移除（不等待不采集），归档单写者改采集器 09:26:00 审计槽
+  （`run_auction_bidding_audit_once`：撮合后快照在场零外呼、失败 09:26–09:30
+  逐分钟重试）。投影完成 ≈09:26:0x–09:26:20；叙事三字段在 raw 档落库前用序列
+  过程值（来源留痕，盘后 rebuild 读归档权威值）。
+- **竞价龙头派发第二轮：并发 12 + 板块→个股流水线（2026-12-04 同日）**：typesafe
+  官方限流=组织级 100k tok/s + 80 req/s（docs.typesafe.ai/models），据此派发并发
+  默认 4→12（上限 16，峰值 ≈50k tok/s 不触发 429）；`_label_pool` 淘汰改
+  `_label_pipeline` 单池流水线：板块档先派、涉入个股等该板判答回填注入再派发、
+  无板块档个股即时派发（判答依赖序以板为粒度保留）。个股相 21s→≈7s、板块相
+  等待省 ≈5s。频控预算台账同步 vA2 预登记 §6。

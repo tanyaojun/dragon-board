@@ -92,6 +92,8 @@ class SnapshotCollectorScheduler:
         self._auction_leader_last: dict[str, Any] | None = None
         self._auction_matched_last: dict[str, Any] | None = None
         self._auction_matched_gate_last: dict[str, Any] | None = None
+        # 竞价列表冻结下界档审计槽（原打标链 MBL 审计线程移出，用户裁决）
+        self._auction_bidding_audit_last: dict[str, Any] | None = None
         # 盘初确认观测面（2026-11-21 用户裁决 3；三槽最近一次结果）；
         # 独立定时循环 task（2026-11-21 用户裁决：后续项 5 串行解耦，评审 P2-4 关闭）
         self._auction_open_check_last: dict[str, Any] | None = None
@@ -182,6 +184,7 @@ class SnapshotCollectorScheduler:
             "auctionLeader": self._auction_leader_last,
             "auctionMatched": self._auction_matched_last,
             "auctionMatchedGate": self._auction_matched_gate_last,
+            "auctionBiddingAudit": self._auction_bidding_audit_last,
             "auctionOpenCheck": self._auction_open_check_last,
         }
 
@@ -623,6 +626,28 @@ _AUCTION_MATCHED_MORNING_AT = datetime.time(9, 26)
 # 仍盘前虚拟态）；无撮合后帧→直采兜底 ≤1 发（同参数无新源，预算 fix-plan §11）。
 # 09:26 早盘槽随后 raw 冻结下界档零外呼升级（upgrade_gate）。
 _AUCTION_MATCHED_GATE_AT = datetime.time(9, 25, 35)
+# 竞价列表冻结下界档审计槽（原打标链 MBL 审计线程移出，run 不等待不采集，
+# 归档单写者=本槽）：09:26:00 = 撮合后逐股公布完成实测上界 09:25:50 + 10s 余量。
+# 幂等：当日撮合后快照在场零外呼；失败 09:26–09:30 窗内逐分钟重试（≤4 次，
+# 同原打标链重试预算），窗外/非交易日静默（endpooint 09:30 后 col2/col3 变实时值，
+# 不再适作开盘口径归档）。
+_AUCTION_BIDDING_AUDIT_AT = datetime.time(9, 26)
+_AUCTION_BIDDING_AUDIT_STOP_AT = datetime.time(9, 30)
+# jiuyan 调度循环睡眠上界 60s：槽时点粒度为分钟，另有秒偏移槽（上两常量）；
+# 每轮睡到最近的分钟边界或秒级槽时点，槽的秒偏移被如实遵守。
+_JIUYAN_LOOP_MAX_SLEEP_S = 60.0
+_JIUYAN_SECOND_SLOTS = (_AUCTION_LEADER_LABEL_AT, _AUCTION_MATCHED_GATE_AT)
+
+
+def jiuyan_loop_sleep_s(now: datetime.datetime) -> float:
+    """调度循环本轮睡眠秒数：至最近的分钟边界或当日未到的秒级槽时点（+0.5s 余量），
+    上限 60s、下限 1s。"""
+    nxt = (now + datetime.timedelta(minutes=1)).replace(second=0, microsecond=0)
+    for t in _JIUYAN_SECOND_SLOTS:
+        at = now.replace(hour=t.hour, minute=t.minute, second=t.second, microsecond=0)
+        if at > now:
+            nxt = min(nxt, at)
+    return max(1.0, min(_JIUYAN_LOOP_MAX_SLEEP_S, (nxt - now).total_seconds() + 0.5))
 # 盘初 60s 确认观测面三槽（2026-11-21 用户裁决 3：腾讯批量 3 发轮询，预算登记
 # 见 auction_open_check 头注）：09:25-09:30 撤单盲区观测——roster 出榜股
 # 盘初 60s 现价/买一/开盘价，确认结论首版只落库披露不改写选股结果。
@@ -858,7 +883,8 @@ async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
     2026-11-03 用户裁决：午盘只采名单（落 `jiuyan_action` 供盘中读口），不投喂不打标；
     投喂打标统一在 17:00 盘后链 `jiuyanLabel` 步全量执行（单日每股一次幂等保留）。
 
-    与主采集循环互不阻塞（collect 走 asyncio.to_thread）。60s 轮询足够（时点粒度=分钟）。
+    与主采集循环互不阻塞（collect 走 asyncio.to_thread）。轮询间隔 ≤60s：分钟粒度槽
+    按分钟边界对齐，秒偏移槽（竞价龙头 09:25:20 / 终值闸门 09:25:35）按时点对齐。
     """
     from backend.snapshot_collector.trading_calendar import trading_date_from_ts
 
@@ -952,6 +978,24 @@ async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
                         logger.info("auction matched gate %s: %s", trading_date,
                                     json.dumps(mtg_result, ensure_ascii=False,
                                                default=str)[:300])
+                # 竞价列表冻结下界档审计槽（09:26:00，advisory 零 token；原打标链
+                # MBL 审计线程移出，run 不等待不采集，归档单写者=本槽）：
+                # 幂等（当日撮合后快照在场零外呼）；失败窗内逐分钟重试至 09:30。
+                if (_AUCTION_BIDDING_AUDIT_AT <= now.time()
+                        < _AUCTION_BIDDING_AUDIT_STOP_AT):
+                    aba_key = "auction_bidding_audit"
+                    if aba_key not in state["done"]:
+                        from backend.operations.schedule import (
+                            run_auction_bidding_audit_once)
+                        aba_result = await asyncio.to_thread(
+                            run_auction_bidding_audit_once, trading_date)
+                        if aba_result.get("ok"):
+                            state["done"].add(aba_key)
+                        sched._auction_bidding_audit_last = {
+                            **aba_result, "at": now.isoformat(timespec="seconds")}
+                        logger.info("auction bidding audit %s: %s", trading_date,
+                                    json.dumps(aba_result, ensure_ascii=False,
+                                               default=str)[:300])
                 # 竞价撮合终值早盘槽（MBL 撮合后快照，2026-11-20 用户裁决，09:26，advisory）；
                 # 重启补跑安全：run 内已有完好档跳过零外呼（doc 存在性幂等）；
                 # upgrade_gate：闸门帧投影档 → raw 冻结下界档零外呼升级覆写。
@@ -1040,7 +1084,7 @@ async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
                     logger.info("theme leader lhb backfill %s %s: %s", bf_slot, trading_date,
                                 json.dumps(bf_result, ensure_ascii=False, default=str)[:300])
                     break
-            await asyncio.sleep(60)
+            await asyncio.sleep(jiuyan_loop_sleep_s(datetime.datetime.now(TZ_SHANGHAI)))
         except asyncio.CancelledError:
             raise
         except Exception:

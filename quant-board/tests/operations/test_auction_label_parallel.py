@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
-"""竞价龙头并行取数相测试（2026-11-19 用户裁决 1+2，预登记增补三）。
+"""竞价龙头并行取数相测试。
 
-锁定口径：槽位 09:25:20；MBL 审计线程/T-1 DB bundle 线程入口即启动（先于 roster）；
-dry-run 零 MBL 线程零外呼；MBL join 受 40s 预算约束，超时 parallel_pending 披露；
-worker 失败 fail-visible 不阻断；timings 逐相耗时进返回态。零真实 jev/零网络。
+锁定口径：槽位 09:25:20；T-1 DB bundle 线程入口即启动（先于 roster）；run 无
+MBL 审计线程（直采归档归采集器 09:26 槽），corpusState.mblState=collector_slot
+静态披露；worker 失败 fail-visible 不阻断；timings 逐相耗时进返回态。
+零真实 jev/零网络。
 """
 from __future__ import annotations
 
 import datetime
+import functools
 import importlib.util
 import sys
 import time
@@ -30,11 +32,9 @@ DATE = _T.DATE
 @pytest.fixture()
 def env(monkeypatch):
     db, calls = _T.env.__wrapped__(monkeypatch)
-    # 并行相专项：窗内 + MBL/腾讯假件（防墙钟真连上游）
+    # 并行相专项：窗内 + 腾讯假件（防墙钟真连上游）；MBL 审计直采已移交采集器槽，
+    # run 无审计线程，无需 MBL 假件
     monkeypatch.setattr(L, "_in_auction_window", lambda: True)
-    monkeypatch.setattr(L, "_sleep_until_mbl_floor", lambda: None)
-    monkeypatch.setattr(L, "collect_auction_bidding_direct",
-                        lambda db, date: {"state": "ok", "n_rows": 1})
     monkeypatch.setattr(L, "get_auction_snapshot_tencent",
                         lambda codes: {"ok": True, "items": {}, "missing": list(codes)})
     return db, calls
@@ -44,22 +44,6 @@ def test_slot_moved_to_092520():
     from backend.snapshot_collector import scheduler as S
     assert S._AUCTION_LEADER_LABEL_AT == datetime.time(9, 25, 20)
     assert S._AUCTION_LEADER_MAX_ATTEMPTS == 3
-
-
-def test_mbl_worker_ok_and_fail_visible(monkeypatch):
-    monkeypatch.setattr(L, "_sleep_until_mbl_floor", lambda: None)
-    holder: dict = {}
-    monkeypatch.setattr(L, "collect_auction_bidding_direct",
-                        lambda db, date: {"state": "ok", "n_rows": 2})
-    L._mbl_audit_worker(None, DATE, holder)
-    assert holder["state"] == {"state": "ok", "n_rows": 2}
-
-    def boom(db, date):
-        raise ValueError("upstream down")
-    monkeypatch.setattr(L, "collect_auction_bidding_direct", boom)
-    holder = {}
-    L._mbl_audit_worker(None, DATE, holder)
-    assert holder["state"]["state"].startswith("fetch_failed:")
 
 
 def test_basis_worker_ok_and_fail_visible(monkeypatch):
@@ -86,6 +70,8 @@ def test_bundle_keys_and_error_path(monkeypatch):
     monkeypatch.setattr(L, "sealed_and_info", lambda db, d: ({"600000"}, {}, "m"))
     monkeypatch.setattr(L, "jiuyan_streak_map", lambda db, d: {"600000": 2})
     monkeypatch.setattr(L, "fetch_daban_lanes", lambda db, d: {"bid": {}})
+    monkeypatch.setattr(L, "collect_lhb_facts",
+                        lambda d: {"ok": True, "stocks": [], "groups": []})
     holder: dict = {}
     L._prev_context_bundle(None, DATE, ["2026-11-11", "2026-11-12"], "ds", holder)
     assert holder["bctx"] == {"ctx": "2026-11-12"}
@@ -94,6 +80,7 @@ def test_bundle_keys_and_error_path(monkeypatch):
     assert holder["prev_cross"]["state"] == "ok"
     assert holder["streak_map"] == {"600000": 2}
     assert holder["lanes"] == {"bid": {}}
+    assert holder["lhb_facts"]["ok"] is True          # T−1 龙虎榜事实随 bundle 取回
     assert "error" not in holder
 
     def boom(db, d):
@@ -103,18 +90,35 @@ def test_bundle_keys_and_error_path(monkeypatch):
     L._prev_context_bundle(None, DATE, ["2026-11-12"], "ds", holder)
     assert holder["error"].startswith("prev_context_bundle_failed:")
 
+    # 无 T−1（prev_dates 空）：不发龙虎榜外呼、不产 lhb_facts 键
+    def forbidden(date):
+        raise AssertionError("无 T−1 不得外呼龙虎榜")
+    monkeypatch.setattr(L, "collect_lhb_facts", forbidden)
+    holder = {}
+    L._prev_context_bundle(None, DATE, [], "ds", holder)
+    assert "lhb_facts" not in holder
+
+    # 龙虎榜外呼失败：结构化降级不抛、不阻断 bundle
+    def lhb_down(date):
+        raise RuntimeError("kpl down")
+    monkeypatch.setattr(L, "collect_lhb_facts", lhb_down)
+    holder = {}
+    L._prev_context_bundle(None, DATE, ["2026-11-12"], "ds", holder)
+    assert holder["lhb_facts"]["degraded"] is True
+    assert holder["lhb_facts"]["reason"].startswith("fetch_failed:")
+
 
 def test_parallel_threads_start_before_roster(env, monkeypatch):
+    """并行取数相合同：T-1 bundle 线程先于 roster 进入；run 无 MBL 审计线程
+    （直采移交采集器槽），corpusState.mblState=collector_slot 静态披露。"""
     db, calls = env
     import threading
     events: list[str] = []
-    ev_mbl, ev_ctx = threading.Event(), threading.Event()
-    real_mbl, real_ctx, real_roster = L._mbl_audit_worker, L._prev_context_bundle, L.roster_for
+    ev_ctx = threading.Event()
+    real_ctx, real_roster = L._prev_context_bundle, L.roster_for
 
-    def mbl(db_, date, holder):
-        events.append("mbl_start")
-        ev_mbl.set()
-        real_mbl(db_, date, holder)
+    def forbidden_direct(db_, date_):
+        raise AssertionError("run 不再直采 MBL 审计源（归档归采集器槽）")
 
     def ctx(db_, date, prev_dates, ds, holder):
         events.append("ctx_start")
@@ -122,58 +126,26 @@ def test_parallel_threads_start_before_roster(env, monkeypatch):
         real_ctx(db_, date, prev_dates, ds, holder)
 
     def roster(db_, date, fetch_missing=True):
-        # 线程启动不等于已运行：roster 前两线程必须已进入（Event 同步，防调度 race）
-        assert ev_mbl.wait(3), "MBL 线程未先于 roster 进入"
+        # 线程启动不等于已运行：roster 前线程必须已进入（Event 同步，防调度 race）
         assert ev_ctx.wait(3), "bundle 线程未先于 roster 进入"
         events.append("roster")
         return real_roster(db_, date, fetch_missing=fetch_missing)
 
-    monkeypatch.setattr(L, "_mbl_audit_worker", mbl)
+    import backend.operations.auction_bidding_direct as ABD
+    monkeypatch.setattr(ABD, "collect_auction_bidding_direct", forbidden_direct)
     monkeypatch.setattr(L, "_prev_context_bundle", ctx)
     monkeypatch.setattr(L, "roster_for", roster)
     res = L.run(DATE, confirm_budget=True)
     assert res["ok"], res
-    assert events.index("mbl_start") < events.index("roster")
     assert events.index("ctx_start") < events.index("roster")
     for k in ("roster_s", "prev_ctx_wait_s", "tencent_s", "basis_wait_s",
-              "mbl_wait_s", "derive_s", "total_s"):
+              "derive_s", "total_s"):
         assert k in res["timings"], res["timings"]
-    # MBL 审计态进 doc corpusState（窗内假件 ok）
-    assert any(((d.get("corpusState") or {}).get("mblState") or {}).get("state") == "ok"
-               for d in db[L.COLLECTION].docs.values())
-
-
-def test_mbl_join_budget_parallel_pending(env, monkeypatch):
-    db, calls = env
-    monkeypatch.setattr(L, "_RUN_BUDGET_S", 0.0)
-    # 门禁前置有界等待随夹具收紧（超时后仍无冻结档 → parallel_pending 披露）
-    monkeypatch.setattr(L, "_MBL_GATE_WAIT_S", 0.05)
-
-    def slow_mbl(db_, date, holder):
-        time.sleep(0.3)
-        holder["state"] = {"state": "ok", "n_rows": 1}
-    monkeypatch.setattr(L, "_mbl_audit_worker", slow_mbl)
-    res = L.run(DATE, confirm_budget=True)
-    assert res["ok"], res
-    assert res["timings"]["mbl_wait_s"] < 0.2   # 预算 0 → 不等审计源
-    assert res["timings"]["mbl_gate_wait_s"] < 0.2   # 门禁前置加等同样有界
+    assert "mbl_wait_s" not in res["timings"]   # join 预算取消，无等待相
+    # 审计源归属静态披露进 doc corpusState
     assert any(((d.get("corpusState") or {}).get("mblState") or {}).get("state")
-               == "parallel_pending"
+               == "collector_slot"
                for d in db[L.COLLECTION].docs.values())
-
-
-def test_mbl_gate_wait_lets_frozen_archive_land(env, monkeypatch):
-    """门禁前置加等窗口内冻结线程完成 → mblState 收敛 ok（终值帧入池）。"""
-    db, calls = env
-    monkeypatch.setattr(L, "_RUN_BUDGET_S", 0.0)
-
-    def quick_mbl(db_, date, holder):
-        holder["state"] = {"state": "ok", "n_rows": 1}
-    monkeypatch.setattr(L, "_mbl_audit_worker", quick_mbl)
-    res = L.run(DATE, confirm_budget=True)
-    assert res["ok"], res
-    assert any(((d.get("corpusState") or {}).get("mblState") or {}).get("state")
-               == "ok" for d in db[L.COLLECTION].docs.values())
 
 
 def test_selection_absent_early_return_has_total_s(env, monkeypatch):
@@ -186,14 +158,109 @@ def test_selection_absent_early_return_has_total_s(env, monkeypatch):
     assert res["timings"]["total_s"] >= 0, "早退路径也报全程耗时（review nit）"
 
 
-def test_dry_run_no_mbl_thread(env, monkeypatch):
+def test_run_never_collects_bidding_direct(env, monkeypatch):
+    """run 零 MBL 直采（含窗内 live/dry-run）：归档单写者=采集器审计槽，
+    run 误采会与槽双写竞态（单写者纪律）。"""
     db, calls = env
+    import backend.operations.auction_bidding_direct as ABD
 
     def forbidden(*a, **k):
-        raise AssertionError("dry-run 不得启动 MBL 采集线程")
-    monkeypatch.setattr(L, "_mbl_audit_worker", forbidden)
-    res = L.run(DATE, dry_run=True)
-    assert res["ok"] and res["dryRun"]
-    assert calls == []
-    assert db[L.COLLECTION].docs == {}
-    assert "mbl_wait_s" not in res["timings"]
+        raise AssertionError("run 不再直采 MBL 审计源")
+    monkeypatch.setattr(ABD, "collect_auction_bidding_direct", forbidden)
+    monkeypatch.setattr(ABD, "fetch_morning_bidding_list", forbidden)
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"] and "mbl_wait_s" not in res["timings"]
+    n_calls, n_docs = len(calls), len(db[L.COLLECTION].docs)
+    res2 = L.run(DATE, dry_run=True)
+    assert res2["ok"] and res2["dryRun"]
+    assert len(calls) == n_calls and len(db[L.COLLECTION].docs) == n_docs
+
+
+def test_series_facts_loaded_once_per_run(env, monkeypatch):
+    """当日竞价序列逐股事实一轮内只读一次：逐股叙事共用同一快照（不再每股重读
+    全量序列档）；缺席态照样逐股落 corpusState.seriesState。"""
+    db, calls = env
+    push = db["kpl_live_daily"].docs[DATE]["auctionPush"]
+    push["stocks"] = push["stocks"] + [{"code": "603136", "name": "中重科技二",
+                                        "pct": 2.0, "board": "机器人",
+                                        "boardRaw": "机器人"}]
+    loads: list[str] = []
+    real = L.load_series_facts
+
+    def counting(db_, date):
+        loads.append(date)
+        return real(db_, date)
+
+    monkeypatch.setattr(L, "load_series_facts", counting)
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"], res
+    leaders = [d for d in db[L.COLLECTION].docs.values()
+               if d.get("docKind") == L.DOC_KIND_LEADER]
+    assert len(leaders) >= 2, "夹具需 ≥2 只个股才构成『共用』证明"
+    assert loads == [DATE]
+    assert all("seriesState" in (d.get("corpusState") or {}) for d in leaders)
+
+
+def test_bidding_series_line_with_shared_facts_states():
+    """共用快照下的逐股状态：无档/读失败=整行缺席且状态透出；在档出行；无该股=
+    stock_absent；快照已在手时不再触库。"""
+    class _NoDb:
+        def __getattr__(self, name):
+            raise AssertionError("共用快照时不得触库")
+
+    ts = 1798070700.0
+    facts = {"600001": {"first": {"ts": ts, "bidding_pct": 1.0, "zt_buy_amount": 1000.0},
+                        "max": None, "last": {"ts": ts, "bidding_pct": 2.0,
+                                              "zt_buy_amount": 2000.0}}}
+    st: dict = {}
+    assert L._bidding_series_line_for(_NoDb(), DATE, "600001", st, series=(facts, {"state": "ok"}))
+    assert st["state"] == "ok"
+    st = {}
+    assert L._bidding_series_line_for(_NoDb(), DATE, "999999", st,
+                                      series=(facts, {"state": "ok"})) is None
+    assert st["state"] == "stock_absent"
+    for state in ({"state": "no_series_archive"}, {"state": "series_read_failed:RuntimeError"}):
+        st = {}
+        assert L._bidding_series_line_for(_NoDb(), DATE, "600001", st,
+                                          series=(None, state)) is None
+        assert st == state
+
+
+def test_load_series_facts_fail_visible(monkeypatch):
+    import backend.services.kpl_daban_archiver as arch
+    monkeypatch.setattr(arch, "load_bidding_series", lambda db, date, **k: None)
+    assert L.load_series_facts(None, DATE) == (None, {"state": "no_series_archive"})
+
+    def boom(db, date, **k):
+        raise RuntimeError("cursor lost")
+    monkeypatch.setattr(arch, "load_bidding_series", boom)
+    assert L.load_series_facts(None, DATE) == (None, {"state": "series_read_failed:RuntimeError"})
+
+
+def test_build_pool_bounded_concurrency_order_and_exception():
+    """叙事构建有界并发：结果与任务同序、并发 ≤ _BUILD_CONCURRENCY；单任务运行 ≤1
+    时就地执行；任务异常原样上抛（与串行构建同语义）。"""
+    import threading
+    lock = threading.Lock()
+    live = {"n": 0, "peak": 0}
+
+    def job(i):
+        with lock:
+            live["n"] += 1
+            live["peak"] = max(live["peak"], live["n"])
+        time.sleep(0.05)
+        with lock:
+            live["n"] -= 1
+        return {"i": i}
+
+    n = L._BUILD_CONCURRENCY * 2 + 1
+    out = L._build_pool([functools.partial(job, i) for i in range(n)])
+    assert [o["i"] for o in out] == list(range(n))          # 同序
+    assert 1 < live["peak"] <= L._BUILD_CONCURRENCY         # 有界并发
+    assert L._build_pool([]) == []
+    assert L._build_pool([functools.partial(job, 7)]) == [{"i": 7}]   # 单任务就地执行
+
+    def boom():
+        raise ValueError("build failed")
+    with pytest.raises(ValueError):
+        L._build_pool([functools.partial(job, 1), boom, functools.partial(job, 2)])

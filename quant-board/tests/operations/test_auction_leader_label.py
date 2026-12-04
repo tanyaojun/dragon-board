@@ -131,22 +131,15 @@ def env(monkeypatch):
     monkeypatch.setattr(L, "_in_auction_window", lambda: False)
     monkeypatch.setattr(L, "get_daban_prev_day_basis",
                         lambda date, codes: {"basis": {}, "missing": list(codes)})
-    # MBL 审计线程离线化（review 2026-11-30 P2）：窗内用例仍走真线程生命周期
-    # （join/parallel_pending 语义），但地板睡眠与直采外呼不进测试（零网络纪律）；
-    # 审计采集专项用例自行覆盖还原
-    monkeypatch.setattr(L, "_sleep_until_mbl_floor", lambda: None)
-    monkeypatch.setattr(L, "collect_auction_bidding_direct",
-                        lambda db_, d: {"state": "skipped_offline_guard"})
-    # MBL 池门禁离线化（门禁专项用例自行还原真实现 + 种当日池档）：默认夹具无
-    # MBL 归档，真门禁会把全部 auto 人群判 unverifiable 全剔
+    # MBL 审计直采已移交采集器槽，run 无审计线程无直采（零网络纪律结构性成立）
+    # 试盘池门禁离线化（门禁专项用例自行还原真实现 + 种当日池档）：默认夹具无
+    # 试盘池归档，真门禁会把全部 auto 人群判 unverifiable 全剔
     def _gate_offline(rows, pool, gated_ids=None):
-        for r in rows:
-            r.setdefault("mblTabs", ["0"])
-        return rows, [], {"state": "ok", "poolN": len(rows), "seriesFrameN": 0,
-                          "frozen": True, "reasons": [], "keptN": len(rows),
+        return rows, [], {"state": "ok", "poolN": len(rows), "frozenPresent": True,
+                          "derivedRowN": 0, "reasons": [], "keptN": len(rows),
                           "excludedN": 0, "excluded": [],
                           "exemptSource": "manual_pick"}
-    monkeypatch.setattr(L, "apply_mbl_gate", _gate_offline)
+    monkeypatch.setattr(L, "apply_trial_gate", _gate_offline)
     monkeypatch.setattr(L.digest, "build_theme_evidence_block",
                         lambda *a, **k: {"text": "题材证据块：测试", "state": {},
                                          "events": [], "news": []})
@@ -1564,9 +1557,14 @@ def test_freeze_empty_roundtrip(env):
 
 # ── 派发并发/异常隔离（2026-11-24 延迟优化 + 用户裁决）──────────────────
 
-def test_label_pool_bounded_concurrency(env, monkeypatch):
-    """_label_pool 有界并发派发：默认并发下多 doc 同窗执行（并发不增 token
-    只压墙钟）；env=1 退回串行。"""
+def _mk_leader(code: str, board: str = "机器人") -> dict:
+    return {"docKind": L.DOC_KIND_LEADER, "row": {"code": code, "board": board},
+            "narrative": "\n".join(["龙序行", f"板块归属：{board}"]), "chars": 8}
+
+
+def test_label_pipeline_bounded_concurrency(env, monkeypatch):
+    """_label_pipeline 有界并发派发：多 doc 同窗执行（并发不增 token 只压墙钟）；
+    env=1 退回串行。"""
     import time as _t
     db, calls = env
     active = {"n": 0, "max": 0}
@@ -1580,9 +1578,14 @@ def test_label_pool_bounded_concurrency(env, monkeypatch):
 
     monkeypatch.setattr(L, "_label_one", fake_label)
     monkeypatch.setenv(L._LABEL_CONCURRENCY_ENV, "4")   # 专项用例自设覆盖夹具默认串行
-    items = [{"row": {"code": f"60010{i}"}} for i in range(4)]
-    r = L._label_pool(db, None, DATE, items, "backfill")
-    assert all(ok for ok, _ in r) and active["max"] >= 2
+    sectors = [{"docKind": L.DOC_KIND_SECTOR, "board": f"板{i}", "narrative": "x"}
+               for i in range(4)]
+    leaders = [_mk_leader(f"60010{i}") for i in range(4)]
+    r = L._label_pipeline(db, None, DATE, sectors, leaders, "backfill",
+                          sector_answers={}, inject=lambda b, sa: None)
+    assert r["okN"] == 8 and r["leaderOkN"] == 4 and r["leaderDispatchedN"] == 4
+    assert r["tokens"] == 8 and active["max"] >= 2
+    assert r["sectorLabelS"] > 0 and r["leaderLabelS"] > 0
     monkeypatch.setenv(L._LABEL_CONCURRENCY_ENV, "1")
     active2 = {"n": 0, "max": 0}
 
@@ -1593,12 +1596,13 @@ def test_label_pool_bounded_concurrency(env, monkeypatch):
         return True, 1
 
     monkeypatch.setattr(L, "_label_one", fake_label_serial)
-    L._label_pool(db, None, DATE, items, "backfill")
+    L._label_pipeline(db, None, DATE, sectors, leaders, "backfill",
+                      sector_answers={}, inject=lambda b, sa: None)
     assert active2["max"] == 1
 
 
-def test_label_pool_exception_isolated(env, monkeypatch, capsys):
-    """单 doc 派发异常不炸池（11-24 run1 崩溃教训）：该 doc degraded，其余照常。"""
+def test_label_pipeline_exception_isolated(env, monkeypatch, capsys):
+    """单 doc 派发异常不炸流水线（11-24 run1 崩溃教训）：该 doc degraded，其余照常。"""
     db, calls = env
 
     def fake_label(db_, col_, date_, b, **kw):
@@ -1607,19 +1611,73 @@ def test_label_pool_exception_isolated(env, monkeypatch, capsys):
         return True, 1
 
     monkeypatch.setattr(L, "_label_one", fake_label)
-    items = [{"row": {"code": c}} for c in ("600100", "600101", "600102")]
+    leaders = [_mk_leader(c) for c in ("600100", "600101", "600102")]
     errors: dict = {}
-    r = L._label_pool(db, None, DATE, items, "backfill", errors)
-    assert r == [(True, 1), (False, 0), (True, 1)]
+    r = L._label_pipeline(db, None, DATE, [], leaders, "backfill", errors,
+                          sector_answers={}, inject=lambda b, sa: None)
+    assert r["okN"] == 2 and r["degradedN"] == 1 and r["leaderOkN"] == 2
     assert "boom" in capsys.readouterr().err   # traceback 留痕 fail-visible
     # 异常身份进 errors（随 run 结果落 attemptHistory，不依赖 stderr，2026-11-25）
     assert errors == {"600101": "RuntimeError: boom"}
 
 
+def test_label_pipeline_dependency_order(env, monkeypatch):
+    """板块→个股判答依赖序（以板为粒度，判答注入先于派发）：
+    ① 板块档不涉入的个股（无板块档/未归属）不等板块相即时派发；
+    ② 涉入个股等该板块判答 ok 后携判答行派发（sectorJudgmentState=injected）；
+    ③ 板块档非 ok → 该板个股 sector_missing 剖行，不占坑不等。"""
+    import time as _t
+    db, calls = env
+    order: list[str] = []
+
+    def fake_label(db_, col_, date_, b, **kw):
+        order.append(((b.get("row") or {}).get("code") or b.get("board"),
+                      b.get("sectorJudgmentState"),
+                      "板块判定：" in b["narrative"]))
+        if b.get("docKind") == L.DOC_KIND_SECTOR:
+            _t.sleep(0.1)   # 板块慢 → 即时组个股先行派发的时窗可观测
+            if b["board"] == "坏板":
+                return False, 0
+            b["answers"] = {"theme_speculation_depth": {"choice": "deep"}}
+        return True, 1
+
+    monkeypatch.setattr(L, "_label_one", fake_label)
+    monkeypatch.setenv(L._LABEL_CONCURRENCY_ENV, "4")   # 并发窗内即时组先于板块档完成
+
+    def inject(b, sa):
+        sa = sa or {}
+        if sa:
+            b["narrative"] = b["narrative"] + "\n板块判定：deep"
+            b["sectorJudgmentState"] = "injected"
+        else:
+            b["sectorJudgmentState"] = "sector_missing"
+
+    sectors = [{"docKind": L.DOC_KIND_SECTOR, "board": "机器人", "narrative": "x"},
+               {"docKind": L.DOC_KIND_SECTOR, "board": "坏板", "narrative": "x"}]
+    leaders = [_mk_leader("600100", "机器人"),      # 依赖板：判答后派发
+               _mk_leader("600101", "无档板"),       # 无板块档：即时派发
+               _mk_leader("600102", "未归属"),        # 未归属：即时派发
+               _mk_leader("600103", "坏板")]          # 板块非 ok：sector_missing
+    r = L._label_pipeline(db, None, DATE, sectors, leaders, "backfill",
+                          sector_answers={}, inject=inject)
+    assert r["okN"] == 5 and r["leaderOkN"] == 4 and r["degradedN"] == 1
+    dispatched = {code: (state, has_line) for code, state, has_line in order
+                  if code != "坏板"}
+    # 无档板/未归属先于板块档完成（板块睡 0.1s，即时组不等）
+    assert dispatched["600101"] == ("sector_missing", False)
+    assert dispatched["600102"] == ("sector_missing", False)
+    # 依赖板个股派发时已携判答行
+    assert dispatched["600100"] == ("injected", True)
+    # 坏板个股派发时判答行已剔（sector_missing）
+    assert dispatched["600103"] == ("sector_missing", False)
+    # 板块判答回填进 sector_answers（供依赖板个股注入读，run 级同引用）
+
+
 def test_label_concurrency_env_cap(env, monkeypatch):
-    """并发 env 超上限截断到 8（防误配打爆 jev endpoint）；非法值回退默认。"""
+    """并发 env 超上限截断到 16（typesafe 官方限流 100k tok/s + 80 req/s 内的
+    安全余量，防误配触发 429）；非法值回退默认。"""
     monkeypatch.setenv(L._LABEL_CONCURRENCY_ENV, "100")
-    assert L._label_concurrency() == 8
+    assert L._label_concurrency() == L._LABEL_CONCURRENCY_MAX == 16
     monkeypatch.setenv(L._LABEL_CONCURRENCY_ENV, "abc")
     assert L._label_concurrency() == L._LABEL_CONCURRENCY_DEFAULT
 
@@ -1863,25 +1921,23 @@ def test_gate_narrowed_to_hardness_only(env, monkeypatch):
     assert set(sec["gate"]["forcedKeys"]) <= {"theme_speculation_depth", "theme_continuation"}
 
 
-# ── MBL 池门禁（2026-12-03 裁决专项；还原真门禁实现 + 种当日池档） ─────────
+# ── 试盘池门禁（2026-12-04 裁决专项；还原真门禁实现 + 种当日池档） ─────────
 
 def _restore_gate(monkeypatch):
     """还原 env 级门禁离线 mock 为真实现。"""
-    import backend.operations.auction_mbl_gate as G
-    monkeypatch.setattr(L, "apply_mbl_gate", G.apply_mbl_gate)
-    monkeypatch.setattr(L, "load_mbl_pool", G.load_mbl_pool)
+    import backend.operations.auction_trial_gate as G
+    monkeypatch.setattr(L, "apply_trial_gate", G.apply_trial_gate)
+    monkeypatch.setattr(L, "load_trial_pool", G.load_trial_pool)
 
 
 def _seed_mbl_raw(db, codes):
-    db["kpl_morning_bidding_raw"].docs[DATE] = {
-        "_id": DATE, "state": "ok",
-        "rows": {c: {"plate": "机器人"} for c in codes},
-        "tabs": {c: ["0"] for c in codes}}
+    db["kpl_auction_trial_frozen"].docs[DATE] = {
+        "_id": DATE, "rows": {c: {"plate": "机器人"} for c in codes}}
 
 
 def test_mbl_gate_drops_unpooled_auto_rows(env, monkeypatch):
-    """受门禁源入选股未入过当日 MBL 池 → 剔除不投喂（零调用、不冻结），
-    selection.mblGate 结构化披露被剔名单。"""
+    """受门禁源入选股未入过当日试盘池 → 剔除不投喂（零调用、不冻结），
+    selection.trialGate 结构化披露被剔名单。"""
     db, calls = env
     _restore_gate(monkeypatch)
     _seed_mbl_raw(db, ["603135"])
@@ -1892,24 +1948,24 @@ def test_mbl_gate_drops_unpooled_auto_rows(env, monkeypatch):
          "boardRaw": "机器人"}])
     res = L.run(DATE, confirm_budget=True)
     assert res["ok"] and "skippedReason" not in res
-    gate = res["selection"]["mblGate"]
+    gate = res["selection"]["trialGate"]
     assert gate["excludedN"] == 1 and gate["state"] == "frozen_only"
     assert gate["excluded"][0]["code"] == "600999"
     assert len(calls) == 2   # 入池股 603135 个股档 + 机器人板块档
     assert f"{DATE}:600999" not in db[L.COLLECTION].docs
     fz = db[L.SELECTION_FREEZE_COLLECTION].docs[DATE]
     assert [r["code"] for r in fz["rows"]] == ["603135"]
-    assert fz["selection"]["mblGate"]["excluded"][0]["code"] == "600999"
+    assert fz["selection"]["trialGate"]["excluded"][0]["code"] == "600999"
 
 
 def test_mbl_gate_unverifiable_skips_run_without_freeze(env, monkeypatch):
     """池不可得（序列档与冻结档均无）→ 受门禁源整批剔除：skippedReason=
-    mbl_unverifiable，零调用零冻结（交调度重试自愈）。"""
+    trial_gate_unverifiable，零调用零冻结（交调度重试自愈）。"""
     db, calls = env
     _restore_gate(monkeypatch)
     res = L.run(DATE, confirm_budget=True)
-    assert res["ok"] and res["skippedReason"] == "mbl_unverifiable"
-    assert res["selection"]["mblGate"]["state"] == "unverifiable"
+    assert res["ok"] and res["skippedReason"] == "trial_gate_unverifiable"
+    assert res["selection"]["trialGate"]["state"] == "unverifiable"
     assert calls == []
     assert db[L.COLLECTION].docs == {}
     assert db[L.SELECTION_FREEZE_COLLECTION].docs == {}
@@ -1926,13 +1982,18 @@ def test_mbl_gate_manual_exempt_on_unverifiable_day(env, monkeypatch):
     next(gen)
     try:
         ASS.add_picks(db, DATE, [{"code": "600100", "name": "手动股"}])
-        db["kpl_morning_bidding_raw"].docs.clear()   # 池档撤掉→池不可得（unverifiable）
+        db["kpl_morning_bidding_raw"].docs.clear()   # 三字段/matched 读口同撤（原测试语义）
+        # 试盘冻结档缺席 + 序列观测派生为空 → 池不可得（unverifiable）
+        import backend.operations.auction_trial_derive as TD
+        monkeypatch.setattr(TD, "derive_trial_rows_from_series",
+                            lambda db_, d: ({}, {"state": "absent",
+                                                 "reason": "no_series_archive"}))
         res = L.run(DATE, confirm_budget=True)
         assert res["ok"] and "skippedReason" not in res
-        assert res["selection"]["mblGate"]["state"] == "unverifiable"
+        assert res["selection"]["trialGate"]["state"] == "unverifiable"
         # 直播源已清空：603135 不在人群，无被剔行；仅手动股 600100 豁免入链
-        assert res["selection"]["mblGate"]["excluded"] == []
-        assert len(calls) == 1
+        assert res["selection"]["trialGate"]["excluded"] == []
+        assert len(calls) == 1, list(db[L.COLLECTION].docs.keys())
         assert db[L.COLLECTION].docs[f"{DATE}:600100"]["selectionSources"] == ["manual_pick"]
         assert db[L.COLLECTION].docs[f"{DATE}:600100"]["primarySource"] == "manual_pick"
     finally:
@@ -1940,7 +2001,7 @@ def test_mbl_gate_manual_exempt_on_unverifiable_day(env, monkeypatch):
 
 
 def test_mbl_gate_frozen_hit_not_regated(env, monkeypatch):
-    """冻结命中全日跑不重复门禁（冻结档=门禁后快照）：selection.mblGate 随
+    """冻结命中全日跑不重复门禁（冻结档=门禁后快照）：selection.trialGate 随
     冻结档原样透传；池档被撤也不影响冻结人群。"""
     db, calls = env
     _restore_gate(monkeypatch)
@@ -1951,7 +2012,7 @@ def test_mbl_gate_frozen_hit_not_regated(env, monkeypatch):
     res = L.run(DATE, confirm_budget=True)
     assert res["ok"] and "skippedReason" not in res
     assert res["selectionFrozen"] is True
-    assert res["selection"]["mblGate"]["excludedN"] == 0
+    assert res["selection"]["trialGate"]["excludedN"] == 0
     assert len(calls) == n   # 幂等：ok 档不重烧
 
 
@@ -1969,7 +2030,7 @@ def test_mbl_gate_extended_codes_gated(env, monkeypatch):
          "boardRaw": "机器人"}])
     res = L.run(DATE, confirm_budget=True, codes={"600999"})
     assert res["ok"]
-    gate = res["selection"]["mblGate"]
+    gate = res["selection"]["trialGate"]
     assert gate["scope"] == "extended_codes"
     # 冻结档原披露保留可见（review minor-3），扩展被剔嵌套在 extended 下
     assert gate["extended"]["excludedN"] == 1
@@ -1978,7 +2039,24 @@ def test_mbl_gate_extended_codes_gated(env, monkeypatch):
     assert f"{DATE}:600999" not in db[L.COLLECTION].docs
 
 
-def test_mbl_gate_wait_constant_and_wiring():
-    """门禁前置有界等待：常量与二段 join 接线存在（常态 ~10s 至冻结档落库）。"""
-    assert L._MBL_GATE_WAIT_S == 25.0
-    assert L._MBL_GATE_WAIT_S < 60.0
+def test_trial_gate_loads_from_trial_frozen_archive():
+    """门禁池读口接线：load_trial_pool 读试盘冻结档（2026-12-04 二次裁决，
+    覆盖 12-03 初版 MBL 池口径；门禁前置 MBL 加等已随之取消）。"""
+    assert L.load_trial_pool.__module__ == "backend.operations.auction_trial_gate"
+    import backend.operations.auction_trial_gate as G
+    pool = G.load_trial_pool(_gate_db(["603135"]), DATE)
+    assert "603135" in pool["codes"] and pool["frozenPresent"] is True
+
+
+def _gate_db(codes):
+    class _C:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def find_one(self, query, projection=None):
+            return {"_id": DATE, "rows": {c: {} for c in self.rows}}
+
+    class _Db:
+        def __getitem__(self, name):
+            return _C(codes)
+    return _Db()
