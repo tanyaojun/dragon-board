@@ -879,6 +879,8 @@ def _label_one(db, col, date: str, built: dict, *,
                "selectionSources": row.get("selectionSources") or [SOURCE_PUSH],
                "primarySource": row.get("primarySource")
                or primary_source(row.get("selectionSources")),
+               # 混合来源降级披露（被剔来源清单；手动豁免路径行才有）
+               "droppedSources": row.get("droppedSources"),
                "topicBoard": row.get("topicBoard"),
                "mblTabs": row.get("mblTabs"),
                # 逐源载荷（机会文章 title/note 等；旧档缺 → {}）
@@ -1470,7 +1472,8 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     # 现算人群统一过门。
     if frozen_doc is None:
         kept_rows, _excluded_rows, gate_meta = apply_trial_gate(
-            population_rows, load_trial_pool(db, date))
+            population_rows,
+            load_trial_pool(db, date, derived_rows=derived_rows))
         selection["trialGate"] = gate_meta
         if not kept_rows:
             # 受门禁源全被剔（含池不可得）：不冻结、零 jev，交调度重试自愈

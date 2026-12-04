@@ -1958,6 +1958,52 @@ def test_mbl_gate_drops_unpooled_auto_rows(env, monkeypatch):
     assert fz["selection"]["trialGate"]["excluded"][0]["code"] == "600999"
 
 
+def test_trial_gate_excluded_all_terminal_without_freeze(env, monkeypatch):
+    """池核实但全剔（冻结档在场但空=证实当日无试盘池成员）→
+    skippedReason=trial_gate_excluded_all 终态：零调用、不冻结、不重试自愈。"""
+    db, calls = env
+    _restore_gate(monkeypatch)
+    db["kpl_auction_trial_frozen"].docs[DATE] = {"_id": DATE, "rows": {}}
+    import backend.operations.auction_trial_derive as TD
+    monkeypatch.setattr(TD, "derive_trial_rows_from_series",
+                        lambda db_, d: ({}, {"state": "absent",
+                                             "reason": "no_series_archive"}))
+    _push(db, stocks=[
+        {"code": "603135", "name": "中重科技", "pct": 3.0, "board": "机器人",
+         "boardRaw": "机器人"}])
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"] and res["skippedReason"] == "trial_gate_excluded_all"
+    assert res["selection"]["trialGate"]["state"] == "frozen_only"
+    assert calls == [] and db[L.COLLECTION].docs == {}
+    assert db[L.SELECTION_FREEZE_COLLECTION].docs == {}
+
+
+def test_trial_gate_derived_only_supplies_pool(env, monkeypatch):
+    """09:25 run 时序保障（冻结档未落库）：序列在库观测派生行独立供池，
+    入派生池股正常过门打标（真派生路径，零外呼）。"""
+    db, calls = env
+    _restore_gate(monkeypatch)
+    # _multi_source_setup 已种当日序列档（_seed_series）——不种试盘冻结档，
+    # 池=derived_only（派生行=序列股 603135）
+    gen = _multi_source_setup(monkeypatch, db, {"603135": _srow(jj_percent=-2.36)},
+                              {"机器人": ["603135"]})
+    next(gen)
+    try:
+        _push(db, stocks=[
+            {"code": "603135", "name": "中重科技", "pct": 3.0, "board": "机器人",
+             "boardRaw": "机器人"},
+            {"code": "600999", "name": "池外股", "pct": 5.0, "board": "机器人",
+             "boardRaw": "机器人"}])
+        res = L.run(DATE, confirm_budget=True)
+        assert res["ok"] and "skippedReason" not in res
+        gate = res["selection"]["trialGate"]
+        assert gate["state"] == "derived_only" and gate["poolN"] >= 1
+        assert f"{DATE}:603135" in db[L.COLLECTION].docs
+        assert f"{DATE}:600999" not in db[L.COLLECTION].docs
+    finally:
+        next(gen, None)
+
+
 def test_mbl_gate_unverifiable_skips_run_without_freeze(env, monkeypatch):
     """池不可得（序列档与冻结档均无）→ 受门禁源整批剔除：skippedReason=
     trial_gate_unverifiable，零调用零冻结（交调度重试自愈）。"""
@@ -1983,11 +2029,11 @@ def test_mbl_gate_manual_exempt_on_unverifiable_day(env, monkeypatch):
     try:
         ASS.add_picks(db, DATE, [{"code": "600100", "name": "手动股"}])
         db["kpl_morning_bidding_raw"].docs.clear()   # 三字段/matched 读口同撤（原测试语义）
-        # 试盘冻结档缺席 + 序列观测派生为空 → 池不可得（unverifiable）
-        import backend.operations.auction_trial_derive as TD
-        monkeypatch.setattr(TD, "derive_trial_rows_from_series",
-                            lambda db_, d: ({}, {"state": "absent",
-                                                 "reason": "no_series_archive"}))
+        # 池不可得（unverifiable 池直桩：run 派生/试盘链保持原样，不连带 trial_rows）
+        monkeypatch.setattr(L, "load_trial_pool",
+                            lambda db_, d, **kw: {"codes": set(), "frozenPresent": False,
+                                                  "derivedRowN": 0, "state": "unverifiable",
+                                                  "reasons": ["no_trial_pool_archive"]})
         res = L.run(DATE, confirm_budget=True)
         assert res["ok"] and "skippedReason" not in res
         assert res["selection"]["trialGate"]["state"] == "unverifiable"

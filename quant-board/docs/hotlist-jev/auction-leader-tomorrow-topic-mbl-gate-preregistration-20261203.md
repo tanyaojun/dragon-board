@@ -184,7 +184,11 @@
 | --- | --- |
 | 事件要点未拉（summaryMissing） | 明天源缺席披露 `summary_missing`，其余源照跑 |
 | InfoJiYao 单发失败 | `detailFailures` 留痕，不翻红，下轮补拉 |
-| 池态 series_only（冻结档未落库） | 门禁按已落库帧判，state 披露；调度重试 |
-| 池 unverifiable | 受门禁源不投喂、`mbl_unverifiable` skip、重试自愈；手动豁免 |
-| 读失败（序列/冻结档） | `reasons` 逐源留痕，可用源照用 |
+| 池态 derived_only（冻结档未落库） | 门禁按序列在库观测派生行判（§9），state 披露 |
+| 池 unverifiable | 受门禁源不投喂、`trial_gate_unverifiable` skip、重试自愈；手动豁免 |
+| 池核实但全剔（冻结档空证实无成员） | `trial_gate_excluded_all` 终态，不重试 |
+| 读失败（冻结档/序列派生） | `reasons` 逐源留痕，可用源照用 |
 | 门禁实现异常 | 折叠进 collect/runner 结构化态，不静默放行（测试锁定） |
+
+> 注：门禁相关行以 §9 二次裁决（试盘池口径）为准；初版 `mbl_unverifiable`/
+> `series_only` 术语已退役。

@@ -27,12 +27,13 @@ from backend.operations.auction_selection_sources import (
 FROZEN_COLLECTION = "kpl_auction_trial_frozen"
 
 
-def load_trial_pool(db: Any, date: str) -> dict:
+def load_trial_pool(db: Any, date: str, *, derived_rows: dict | None = None) -> dict:
     """当日试盘池读（纯库读）。返回 {codes:set(code6), frozenPresent, derivedRowN,
     state, reasons}；state ∈ ok/frozen_only/derived_only/unverifiable。
 
-    冻结档 rows 在场但为空 = 派生档证实当日无试盘池成员（非不可判，不进
-    unverifiable）。"""
+    derived_rows = 调用方已算派生产物（同轮免二次全量派生，如晨跑 run 的
+    trial_rows 阶段）；缺省现派生。冻结档 rows 在场但为空 = 派生档证实当日无
+    试盘池成员（非不可判，不进 unverifiable）。"""
     codes: set[str] = set()
     reasons: list[str] = []
     frozen_present = False
@@ -47,17 +48,23 @@ def load_trial_pool(db: Any, date: str) -> dict:
     except Exception as exc:  # noqa: BLE001 — 冻结档读失败留痕，序列观测仍可用
         reasons.append(f"frozen_read_failed:{type(exc).__name__}")
     derived_row_n = 0
-    try:
-        from backend.operations.auction_trial_derive import (
-            derive_trial_rows_from_series,
-        )
-        derived, dstate = derive_trial_rows_from_series(db, date)
-        derived_row_n = len(derived or {})
-        codes.update(str(c)[-6:] for c in (derived or {}) if str(c)[-6:].isdigit())
-        if not derived and dstate.get("reason"):
-            reasons.append(f"derived:{dstate['reason']}")
-    except Exception as exc:  # noqa: BLE001 — 序列观测读失败留痕，冻结档仍可用
-        reasons.append(f"derived_read_failed:{type(exc).__name__}")
+    if derived_rows is not None:
+        derived_row_n = len(derived_rows or {})
+        codes.update(str(c)[-6:] for c in (derived_rows or {})
+                     if str(c)[-6:].isdigit())
+    else:
+        try:
+            from backend.operations.auction_trial_derive import (
+                derive_trial_rows_from_series,
+            )
+            derived, dstate = derive_trial_rows_from_series(db, date)
+            derived_row_n = len(derived or {})
+            codes.update(str(c)[-6:] for c in (derived or {})
+                         if str(c)[-6:].isdigit())
+            if not derived and dstate.get("reason"):
+                reasons.append(f"derived:{dstate['reason']}")
+        except Exception as exc:  # noqa: BLE001 — 序列观测读失败留痕，冻结档仍可用
+            reasons.append(f"derived_read_failed:{type(exc).__name__}")
     if codes:
         state = "ok" if (frozen_present and derived_row_n) else (
             "frozen_only" if frozen_present else "derived_only")
