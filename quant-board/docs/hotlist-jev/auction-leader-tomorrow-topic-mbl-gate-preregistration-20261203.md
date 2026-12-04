@@ -109,11 +109,12 @@
   head 覆写；分段缺席规则同；纯数据事实，无热度/排名/判据指引——红线 8）。
 - 板块归属行口径桥增「明天炒什么题材」轨（与归属板名异名才出）；
   `kpl_text` 并入明天源事件标题+要点说明；龙头档增 `topicBoard`、`mblTabs`。
-- `GET /auction-leaders`：行源增冻结档 `selection.mblGate.excluded` →
-  `status="excluded"`、`labelMissing=True`、试盘行同源对齐；`nodeFilter.excludedRows`
-  计数（不投喂 ≠ 不可见，fail-visible）。
-- 前端：`leaders-al.js` 徽章 `tomorrow_topic: '明'`（`b-teal` 色类）、excluded 行
-  入表 +「未入池」徽章；`kpl-trial.js` 来源芯片配色改查表（手动/直播/机会/明）；
+- `GET /auction-leaders`：被剔股不出行（**2026-12-04 用户裁决：不打标不进列表**，
+  覆盖 2026-12-03 初版「excluded 行入表」方案）；仅 `nodeFilter.excludedRows` 计数
+  披露，逐股明细保留在冻结档 `selection.mblGate.excluded`（审计可见，fail-visible
+  落在数据层非 UI 行）。
+- 前端：`leaders-al.js` 徽章 `tomorrow_topic: '明'`（`b-teal` 色类）；被剔股不入表
+  、无「未入池」徽章；`kpl-trial.js` 来源芯片配色改查表（手动/直播/机会/明）；
   relay CSS 增 `.b-teal`。
 
 ## 7. 探针预算与实测（红线 9/10）

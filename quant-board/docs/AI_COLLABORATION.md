@@ -467,7 +467,8 @@ v3 + 审计 `2026-09-30-emotion-score-audit.md` + 校准 `2026-09-30-emotion-sco
   `tomorrow_topic`（徽章「明」，登记序第 4）纯库读展开锚；`SelectionSource` 增
   `mbl_gated` 字段（直播/机会/明天 True，手动豁免）。MBL 门禁 `auction_mbl_gate.py`：
   池 = `kpl_mbl_series` 帧并集 ∪ `kpl_morning_bidding_raw` 冻结档；受门禁源未入池 → 剔除
-  不投喂（`selection.mblGate.excluded` 披露，读口 status=excluded「未入池」可见）；池不可得 →
+  不投喂（逐股披露在 `selection.mblGate.excluded` 结构化字段；2026-12-04 裁决
+  被剔股不进列表、仅 `nodeFilter.excludedRows` 计数）；池不可得 →
   `mbl_unverifiable` skip 重试自愈；冻结后移至门禁之后 + `_MBL_GATE_WAIT_S=25s` 有界加等
   （join 预算到期时冻结线程常态未落库）。AMMO `2026-12-04a`（明天行+口径桥明天炒什么题材轨，
   题面 hash 不动）。合同唯一来源：预登记

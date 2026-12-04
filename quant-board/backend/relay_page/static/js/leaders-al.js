@@ -91,13 +91,13 @@ function alRows() {
   const all = (STATE.alData && STATE.alData.rows) || []
   // 兜底：jev 不可用/网络故障未打标的选股行仍入表——冻结人群缺档行
   // （labelMissing，含试盘对比载荷）与手动名单待打标行（status=pending）；
-  // 二者皆显示选股与竞价数据；无载荷缺档行（无 trialStrength 且非 pending）不进表
+  // 二者皆显示选股与竞价数据；无载荷缺档行（无 trialStrength 且非 pending）
+  // 与门禁被剔股（不打标不进列表，计数披露于 nodeFilter.excludedRows）不进表
   return all.filter(
     (r) =>
       !r.labelMissing ||
       r.trialStrength ||
-      r.status === 'pending' ||
-      r.status === 'excluded',
+      r.status === 'pending',
   )
 }
 function alKey(r) {
@@ -535,10 +535,7 @@ function alRowHtml(r, f) {
   const dkey = js(r.tradingDate || '')
   const sourceCell = r.status === 'pending'
     ? badge('待打标', 'b-amber', '手动选股已入名单，待晨跑/即时打标')
-    : (alSourceBadges(r) || '-') +
-      (r.status === 'excluded'
-        ? badge('未入池', 'b-gray', '未进入过当日 MBL 竞价池，不投喂（结构化原因见 selection 披露）')
-        : '')
+    : (alSourceBadges(r) || '-')
   return (
     '<tr class="lg-row' +
     (open ? ' open' : '') +

@@ -1179,9 +1179,8 @@ def test_row_of_malformed_model_answers_degraded_no_crash():
 
 
 def test_get_excluded_rows_and_count(client):
-    """MBL 门禁被剔行（2026-12-03 预登记）：冻结档 selection.mblGate.excluded
-    → status=excluded 行（labelMissing=True，不投喂≠不可见）；excludedRows 计数；
-    已打标/冻结/picks 命中不重复出行。"""
+    """MBL 门禁被剔股（2026-12-04 裁决：不打标不进列表）：不出行，仅计数披露
+    nodeFilter.excludedRows；逐股明细仍在 selection.mblGate 结构化披露。"""
     c, db = client
     db["hotlist_jev_auction_leader_selections"].docs[DATE] = {
         "_id": DATE, "frozenAt": f"{DATE}T09:26:10+08:00",
@@ -1195,11 +1194,8 @@ def test_get_excluded_rows_and_count(client):
     doc = c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()
     assert doc["ok"]
     rows = {x["code"]: x for x in doc["leaders"]}
-    ex = rows["600999"]
-    assert ex["status"] == "excluded" and ex["labelMissing"] is True
-    assert ex["selectionSources"] == ["tomorrow_topic"]
-    assert ex["board"] == "机器人"
-    assert doc["nodeFilter"]["excludedRows"] == 1
+    assert "600999" not in rows, "被剔股不进列表（不打标不进列表，2026-12-04 裁决）"
+    assert doc["nodeFilter"]["excludedRows"] == 1, "被剔股计数披露不缺"
     assert rows["600100"].get("status") != "excluded"
-    # selection 披露块透出 mblGate（前端可读被剔原因）
+    # selection 披露块透出 mblGate（逐股被剔明细审计可见）
     assert doc["selection"]["mblGate"]["excludedN"] == 1

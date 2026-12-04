@@ -379,14 +379,13 @@ def test_board_source_chip_and_gate_label_wiring(html):
 
 def test_tomorrow_topic_badge_and_excluded_rows(html, relay_page_source):
     """第4源「明天炒什么」（2026-12-03 预登记）：徽章「明」（b-teal）；
-    MBL 门禁被剔行（status=excluded）入表并显「未入池」徽章；试盘页芯片配色
-    查表含「明」。"""
+    被剔股不进表（2026-12-04 裁决，不打标不进列表）；试盘页芯片配色查表含「明」。"""
     assert "tomorrow_topic: '明'" in html
     assert "tomorrow_topic: 'b-teal'" in html
     rows_fn = _fn(html, "alRows")
-    assert "r.status === 'excluded'" in rows_fn, "门禁被剔行必须入表（fail-visible）"
+    assert "r.status === 'excluded'" not in rows_fn, "被剔股不进表（不打标不进列表）"
     row = _fn(html, "alRowHtml")
-    assert "未入池" in row and "MBL 竞价池" in row, "被剔行来源列显未入池徽章+业务语义 title"
+    assert "未入池" not in row, "被剔股徽章已随列表裁决移除"
     assert ".b-teal{background:#ccfbf1;color:#0f766e}" in relay_page_source, \
         "b-teal 徽章色类在样式表定义"
     trial = _fn(html, "atRender")
