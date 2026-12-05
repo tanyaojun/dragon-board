@@ -216,8 +216,8 @@ def test_derive_jj_terminal_matched_priority():
 
 def test_derive_jj_bid_frozen_for_mbl_absent():
     """MBL 榜外掉池股 → bid 通道公布后终态兑底（投影 bid_frozen，jjSource=bid_frozen）。
-    公布锚 = mbl 完整公布帧（603030 沪市非零）；605255 不在公布帧但 bid last_seen
-    严格晚于额锚 → 留池持久证据分支。"""
+    公布锚 = mbl 完整公布帧（603030 沪市非零）；605255 不在公布帧但 bid content_ts
+    严格晚于额锚 → 留池持久证据分支（content_ts=内容时刻；last_seen_ts 仅留痕）。"""
     import datetime as _dt
     tz = _dt.timezone(_dt.timedelta(hours=8))
     t_pub = _dt.datetime(2026, 11, 17, 9, 26, 20, tzinfo=tz).timestamp()
@@ -233,7 +233,7 @@ def test_derive_jj_bid_frozen_for_mbl_absent():
                         return {"bid_ts": t_ls, "bid_items": [
                             {"stock_id": "605255", "bidding_pct": 6.6,
                              "bidding_amount": 3e7, "bidding_turnover": 0.3,
-                             "last_seen_ts": t_ls}]}
+                             "last_seen_ts": t_ls, "content_ts": t_ls}]}
                 return C()
             if name == "kpl_mbl_series":
                 class C:

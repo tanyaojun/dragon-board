@@ -96,6 +96,12 @@ def test_a_failed_attempt_retries_by_persisted_interval_only(state_db):
     assert S._persisted_retry_due(KEY, DATE, **_retry_kwargs(_now(9, 45))) is False
 
 
+def _seed_matched(db, date: str = DATE, rows: dict | None = None) -> None:
+    """撮合终值档种子（就绪屏障判据=kpl_auction_matched.rows 非空）。"""
+    db["kpl_auction_matched"].docs[date] = {
+        "_id": date, "rows": rows if rows is not None else {"603135": {"pct": 1.0}}}
+
+
 def test_a_first_run_prewrite_marks_attempt_before_run(state_db):
     state = {"date": DATE, "done": set()}
     ran: list[str] = []
@@ -107,6 +113,7 @@ def test_a_first_run_prewrite_marks_attempt_before_run(state_db):
         ran.append(date)
         return {"ok": True, "leaders": 1}
 
+    _seed_matched(state_db)   # 撮合档就绪：屏障放行
     sched = _fake_sched()
     asyncio.run(S._auction_leader_slot_tick(sched, state, _now(9, 25, 20), DATE, run_once))
     assert ran == [DATE]
@@ -234,6 +241,136 @@ def test_matched_morning_slot_constants_contract():
     16:10 结局回填/终值档自愈槽已拆除（2026-11-30 裁决：收盘后不自动跑竞价链）。"""
     assert S._AUCTION_MATCHED_MORNING_AT == datetime.time(9, 26)
     assert not hasattr(S, "_AUCTION_LEADER_SETTLE_AT")
+
+
+# ── 晨跑槽撮合档就绪屏障（09:30 前未就绪顺延不计 attempt）─────────────────
+
+def test_barrier_not_ready_before_0930_defers_without_attempt(state_db):
+    """09:25:34 撮合档缺席 → 不派发、不计 attempt、不置 done；
+    sched._auction_leader_last 披露 matched_not_ready。"""
+    ran: list[str] = []
+
+    def run_once(date: str) -> dict:
+        ran.append(date)
+        return {"ok": True}
+
+    state = {"date": DATE, "done": set()}
+    sched = _fake_sched()
+    asyncio.run(S._auction_leader_slot_tick(sched, state, _now(9, 25, 34), DATE, run_once))
+    assert ran == []
+    assert KEY not in state["done"]
+    assert "auction_leader_attempts" not in state
+    assert state_db[RUN_STATE_COL].docs == {}   # 不计 attempt（无预写）
+    assert sched._auction_leader_last["matched_not_ready"] is True
+
+
+def test_barrier_ready_dispatches_immediately(state_db):
+    """当日 kpl_auction_matched.rows 非空 → 09:25 槽照常派发（attempt=1）。"""
+    _seed_matched(state_db)
+    ran: list[str] = []
+
+    def run_once(date: str) -> dict:
+        ran.append(date)
+        return {"ok": True, "leaders": 1}
+
+    state = {"date": DATE, "done": set()}
+    sched = _fake_sched()
+    asyncio.run(S._auction_leader_slot_tick(sched, state, _now(9, 25, 34), DATE, run_once))
+    assert ran == [DATE]
+    doc = state_db[RUN_STATE_COL].docs[f"{KEY}:{DATE}"]
+    assert doc["attempts"] == 1 and doc["lastOk"] is True
+
+
+def test_barrier_after_0930_dispatches_degraded(state_db):
+    """09:30:00 复用审计窗止点：仍未就绪照常派发（读侧只认终值来源，产出降级
+    披露不出现撮合前值，宁产不弃）；09:30 后屏障不再拦截。"""
+    ran: list[str] = []
+
+    def run_once(date: str) -> dict:
+        ran.append(date)
+        return {"ok": True, "leaders": 1}
+
+    state = {"date": DATE, "done": set()}
+    sched = _fake_sched()
+    asyncio.run(S._auction_leader_slot_tick(sched, state, _now(9, 31), DATE, run_once))
+    assert ran == [DATE]
+    assert not sched._auction_leader_last.get("matched_not_ready")
+
+
+def test_barrier_read_failure_treated_as_not_ready(state_db, monkeypatch):
+    """就绪判据读不可判（DB 故障）→ 按未就绪顺延，调度循环不炸、不派发。"""
+    def boom():
+        raise RuntimeError("mongo down")
+    monkeypatch.setattr(S, "_label_run_state_db", boom)
+    ran: list[str] = []
+
+    def run_once(date: str) -> dict:
+        ran.append(date)
+        return {"ok": True}
+
+    state = {"date": DATE, "done": set()}
+    asyncio.run(S._auction_leader_slot_tick(_fake_sched(), state, _now(9, 25, 34),
+                                            DATE, run_once))
+    assert ran == [] and KEY not in state["done"]
+    assert "auction_leader_attempts" not in state
+
+
+# ── 早盘升级槽窗内重试（[09:26, 09:30) 未成功逐分钟重试，成功才记 done）─────
+
+def _mtm_state() -> dict:
+    return {"date": DATE, "done": set()}
+
+
+def test_morning_slot_retries_until_success(monkeypatch):
+    """未成功 09:27 逐分钟重试；成功后才记 done 不再触发。"""
+    calls: list[dict] = []
+    results = iter([{"ok": False, "state": "fetch_failed"},
+                    {"ok": False, "state": "fetch_failed"},
+                    {"ok": True}])
+
+    def fake_run(date, upgrade_gate=False):
+        calls.append({"date": date, "upgrade_gate": upgrade_gate})
+        return next(results)
+
+    monkeypatch.setattr("backend.operations.schedule.run_auction_matched_once", fake_run)
+    sched = types.SimpleNamespace(_auction_matched_last=None)
+    state = _mtm_state()
+    asyncio.run(S._auction_matched_morning_slot_tick(sched, state, _now(9, 26), DATE))
+    asyncio.run(S._auction_matched_morning_slot_tick(sched, state, _now(9, 27), DATE))
+    asyncio.run(S._auction_matched_morning_slot_tick(sched, state, _now(9, 28), DATE))
+    asyncio.run(S._auction_matched_morning_slot_tick(sched, state, _now(9, 29), DATE))
+    assert len(calls) == 3, "成功后不再触发"
+    assert all(c["upgrade_gate"] for c in calls)
+    assert state["done"] == {"auction_matched_morning"}
+    assert sched._auction_matched_last["ok"] is True
+    assert sched._auction_matched_last["slot"] == "morning"
+
+
+def test_morning_slot_stops_after_0930(monkeypatch):
+    """09:30 窗口关闭：窗外（含 09:30:00 整点）不再触发，done 不置位。"""
+    calls: list = []
+
+    def fake_run(date, upgrade_gate=False):
+        calls.append(date)
+        return {"ok": False}
+
+    monkeypatch.setattr("backend.operations.schedule.run_auction_matched_once", fake_run)
+    sched = types.SimpleNamespace(_auction_matched_last=None)
+    state = _mtm_state()
+    for hm in ((9, 30, 0), (9, 31, 0)):
+        asyncio.run(S._auction_matched_morning_slot_tick(sched, state, _now(*hm), DATE))
+    assert calls == [] and state["done"] == set()
+
+
+def test_morning_slot_before_0926_never_fires(monkeypatch):
+    """09:26 前不触发（闸门槽 09:25:35 先供给）。"""
+    def fake_run(date, upgrade_gate=False):
+        raise AssertionError("09:26 前不得触发")
+    monkeypatch.setattr("backend.operations.schedule.run_auction_matched_once", fake_run)
+    sched = types.SimpleNamespace(_auction_matched_last=None)
+    state = _mtm_state()
+    asyncio.run(S._auction_matched_morning_slot_tick(sched, state, _now(9, 25, 40), DATE))
+    assert state["done"] == set()
 
 
 def test_matched_gate_slot_constants_contract():

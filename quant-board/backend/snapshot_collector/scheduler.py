@@ -618,7 +618,8 @@ _AUCTION_LEADER_RETRY_AFTER = datetime.timedelta(seconds=90)
 # 09:26 采集 MorningBiddingList 撮合后冻结快照（原 Type=7 幻影退役）——常态零外呼
 # 投影 labeling 链 raw 快照，缺档直采兜底 ≤1 发；早盘即有终值权威，derive 开盘涨幅
 # 单主链=MBL（2026-11-20 用户裁决 TDX 应急退役）；非覆盖股开盘涨幅缺席披露。
-# 直采预算 ≤2 发/日，_post_form ≥2s 锁。
+# 直采兜底每次运行 1 轮多页拉取（_post_form ≥2s 锁）；早盘槽窗内未成功逐分钟
+# 重试，单日上限=闸门槽 1 轮 + 早盘槽 4 轮。
 _AUCTION_MATCHED_MORNING_AT = datetime.time(9, 26)
 # 终值闸门槽（2026-11-20 任务 A/C）：09:25:35 供给 matched，保 09:25:40 硬闸门
 # （龙头 09:26 前选出硬约束）。常态零外呼=kpl_mbl_series 撮合后帧投影（archiver
@@ -842,6 +843,25 @@ async def _auction_leader_slot_tick(sched: "SnapshotCollectorScheduler",
         retry_after_s=_AUCTION_LEADER_RETRY_AFTER.total_seconds(), now=now))
     if not (first_run or retry_due):
         return
+    # 撮合档就绪屏障：当日 kpl_auction_matched.rows 非空才派发（与 run 结果
+    # matchedReady 同一判据 auction_matched_ready）。未就绪本轮顺延且不计
+    # attempt、不置 done（闸门/审计/早盘升级槽仍在供给，下一 tick 复判）；
+    # 09:30:00（_AUCTION_BIDDING_AUDIT_STOP_AT，腾讯补源窗与审计重试窗同时
+    # 关闭）后仍缺席则照常派发——读侧只认终值来源，产出降级披露不出现撮合前值。
+    if now.time() < _AUCTION_BIDDING_AUDIT_STOP_AT:
+        from backend.operations.auction_bidding_facts import auction_matched_ready
+        try:
+            matched_ready = auction_matched_ready(_label_run_state_db(), trading_date)
+        except Exception:  # noqa: BLE001 — 就绪不可判按未就绪（下一 tick 复判）
+            logger.exception("auction leader matched readiness check failed: %s",
+                             trading_date)
+            matched_ready = False
+        if not matched_ready:
+            prev = sched._auction_leader_last or {}
+            sched._auction_leader_last = {
+                **prev, "matched_not_ready": True,
+                "matchedNotReadyAt": now.isoformat(timespec="seconds")}
+            return
     state["done"].add(key)
     attempts = _label_state_mark_attempt(key, trading_date, now=now)
     state["auction_leader_attempts"] = attempts
@@ -855,6 +875,36 @@ async def _auction_leader_slot_tick(sched: "SnapshotCollectorScheduler",
                                   "at": now.isoformat(timespec="seconds")}
     logger.info("auction leader label %s: %s", trading_date,
                 json.dumps(auction_result, ensure_ascii=False, default=str)[:200])
+
+
+async def _auction_matched_morning_slot_tick(sched: "SnapshotCollectorScheduler",
+                                             state: dict, now: datetime.datetime,
+                                             trading_date: str) -> None:
+    """竞价撮合终值早盘槽决策（可测，同 _auction_leader_slot_tick 范式）：
+
+    - [09:26, 09:30) 窗内未成功逐分钟重试、成功才记 done（同审计槽范式）；
+      09:30 窗口关闭——腾讯补源窗门 [09:25,09:30) 同刻失效，此后不再有自动供给
+      路径，晨跑槽就绪屏障以此档为派发前提；
+    - 重启补跑安全：run 内已有完好档跳过零外呼（doc 存在性幂等）；
+    - upgrade_gate：闸门帧投影档 → raw 冻结下界档零外呼升级覆写。
+    """
+    if not (_AUCTION_MATCHED_MORNING_AT <= now.time() < _AUCTION_BIDDING_AUDIT_STOP_AT):
+        return
+    mtm_key = "auction_matched_morning"
+    if mtm_key in state["done"]:
+        return
+    from backend.operations.schedule import run_auction_matched_once
+    mtm_result = await asyncio.to_thread(
+        run_auction_matched_once, trading_date,
+        upgrade_gate=True)
+    if mtm_result.get("ok"):
+        state["done"].add(mtm_key)
+    sched._auction_matched_last = {
+        **mtm_result, "slot": "morning",
+        "at": now.isoformat(timespec="seconds")}
+    logger.info("auction matched morning %s: %s", trading_date,
+                json.dumps(mtm_result, ensure_ascii=False,
+                           default=str)[:300])
 
 
 def jiuyan_enabled() -> bool:
@@ -996,23 +1046,11 @@ async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
                         logger.info("auction bidding audit %s: %s", trading_date,
                                     json.dumps(aba_result, ensure_ascii=False,
                                                default=str)[:300])
-                # 竞价撮合终值早盘槽（MBL 撮合后快照，2026-11-20 用户裁决，09:26，advisory）；
-                # 重启补跑安全：run 内已有完好档跳过零外呼（doc 存在性幂等）；
-                # upgrade_gate：闸门帧投影档 → raw 冻结下界档零外呼升级覆写。
+                # 竞价撮合终值早盘槽（MBL 撮合后快照，09:26，advisory）：
+                # 窗内决策在 _auction_matched_morning_slot_tick，此处只保留时点门控。
                 if now.time() >= _AUCTION_MATCHED_MORNING_AT:
-                    mtm_key = "auction_matched_morning"
-                    if mtm_key not in state["done"]:
-                        state["done"].add(mtm_key)
-                        from backend.operations.schedule import run_auction_matched_once
-                        mtm_result = await asyncio.to_thread(
-                            run_auction_matched_once, trading_date,
-                            upgrade_gate=True)
-                        sched._auction_matched_last = {
-                            **mtm_result, "slot": "morning",
-                            "at": now.isoformat(timespec="seconds")}
-                        logger.info("auction matched morning %s: %s", trading_date,
-                                    json.dumps(mtm_result, ensure_ascii=False,
-                                               default=str)[:300])
+                    await _auction_matched_morning_slot_tick(sched, state, now,
+                                                             trading_date)
                 # 盘初 60s 确认观测面：已挪至独立定时循环 run_auction_open_check_loop
                 # （2026-11-21 用户裁决，后续项 5 串行解耦）：原串行块内龙头打标
                 # （jev ~3–4min + 重试）可挡观测窗（评审 P2-4 残余风险），解耦后

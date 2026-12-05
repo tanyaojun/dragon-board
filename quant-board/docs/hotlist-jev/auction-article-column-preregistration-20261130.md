@@ -81,7 +81,10 @@
 - `build_theme_evidence_block` 增 `include_article: bool=False`（镜像 include_flash）：
   True 时读同窗条目（[T−1 15:00, 09:26) 半开区间，CreateTime 显式在档 → 窗口过滤即
   防前视，无 morning 侧的 late 判定），正文锚优先 + 标题兑底匹配（`match_article_items`，
-  同快讯口径），≤3 条 × 260 字，节名「盘前机会早知道（开盘啦）」；返回
+  同快讯口径），≤3 条 × 260 字，节名「盘前机会早知道（开盘啦）」；每条摘录取**锚所在段**
+  （待判龙头股名段优先、板块关键词/命中共享锚段次之、正文无锚取开头；个股档传
+  `leader_name`），不取文章开头——正文锚命中的条目开头常属其他题材节；超限时完整锚必在
+  窗内、尾部删节以「…」披露（AMMO `2026-12-05c` 起）；返回
   `articleState`（ok/no_hit/missing/disabled）/`articleDate`/`articleHits`；缺席=
   整行零字；粗分桶（NOT_A_THEME）不参与；**不参与 evidenceMissing 三层门**（题面
   hash 冻结，补充供给非判据层变更）。

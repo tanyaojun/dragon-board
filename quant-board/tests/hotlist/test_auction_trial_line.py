@@ -2,7 +2,8 @@
 """竞价试盘行渲染器（auction_trial_line，增量2 骨架 2026-11-14c）测试。
 
 依据：auction-trial-source-survey-20261114.md §4 天普 605255 真实样本。
-纪律：缺位字段不出现（红线 8）；jj_* 时点快照必须显式标注（勘察 §4 语义警示）；
+纪律：缺位字段不出现（红线 8）；jj_percent 是 09:25 撮合开盘涨幅，试盘窗早于撮合
+结束标「撮合前离开试盘池」；
 金额语义待定案只出 App 原名数值；合同定案前 build_one trial=None → 整行缺席。
 """
 from __future__ import annotations
@@ -23,8 +24,8 @@ TP_ROW = {"start_time": "09:15:01", "end_time": "09:18:13",
 
 def test_full_row_tp_sample():
     ln = AL.auction_trial_line(TP_ROW)
-    assert ln == ("竞价试盘（09:15:01–09:18:13）：首开 756万，首加 40万，最大 961万，"
-                  "最终 898万；撮合涨幅 +4.78%（09:18:13 时点）")
+    assert ln == ("竞价试盘（09:15:01–09:18:13，撮合前离开试盘池）：首开 756万，首加 40万，"
+                  "最大 961万，最终 898万；撮合涨幅 +4.78%（09:25 匹配）")
 
 
 def test_jj_group_needs_both_timepoints():
@@ -38,7 +39,7 @@ def test_jj_group_needs_both_timepoints():
 def test_full_window_annotated_as_match():
     row = {**TP_ROW, "end_time": "09:25:00"}
     ln = AL.auction_trial_line(row)
-    assert "撮合涨幅 +4.78%（竞价全程匹配）" in ln
+    assert "撮合涨幅 +4.78%（09:25 匹配）" in ln and "离开试盘池" not in ln
 
 
 def test_numeric_amounts_formatted():
@@ -47,7 +48,7 @@ def test_numeric_amounts_formatted():
            "jj_percent": -1.5, "jj_amount": 1_398_000.0}
     ln = AL.auction_trial_line(row)
     assert "首开 75.6万" in ln and "最大 96.1万" in ln
-    assert "撮合涨幅 -1.50%（09:20:11 时点）" in ln
+    assert "撮合涨幅 -1.50%（09:25 匹配）" in ln and "09:15:02–09:20:11，撮合前离开试盘池" in ln
     assert "最终" not in ln and "换手" not in ln
 
 
@@ -102,7 +103,7 @@ def test_vA3_archetype_supply_alignment():
                                 "jj_percent": 9.99, "jj_amount": 9_792_704.0,
                                 "jj_turnover": 0.72})
     assert "竞价试盘（09:15:00–09:25:00）" in ln and "+9.99%" in ln
-    assert "竞价全程匹配" in ln and "首开 4.68亿" in ln and "最终 5.53亿" in ln
+    assert "撮合涨幅 +9.99%（09:25 匹配）" in ln and "首开 4.68亿" in ln and "最终 5.53亿" in ln
     # 全匹配+资金撤减（合成于 11-13 真实分布）：撤减合读证据（最终<首开）在场
     ln = AL.auction_trial_line({"start_time": "09:15:00", "end_time": "09:25:00",
                                 "first_amount": 200_000_000.0, "last_amount": 120_000_000.0,
@@ -113,17 +114,17 @@ def test_vA3_archetype_supply_alignment():
                                 "first_amount": 7_560_000.0, "first_add": 400_000.0,
                                 "max_amount": 9_610_000.0, "last_amount": 8_980_000.0,
                                 "jj_percent": 4.78, "jj_amount": 13_979_616.0})
-    assert "09:18:13 时点" in ln and "+4.78%" in ln and "首加 40.0万" in ln
+    assert "09:15:01–09:18:13，撮合前离开试盘池" in ln and "+4.78%" in ln and "首加 40.0万" in ln
     # 中重形态 cancel_weak（603135 11-13）：极早撤 + 试盘负涨幅
     ln = AL.auction_trial_line({"start_time": "09:15:02", "end_time": "09:15:20",
                                 "first_amount": 20_330_000.0, "last_amount": 21_160_000.0,
                                 "jj_percent": -2.36})
-    assert "09:15:20 时点" in ln and "-2.36%" in ln
+    assert "09:15:02–09:15:20，撮合前离开试盘池" in ln and "-2.36%" in ln
     # 大胜达形态 cancel_strong（603687 11-13）：可撤窗末段撤单 + 高强度 + 撤减
     ln = AL.auction_trial_line({"start_time": "09:15:00", "end_time": "09:19:51",
                                 "first_amount": 121_000_000.0, "last_amount": 23_280_000.0,
                                 "jj_percent": 6.73})
-    assert "09:19:51 时点" in ln and "+6.73%" in ln and "最终 2328.0万" in ln
+    assert "09:15:00–09:19:51，撮合前离开试盘池" in ln and "+6.73%" in ln and "最终 2328.0万" in ln
 
 
 def test_vA3_hard_oneword_bid_zero_is_true_zero_not_weak():

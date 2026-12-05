@@ -58,6 +58,7 @@ import contextlib
 import os
 import re
 import time
+from collections import deque
 from datetime import datetime, time as dtime, timedelta
 from typing import Any, Callable, Optional
 
@@ -93,6 +94,10 @@ _LANE_LABELS: dict[str, str] = {"pool": "涨停池", "bid": "集合竞价",
                                "zb": "炸板池", "dt": "跌停池"}
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+# 轮次记录环形上限（条）：最近 30 轮。默认 60s/轮 ≈ 30 分钟窗，覆盖竞价窗
+# （09:15-09:30）及前后各一个观察段；更早轮次被挤出（观测面，非数据源）
+_ROUND_LOG_MAX = 30
 
 
 def _trading_day_context(now: datetime) -> tuple[bool, Optional[str]]:
@@ -245,6 +250,13 @@ def archive_lane_snapshot(
         merged.update(it)
         merged["stock_id"] = sid
         merged["last_seen_ts"] = ts
+        if it.get("content_ts") is not None:
+            # content_ts=该成员内容的最后一次非空回包时刻（页级，读口逐条目携带）；
+            # last_seen_ts 仅留痕「最近见到该页」，空帧刷新不推进 content_ts
+            merged["content_ts"] = it["content_ts"]
+        else:
+            # 本帧内容时刻不可判（旧上游/缺字段）：不带旧值冒充新鲜
+            merged.pop("content_ts", None)
         if cfg["mark_broken"]:
             merged["pool_state"] = "sealed"
         members[sid] = merged
@@ -260,6 +272,9 @@ def archive_lane_snapshot(
         p + "date": date,
         p + "ts": ts,
         p + "pid_type": snapshot.get("pid_type"),
+        # content_ts=本帧内容时刻（最后一次非空回包；旧上游快照无此字段 → None
+        # =不可判新鲜，不残留旧值冒充）；last_seen_ts 仅留痕
+        p + "content_ts": snapshot.get("content_ts"),
         p + "items": list(members.values()),   # 全量：具名字段 + quotas×28 原始数组（含未破译位）
         p + "empty": False,
         p + "max_size": snapshot.get("max_size"),
@@ -471,6 +486,7 @@ def load_day(db: Any, date: str, *, lane: str = "pool") -> dict[str, Any]:
     return {
         "ok": True, "source": "local_archive", "lane": lane, "empty": False,
         "date": row.get(p + "date"), "ts": row.get(p + "ts"),
+        "content_ts": row.get(p + "content_ts"),
         "pid_type": row.get(p + "pid_type"), "items": row.get(p + "items"),
         "max_size": row.get(p + "max_size"), "pages": row.get(p + "pages"),
         "pages_expected": row.get(p + "pages_expected"),
@@ -1424,6 +1440,9 @@ class DabanPoolArchiver:
         # 监管风险语料（HTTP 市场级列表、每日 17:00 槽一次；预算 ≤10 发/日 §1.2-9）
         self._regulatory_fetcher = regulatory_fetcher
         self._task: asyncio.Task[None] | None = None
+        # 轮次记录环形缓冲（纯观测，不参与归档行为；每轮一条，status 透出最近
+        # _ROUND_LOG_MAX 条）：起止时刻 + 四打板通道抓到页数/应有页数/成员数
+        self._round_log: deque = deque(maxlen=_ROUND_LOG_MAX)
         # 腾讯补源实时通道独立任务（2026-11-26 用户裁决：3s/轮，窗 09:15-09:26；
         # 主循环 60s 粒度不满足实时显示）；窗内采集/窗外零外呼+退避均在采集器内。
         self._live_task: asyncio.Task[None] | None = None
@@ -1465,6 +1484,7 @@ class DabanPoolArchiver:
             "lastRunAt": self._last_run_at,
             "lastResult": self._last_result,
             "lastError": self._last_error,
+            "rounds": list(self._round_log),
             "tencentLive": self._live_last,
         }
 
@@ -1519,13 +1539,25 @@ class DabanPoolArchiver:
         if trading_today:
             try:
                 from backend.operations.auction_bidding_direct import collect_mbl_frame_series
-                results["mblFrame"] = await asyncio.to_thread(
+                frame_res = await asyncio.to_thread(
                     collect_mbl_frame_series, self._database_factory(),
                     _ctx_now.date().isoformat(), _ctx_now)
+                # mblFrame 以 state 表态：窗口外/预算尽=有意跳过非失败，归一 ok 供
+                # 轮次记录与 last_error 判定，全成功轮不误报
+                frame_res["ok"] = str(frame_res.get("state") or "").startswith(
+                    ("ok", "skipped"))
+                results["mblFrame"] = frame_res
             except Exception as error:  # noqa: BLE001 单通道失败不阻断（fail-visible）
-                results["mblFrame"] = {"state": f"frame_failed:{error}"}
+                results["mblFrame"] = {"ok": False, "state": f"frame_failed:{error}"}
         async with httpx.AsyncClient(trust_env=False, timeout=10) as client:
             pool_date: str | None = None
+            # 轮次记录（纯观测）：四打板通道抓到页数/应有页数/成员数，收尾进 _round_log
+            round_lanes: dict[str, dict[str, Any]] = {}
+
+            def _round_fail(key: str, reason: Any) -> None:
+                round_lanes[key] = {"pages": None, "pages_expected": None,
+                                    "item_n": None, "reason": reason}
+
             for key, url, fn in (
                 ("pool", self._upstream_url, archive_snapshot),
                 ("bid", self._bid_upstream_url, archive_bid_snapshot),
@@ -1536,11 +1568,13 @@ class DabanPoolArchiver:
                     payload = await self._fetch(client, url)
                 except Exception as error:   # fetch 阶段失败同样不连带其它通道（评审 M1）
                     results[key] = {"ok": False, "reason": f"fetch_failed:{error}"}
+                    _round_fail(key, results[key]["reason"])
                     continue
                 if not payload.get("ok"):
                     # collector 未运行/快照降级：该通道不写、不覆盖既有存档，结构化透出
                     results[key] = {"ok": False,
                                     "reason": f"collector_degraded:{payload.get('reason') or 'unknown'}"}
+                    _round_fail(key, results[key]["reason"])
                     continue
                 # 快照日期新鲜度护栏（2026-11-09 盘中错档事故）：date 滞留上一交易日时
                 # 结构化 skip，不落库、不污染历史档；pool_date 只从新鲜 payload 取，
@@ -1551,15 +1585,22 @@ class DabanPoolArchiver:
                 if freshness:
                     results[key] = {"ok": False, "reason": freshness,
                                     "date": lane_date or None}
+                    _round_fail(key, freshness)
                     continue
                 if key == "pool":
                     pool_date = lane_date or None
+                round_lanes[key] = {"pages": payload.get("pages"),
+                                    "pages_expected": payload.get("pages_expected"),
+                                    "item_n": None, "reason": None}
                 try:
                     # 落库阶段同样逐通道隔离（评审 P1-1）：Mongo/库工厂/脏 payload 异常
                     # 只算本通道失败，不连带后续通道全部不落库
                     results[key] = await asyncio.to_thread(fn, self._database_factory(), payload)
                 except Exception as error:
                     results[key] = {"ok": False, "reason": f"archive_failed:{error}"}
+                round_lanes[key]["item_n"] = results[key].get("item_n")
+                if not results[key].get("ok"):
+                    round_lanes[key]["reason"] = results[key].get("reason")
             # 2013 题材库热度 / 2203 涨停原因语料（2026-11-10 裁决）：改由 collector
             # 推送即落库（单写者），本服务不再轮询这两通道；本轮结果仅标注迁移态。
             results["reason"] = {"ok": True, "note": "moved_to_collector_push_time"}
@@ -1693,6 +1734,13 @@ class DabanPoolArchiver:
         self._last_result = results
         self._last_error = None if all(r.get("ok") for r in results.values()) \
             else ";".join(f"{k}:{r.get('reason')}" for k, r in results.items() if not r.get("ok"))
+        # 轮次记录（纯观测，环形有界）：起止时刻 + 各打板通道抓到页数/应有页数/成员数
+        self._round_log.append({
+            "started_at": _ctx_now.isoformat(),
+            "ended_at": self._clock().isoformat(),
+            "lanes": round_lanes,
+            "ok": all(bool(r.get("ok")) for r in results.values()),
+        })
 
 
 _daban_pool_archiver: Optional[DabanPoolArchiver] = None

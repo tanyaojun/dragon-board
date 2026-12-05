@@ -54,11 +54,18 @@ from backend.analysis.hotlist.auction_leader_ammo import (
     auction_push_line,
     auction_limit_line,
     auction_structure_line,
+    auction_struct_anchor_line,
     auction_trial_line,
     auction_trial_peer_line,
     auction_theme_library_line,
     build_auction_leader_narrative,
     build_auction_sector_narrative,
+    struct_anchor,
+    terminal_match_view,
+    seal_anchor_gap,
+    seal_anchor_prohibition,
+    seal_move_supported,
+    shape_rule_mismatch,
 )
 from backend.analysis.hotlist.jev_driver_ammo import DEFAULT_DATASET_ID
 from backend.services.kpl_ranking_service import (
@@ -72,6 +79,7 @@ from backend.analysis.hotlist.theme_leader_ammo import (
     board_ladder_line,
     limitup_reason_line,
     lhb_line,
+    lhb_on_board_codes,
     notice_count_line,
     popularity_rank_line,
     regulatory_risk_line,
@@ -83,7 +91,10 @@ from backend.analysis.hotlist.theme_leader_ammo import (
 from backend.operations.auction_bidding_facts import (
     _bid_line_state as _trio_line_state,
     apply_trio,
-    resolve_bidding_trio)
+    auction_matched_ready,
+    matched_pcts_for_date,
+    resolve_bidding_trio,
+    terminal_matched_pct_map)
 from backend.operations.auction_trial_gate import apply_trial_gate, load_trial_pool
 from backend.operations.auction_selection_sources import (
     PICKS_COLLECTION,
@@ -536,6 +547,44 @@ def _bidding_series_line_for(db: Any, date: str, code: str,
     return line
 
 
+def _leader_lhb_line(lhb_facts: dict | None, *, lhb_codes: list[str],
+                     lhb_roles: dict[str, str], self_code: str,
+                     prev_date: str | None) -> tuple[str | None, int | None]:
+    """个股档龙虎榜行：只渲染待判龙头自身段，板内同伴折叠为计数。
+
+    同伴龙虎榜条目是板内同伴事实而非本股证据（「续板基础」题只消费自身资金），
+    故同伴上榜数以「板内相关个股 N 只上榜」附注（自身在榜时行文「另 N 只」）。
+    上榜判据与共享 lhb_line 的 ordered 成员同一口径（lhb_on_board_codes）；
+    自身未上榜仅在双端点成功（list_ok+stock_ok，验证后缺席）时写「未上榜」，
+    端点失败等不可验证情形只出计数不断言缺席；自身与同伴均未在榜沿用共享行
+    既有验证后缺席文案（「当日全市场上榜 N 只…0 只上榜」/整行缺席）。
+    返回 (行文本, 同伴上榜数)；facts=None → (None, None)（不可验证）。
+    """
+    if lhb_facts is None:
+        return None, None
+    self_key = str(self_code)[-6:]
+    peer_keys = [k for k in lhb_codes if k != self_key]
+    on_board = lhb_on_board_codes(lhb_facts, lhb_codes)
+    peer_n = sum(1 for k in peer_keys if k in on_board)
+    head = f"龙虎榜（{prev_date} 榜单）：" if prev_date else "龙虎榜："
+    if self_key in on_board:
+        txt = lhb_line(lhb_facts, codes=[self_key],
+                       roles={self_key: lhb_roles.get(self_key, "待判龙头")})
+        if txt:
+            if peer_n:
+                txt += f"；板内相关个股另 {peer_n} 只上榜"
+            txt = txt.replace("龙虎榜：", head, 1)
+        return txt, peer_n
+    if peer_n:
+        verified = bool(lhb_facts.get("list_ok")) and bool(lhb_facts.get("stock_ok"))
+        lead_txt = "待判龙头未上榜；" if verified else ""
+        return head + lead_txt + f"板内相关个股 {peer_n} 只上榜", peer_n
+    txt = lhb_line(lhb_facts, codes=lhb_codes, roles=lhb_roles)
+    if txt and prev_date:
+        txt = txt.replace("龙虎榜：", head, 1)
+    return txt, peer_n
+
+
 def build_one(db: Any, date: str, prev_date: str | None, row: dict,
               *, t1_row: dict | None, pool_prev: dict, lanes: dict, mbl_state: dict | None = None,
               gene_corpus: dict, notice_corpus: dict, heat_corpus: dict,
@@ -547,14 +596,23 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
               prev_cross: dict | None = None, streak_map: dict | None = None,
               trial: dict | None = None, reg_corpus: dict | None = None,
               trial_strength: dict | None = None,
-              series_facts: tuple[dict | None, dict] | None = None) -> dict:
+              series_facts: tuple[dict | None, dict] | None = None,
+              matched_pcts: dict | None = None,
+              matched_srcs: dict | None = None,
+              matched_ready: bool = True) -> dict:
     """个股级投喂组装（零网络零模型）：T−1 语料 + 当日竞价 + 推送行。
 
+    matched_ready = 当日撮合终值档就绪（auction_matched_ready 判据，与晨跑槽
+    屏障同一实现）；缺席日产出带 corpusState.matchedReady=False 降级审计。
     series_facts = load_series_facts 产物（当日竞价序列逐股事实，一轮内共用；缺省现读）。
+    matched_pcts/matched_srcs = 当日 09:25 撮合涨幅终值映射与逐股来源
+    （terminal_matched_pct_map 产物，一轮内共用）：竞价行「竞价涨幅」与同板竞价
+    对比的撮合涨幅单主链；None = 仅由本股试盘行推导（直接调用缺省）；映射无该股
+    = 竞价涨幅缺席（不回退竞价池快照列）。
 
     trial = 试盘源载荷（增量2 骨架，合同定案前恒 None → trialState=contract_pending，
-    叙事无试盘行；定案后 = {"row": 盯盘试盘行具名字段, "source", "fetchedAt",
-    "prevPercentCross"}，由晨间窗内采集器單股传入）。
+    叙事无试盘行；定案后 = {"row": 试盘行具名字段, "source", "fetchedAt",
+    "prevPercentCross"}）。
     trial_strength = 第三源 trialStrength 载荷（trial 源 leader 传入）。"""
     code = str(row.get("code") or "")
     board = row.get("board")
@@ -575,12 +633,32 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
         if isinstance(jt, str) and jt:
             facts["ztTime"] = jt[:5]
     bid_items = lanes.get("bid") or {}
+    if matched_pcts is None:
+        trow0 = (trial or {}).get("row") or {}
+        matched_pcts, matched_srcs = terminal_matched_pct_map(
+            trial_rows=({code: trow0} if isinstance(trow0, dict) else {}))
+
+    def _lane_pct(c: str) -> Any:
+        return (bid_items.get(c) or {}).get("bidding_pct")
+
     # board=None（未归属）不出 peers：「同板竞价对比」名不副实（review nit）
-    peers = [{"name": r.get("name"), "code": r.get("code"), "pct": (bid_items.get(str(r.get("code"))) or {}).get("bidding_pct"),
+    peers = [{"name": r.get("name"), "code": r.get("code"),
+              "pct": matched_pcts.get(str(r.get("code"))[-6:]),
               "amount": (bid_items.get(str(r.get("code"))) or {}).get("bidding_amount")}
              for r in board_codes if str(r.get("code")) != code] if board else []
     bid_item = bid_items.get(code)
     bid_source = None
+    # 竞价池快照列原值（2103 竞价池日档 bidding_pct；撮合前掉池股会冻结在撤单前
+    # 虚拟价，不作撮合值）：仅留痕审计
+    bid_lane_pct = _lane_pct(code)
+    # 撮合涨幅单主链：只取终值来源映射（mbl_terminal/tencent_open/tencent_auction），
+    # 缺席即缺席（竞价行不出「竞价涨幅」段、同板对比只出名与额、过程事实行不出
+    # 撮合差段、落库 auctionPct=None）
+    matched_pct = matched_pcts.get(code[-6:])
+    matched_src = ((matched_srcs or {}).get(code[-6:])
+                   if matched_pct is not None else None)
+    if bid_item is not None:
+        bid_item = {**bid_item, "bidding_pct": matched_pct}
     # 补源原始 item 留痕（腾讯榜外补源数值盘后不可重采，落库后 rebuild 可重建
     # 主股行与同板 peers，消「重跑冻结语料永不更新」与「rebuild 盲区」复合缺陷）
     supplement_item = None
@@ -590,16 +668,6 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
             supplement_item = dict(bid_item)
         bid_item = {**bid_item, "ratio_prev_vol": derive_bid_ratio_prev_vol(
             bid_item, (basis_map or {}).get(code))}
-    # 撮合涨幅读数锚（过程事实行首帧→撮合差）：bid 通道 bidding_pct 优先
-    # （落库 auctionPct 同源，含腾讯竞价补源），试盘行 jj_percent 兜底；非数值不参与
-    matched_pct = None
-    bp = (bid_item or {}).get("bidding_pct")
-    if isinstance(bp, (int, float)) and not isinstance(bp, bool):
-        matched_pct = bp
-    else:
-        jp = ((trial or {}).get("row") or {}).get("jj_percent")
-        if isinstance(jp, (int, float)) and not isinstance(jp, bool):
-            matched_pct = jp
     bid_entries = [{"label": f"{row.get('name') or code}",
                     "item": bid_item, "peers": peers}]
     bid_line_txt = auction_bid_line(bid_entries)
@@ -612,17 +680,22 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
         head_label="昨日封板质量")
     lhb_codes, lhb_roles = _lhb_codes_roles(
         [str(r.get("code")) for r in board_codes], [(code, "待判龙头")])
-    lhb_txt = lhb_line(lhb_facts, codes=lhb_codes, roles=lhb_roles) \
-        if lhb_facts is not None else None
-    if lhb_txt and prev_date:
-        lhb_txt = lhb_txt.replace("龙虎榜：", f"龙虎榜（{prev_date} 榜单）：", 1)
-    # 监管风险行（2026-11-15 预登记）：T−1 收盘档 reg_by_code，scope 同龙虎榜行
+    lhb_txt, lhb_peer_on_board_n = _leader_lhb_line(
+        lhb_facts, lhb_codes=lhb_codes, lhb_roles=lhb_roles, self_code=code,
+        prev_date=prev_date)
+    # 监管风险行：T−1 收盘档 reg_by_code；个股档只渲染待判龙头自身条目
+    # （同伴监管条目非本股证据），同伴命中折计数落 corpusState
+    self_key = code[-6:]
     reg_entries = regulatory_entries_for_codes(lhb_codes, lhb_roles, reg_corpus or {})
-    reg_line = regulatory_risk_line(reg_entries)
+    reg_line = regulatory_risk_line(
+        [e for e in reg_entries if str(e.get("code") or "") == self_key])
+    reg_peer_hit_n = (sum(1 for e in reg_entries
+                          if str(e.get("code") or "") != self_key)
+                      if (reg_corpus or {}).get("laneOk") else None)
     block = digest.build_theme_evidence_block(
         db, board_name=board or "", date=date, leader_code=code, sealed_codes=None,
         l2_fallback_date=prev_date, leader_expound_chars=1200, include_morning=True,
-        include_flash=True, include_article=True)
+        include_flash=True, include_article=True, leader_name=row.get("name"))
     series_state: dict = {}
     # 多源叙事行：入选来源（主来源徽章在首）+ 机会文章行（机会源载荷）；
     # 锚按主来源分桶（无同源已结算样本 → None 整行缺席，置信度≤0.6 承接）
@@ -636,6 +709,25 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
                           if row.get("boardSource") == ABM.SOURCE_KPL else None)
     # 2026-11-18a：涨停原因/热度排名共用条目（同源 reason_corpus，零新采集）
     reason_entries = reason_entries_for_leaders(rows, reason_corpus)
+    # 结构锚档原料行（在场=事实，判档与叙事共用同一渲染产物）
+    structure_txt = auction_structure_line(facts, prev_date=prev_date)
+    gene_txt = zt_gene_line(gene_entries_for_leaders(rows, gene_corpus))
+    popularity_txt = popularity_rank_line(reason_entries)
+    notice_txt = notice_count_line(notice_entries_for_leaders(rows, notice_corpus))
+    # 首帧涨幅（竞价过程事实首帧；序列档缺席/该股无帧 → None，过程轴按未回落读）
+    _sf_all = ((series_facts or (None, {}))[0] or {}) if series_facts else {}
+    first_pct = (((_sf_all.get(code[-6:]) or {}).get("first") or {}).get("bidding_pct"))
+    # 结构锚档（程序直算五级；撮合涨幅缺席 → anchorState=no_matched_pct 整行缺席）
+    _anchor = struct_anchor(
+        code=code, matched_pct=matched_pct, matched_src=matched_src,
+        first_pct=first_pct, sealed_prev=facts.get("sealedPrev"),
+        structure_line=structure_txt, gene_line=gene_txt,
+        popularity_rank_line=popularity_txt, notice_count_line=notice_txt,
+        trial_row=(trial or {}).get("row"),
+        zt_buy_amount=(bid_item or {}).get("zt_buy_amount"),
+        rank=(trial_strength or {}).get("pctRank"),
+        rank_n=(trial_strength or {}).get("pctBoardN"))
+    struct_line = auction_struct_anchor_line(_anchor)
     narrative = build_auction_leader_narrative(
         date=date, prev_date=prev_date,
         leader_name=str(row.get("name") or ""), leader_code=code, board=board,
@@ -653,44 +745,52 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
                                             head="明天炒什么："),
         push_line=None,   # 推送行由 run() 注入（全日共用 entries，个股级只列自身）
         bid_line=bid_line_txt,
-        trial_line=auction_trial_line((trial or {}).get("row")),
+        # 撮合涨幅单主链=竞价行；竞价行未出该段时试盘行承载
+        trial_line=auction_trial_line(
+            (trial or {}).get("row"),
+            matched_elsewhere="竞价涨幅 " in (bid_line_txt or "")),
         bidding_series_line=_bidding_series_line_for(db, date, code, series_state,
                                                      matched_pct=matched_pct,
                                                      series=series_facts),
         peer_line=auction_trial_peer_line(trial_strength),
         limit_line=auction_limit_line(code),
-        structure=auction_structure_line(facts, prev_date=prev_date),
+        structure=structure_txt,
         seal_quality_line=prev_seal_txt,
         ladder_line=_auction_ladder_line(t1_row, prev_date),
+        struct_anchor_line=struct_line,
         base_rate=auction_base_rate_line(base_rate_stats, bucket_badge=_bucket_badge),
         sector_judgment=sector_judgment_line(sector_judgment),
         theme_heat_line=theme_heat_line(theme_heat_entries_for_leaders(rows, heat_corpus)),
-        gene_line=zt_gene_line(gene_entries_for_leaders(rows, gene_corpus)),
+        gene_line=gene_txt,
         reason_line=limitup_reason_line(reason_entries),
-        popularity_rank_line=popularity_rank_line(reason_entries),
-        notice_count_line=notice_count_line(notice_entries_for_leaders(rows, notice_corpus)),
+        popularity_rank_line=popularity_txt,
+        notice_count_line=notice_txt,
         regulatory_line=reg_line,
         lhb_facts_line=lhb_txt,
         evidence_block=block["text"])
-    # 锚档（封板偏离依据审计用）：基础率锚行所处概率档；锚缺席 → None
-    _rate = (base_rate_stats or {}).get("rate")
-    anchor_bucket = ("high_ge65" if _rate >= 65 else "mid_45_65" if _rate >= 45
-                     else "low_25_45" if _rate >= 25 else "verylow_lt25")         if isinstance(_rate, (int, float)) else None
     return {"docKind": DOC_KIND_LEADER, "row": row, "narrative": narrative,
             "evidence": block,
-            "anchorBucket": anchor_bucket,
+            # 结构锚档判档结果（落库字段与 structFacts 审计载荷的单一来源）
+            "structAnchor": _anchor,
             # 六件套行结构化留痕（2026-11-19 投影层：供 rebuild 路径 A 精确换行）
             "bidLine": bid_line_txt,
             "bidLineState": _trio_line_state(lanes.get("bidTrioCensus") or {},
                                              lanes.get("bidTrio") or {}, [code],
                                              lanes.get("bidTrioState")),
-            # 真竞价涨幅（09:25 匹配价，bid 通道 bidding_pct；含腾讯榜外补源）——
-            # 与推送芯片 pct（实时涨幅）严格分离，落库 auctionPct 取此值（2026-11-14 修复）
-            "auctionBidPct": (bid_item or {}).get("bidding_pct"),
+            # 09:25 撮合涨幅（撮合冻结单主链，映射缺席=None），落库 auctionPct
+            "auctionBidPct": matched_pct,
             "lhbState": _lhb_state_payload(lhb_facts, line_rendered=lhb_txt is not None),
             "regulatoryState": _regulatory_state(reg_corpus or {}, reg_entries),
             "corpusState": {"prevDate": prev_date, "bidLane": lanes.get("bidLane"),
                             "bidIn": code in bid_items, "bidSource": bid_source,
+                            "bidLanePct": _fnum(bid_lane_pct),
+                            # 撮合涨幅来源（终值三类，None=缺席）；bidLanePct 为
+                            # 2103 池档快照列原值留痕，不作撮合值
+                            "matchedPctSrc": matched_src,
+                            "trialJJSource": (((trial or {}).get("row") or {}).get("jjSource")
+                                              if isinstance((trial or {}).get("row"), dict)
+                                              else None),
+                            "matchedReady": matched_ready,
                             "bidSupplement": bid_supplement,
                             "bidSupplementItem": supplement_item,
                             "bidTrio": (lanes.get("bidTrio") or {}).get(code),
@@ -700,6 +800,10 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
                             "prevSealRendered": prev_seal_txt is not None,
                             "l2Date": block.get("l2Date"),
                             "l2FallbackUsed": block.get("l2FallbackUsed"),
+                            # 龙虎榜/监管同伴计数（同伴条目非本股证据，叙事只留自身段；
+                            # None=不可验证：facts 缺席 / 监管 lane 未成功）
+                            "lhbPeerOnBoardN": lhb_peer_on_board_n,
+                            "regulatoryPeerHitN": reg_peer_hit_n,
                             "lhbDate": prev_date,
                             "morningState": block.get("morningState"),
                             "morningDate": block.get("morningDate"),
@@ -725,8 +829,13 @@ def build_sector_one(db: Any, date: str, prev_date: str | None, board: str,
                      market_line: str, base_rate_stats: dict | None,
                      push_entries: list[dict],
                      basis_map: dict | None = None, basis_state: str = "missing",
-                     prev_cross: dict | None = None, reg_corpus: dict | None = None) -> dict:
-    """板块级投喂组装（深度/延续两题；板内推送股并列事实）。"""
+                     prev_cross: dict | None = None, reg_corpus: dict | None = None,
+                     matched_pcts: dict | None = None,
+                     matched_ready: bool = True) -> dict:
+    """板块级投喂组装（深度/延续两题；板内入选股并列事实）。
+
+    matched_pcts = 当日 09:25 撮合涨幅映射（个股档同款单主链）；映射缺席股
+    竞价涨幅段缺席（不回退竞价池快照列）。matched_ready 同个股档。"""
     members = []
     for r in rows:
         code = str(r.get("code") or "")
@@ -738,6 +847,9 @@ def build_sector_one(db: Any, date: str, prev_date: str | None, board: str,
     for r in rows:
         _bi = bid_items.get(str(r.get("code")))
         if _bi is not None:
+            # 撮合涨幅单主链：只写映射值，映射缺席置 None（段缺席，不回退池档快照列）
+            _bi = {**_bi, "bidding_pct": (matched_pcts or {}).get(
+                str(r.get("code") or "")[-6:])}
             _bi = {**_bi, "ratio_prev_vol": derive_bid_ratio_prev_vol(
                 _bi, (basis_map or {}).get(str(r.get("code"))))}
         bid_entries.append({"label": str(r.get("name") or r.get("code")), "item": _bi})
@@ -785,19 +897,9 @@ def build_sector_one(db: Any, date: str, prev_date: str | None, board: str,
                             "flashCoverage": block.get("flashCoverage"),
                             "articleState": block.get("articleState"),
                             "articleDate": block.get("articleDate"),
-                            "articleCoverage": block.get("articleCoverage")},
+                            "articleCoverage": block.get("articleCoverage"),
+                            "matchedReady": matched_ready},
             "chars": len(narrative), "estimatedTokens": estimate_tokens(len(narrative))}
-
-
-def _seal_deviation_mismatch(choice: Any, basis: Any,
-                             anchor_bucket: str | None) -> bool | None:
-    """封板档位与偏离依据的一致性审计：偏离锚档但依据选 anchor_aligned（或与锚
-    同档却选了偏离依据）→ True；锚档缺席（锚行缺席日）→ None 不可判。"""
-    if anchor_bucket is None or not choice or not basis:
-        return None
-    deviates = choice != anchor_bucket
-    basis_deviates = basis != "anchor_aligned"
-    return deviates != basis_deviates
 
 
 def _archive_overwritten_doc(old: dict, *, archive_dir: Path | None = None) -> str | None:
@@ -847,11 +949,14 @@ def _label_one(db, col, date: str, built: dict, *,
                                         prob_key="auction_leader_seal_today") \
         if parsed["ok"] else (answers_src, {"applied": False, "reason": None})
     # 证据门范围：个股档只强制催化硬度题，封板/形态/
-    # 偏离依据三题交模型按竞价证据判（题材证据仅作封板题③背景）；板块档仍门两题。
+    # 续板基础三题交模型按各自证据判（题材证据仅作封板题③背景）；板块档仍门两题。
+    # 结构锚档判档结果（个股档专有；板块档一律 None）
+    _sa = built.get("structAnchor") if doc_kind == DOC_KIND_LEADER else None
+    _sa = _sa if isinstance(_sa, dict) else None
     seal = answers.get("auction_leader_seal_today") or {}
     hard = answers.get("leader_catalyst_hardness") or {}
     pshape = answers.get("auction_process_shape") or {}
-    dev = answers.get("seal_deviation_basis") or {}
+    carry = answers.get("leader_carry_base") or {}
     depth = answers.get("theme_speculation_depth") or {}
     contn = answers.get("theme_continuation") or {}
     if doc_kind == DOC_KIND_SECTOR:
@@ -923,10 +1028,32 @@ def _label_one(db, col, date: str, built: dict, *,
         "leaderCatalystHardness": hard.get("choice") if doc_kind == DOC_KIND_LEADER else None,
         "auctionProcessShape": pshape.get("choice") if doc_kind == DOC_KIND_LEADER else None,
         "auctionProcessShapeProbabilities": pshape.get("probabilities") if doc_kind == DOC_KIND_LEADER else None,
-        "sealDeviationBasis": dev.get("choice") if doc_kind == DOC_KIND_LEADER else None,
-        # 偏离一致性审计：档位偏离锚档而依据选 anchor_aligned（或反之）→ true（披露，不覆盖模型档）
-        "sealDeviationMismatch": None if doc_kind != DOC_KIND_LEADER else _seal_deviation_mismatch(
-            seal.get("choice"), dev.get("choice"), built.get("anchorBucket")),
+        "leaderCarryBase": carry.get("choice") if doc_kind == DOC_KIND_LEADER else None,
+        # 档位×形态方向审计：现行题集不按形态方向审计（恒 None）；历史代际档由读口
+        # 对无落库值的档即时回算
+        "sealShapeMismatch": None,
+        # 封板五档审计（随每次判答重算，不入冻结清单；板块档一律 None）：
+        # gap=判答档−锚档档序；prohibition=是否触锚档禁令；moveSupported=移档是否有
+        # ≥2 条同向清单证据；shapeRuleMismatch=形态判答与程序两轴读数是否相左
+        "sealAnchorGap": None if doc_kind != DOC_KIND_LEADER else seal_anchor_gap(
+            seal.get("choice"), (_sa or {}).get("level")),
+        "sealAnchorProhibition": None if doc_kind != DOC_KIND_LEADER else seal_anchor_prohibition(
+            seal.get("choice"), (_sa or {}).get("level")),
+        "sealMoveSupported": None if doc_kind != DOC_KIND_LEADER else seal_move_supported(
+            seal.get("choice"), (_sa or {}).get("level"), _sa),
+        "shapeRuleMismatch": None if doc_kind != DOC_KIND_LEADER else shape_rule_mismatch(
+            pshape.get("choice"), _sa),
+        # 结构锚档（程序直算五级，撮合截面事实；板块档一律 None）：
+        # structFacts=判档完整载荷（两轴/在池/活跃四项/微调证据读数）供审计
+        "structAnchorLevel": (_sa or {}).get("level"),
+        "structAnchorRate": (_sa or {}).get("rate"),
+        "structAnchorN": (_sa or {}).get("n"),
+        "structInPool": (_sa or {}).get("inPool"),
+        "structT1Active": (_sa or {}).get("t1Active"),
+        "structFadeKnown": (_sa or {}).get("fadeKnown"),
+        "shapeRule": (_sa or {}).get("shapeRule"),
+        "structAnchorState": (_sa or {}).get("anchorState"),
+        "structFacts": _sa,
         "sectorJudgmentSnapshot": built.get("sectorJudgmentSnapshot"),
 
         "themeSpeculationDepth": depth.get("choice") if doc_kind == DOC_KIND_SECTOR else None,
@@ -949,6 +1076,13 @@ def _label_one(db, col, date: str, built: dict, *,
     for k, v in old.items():
         if k.startswith("outcome"):
             doc[k] = v
+    # 冻结重跑（叙事原样复用）承接重建留痕：被复用叙事可能已是盘后重建形态，
+    # 其晨间原文与重建时间/原因不可随整档覆写丢失；非冻结重跑叙事从头重建
+    # （新档=模型所见），重建标记归零不承接
+    if built.get("corpusFrozen"):
+        for k in ("narrativeMorning", "bidLineMorning", "rebuiltAt", "rebuildReason"):
+            if k in old:
+                doc[k] = old[k]
     # 2026-11-18 bug 修复（广百案审计）：判答回写 built——run() 板块标注循环
     # 以 b.get("answers") 收集板块判答供龙头注入；此前不回写 → 恒 {} → 首跑
     # 龙头叙事板块判定行全链悬空（sectorJudgmentState 恒 sector_missing）。
@@ -1195,6 +1329,9 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     显式传入（rerun 路由保留原 origin）优先。
     """
     db = _db()
+    # 撮合终值档就绪（与晨跑槽就绪屏障同一判据）：档缺席=当日叙事无竞价涨幅段、
+    # 降级产出（corpusState.matchedReady/run 结果透传）
+    matched_ready = auction_matched_ready(db, date)
     if sample_origin is None:
         sample_origin = (SAMPLE_ORIGIN_LIVE if date == time.strftime("%Y-%m-%d")
                          else SAMPLE_ORIGIN_BACKFILL)
@@ -1227,6 +1364,10 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         derived_rows, derived_state = derive_trial_rows_from_series(db, date)
     except Exception as exc:  # noqa: BLE001 派生失败不阻断（fail-visible 留痕）
         derived_rows, derived_state = {}, {"state": f"derive_failed:{type(exc).__name__}"}
+    # 撮合读数终值来源门控（单一收口）：非终值来源行（tencent_live/series_last/
+    # 来源缺位）撮合三读数置 None、过程字段保留；池门/同板对比/叙事/映射统一
+    # 消费门控行，撮合值只认终值来源（mbl_terminal/tencent_open）
+    derived_rows = terminal_match_view(derived_rows)
     timings["derive_s"] = round(time.monotonic() - _ts, 2)
     trial_state: dict = {"state": "skipped_dry_run" if dry_run else "skipped_out_of_window"}
     trial_rows: dict = {}
@@ -1404,6 +1545,7 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         return {"ok": True, "date": date, "timings": timings, "leaders": 0,
                 "skippedReason": "no_leaders", "selection": selection,
                 "sourceStates": source_states,
+                "matchedReady": matched_ready,
                 "selectionFrozen": frozen_doc is not None,
                 "freezeState": freeze_state, "forcedOutsideSelection": forced_outside}
     # 竞昨比原料（腾讯日K，按日 12h 缓存与页面共享；≤入选股数/日、
@@ -1419,13 +1561,15 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     # 仅 09:25–09:30 窗口、仅榜外缺码、单条批量 URL；失败不阻断（榜外照旧缺席）
     bid_items = lanes.get("bid") or {}
     bid_supplement = "skipped_dry_run" if dry_run else "skipped_out_of_window"
+    sup_items: dict = {}
     _ts = time.monotonic()
     if not dry_run and _in_auction_window():
         missing = [r["code"] for r in rows if r["code"] not in bid_items]
         if missing:
             try:
                 sup = get_auction_snapshot_tencent(missing)
-                for c, it in (sup.get("items") or {}).items():
+                sup_items = dict(sup.get("items") or {})
+                for c, it in sup_items.items():
                     bid_items[c] = it
                 bid_supplement = "tencent_auction" if sup.get("items") else "sup_missing"
             except Exception as exc:   # noqa: BLE001 补源失败不阻断
@@ -1433,6 +1577,12 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     timings["tencent_s"] = round(time.monotonic() - _ts, 2)
     if bid_items:
         lanes["bid"] = bid_items   # 写回（lanes 假件可能无 bid 键：保证注入传播）
+    # 09:25 撮合涨幅终值映射（一轮内共用，唯一取值实现）：(a) 撮合档 rows →
+    # (b) 撮合档 supplement_rows → (c) 竞价窗腾讯补源 → 终值来源试盘行，按优先级
+    # 取首个命中；个股/板块叙事竞价行「竞价涨幅」与同板竞价对比逐股取值，映射
+    # 缺席即缺席（不回退竞价池快照列）
+    matched_pcts, matched_srcs = matched_pcts_for_date(
+        db, date, trial_rows=trial_rows, bid_supplement_items=sup_items)
     basis_map: dict = {}
     basis_state = "dry_run_skipped" if dry_run else "missing"
     if basis_thread is not None:
@@ -1483,6 +1633,7 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                                       if gate_meta.get("state") == "unverifiable"
                                       else "trial_gate_excluded_all"),
                     "selection": selection, "sourceStates": source_states,
+                    "matchedReady": matched_ready,
                     "selectionFrozen": False, "freezeState": freeze_state,
                     "forcedOutsideSelection": forced_outside,
                     **({"dryRun": True} if dry_run else {})}
@@ -1570,7 +1721,8 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                 lhb_facts=lhb_facts, market_line=market_line,
                 base_rate_stats=base_rate_stats, push_entries=push_entries,
                 basis_map=basis_map, basis_state=basis_state,
-                prev_cross=prev_cross, reg_corpus=reg_corpus)
+                prev_cross=prev_cross, reg_corpus=reg_corpus,
+                matched_pcts=matched_pcts, matched_ready=matched_ready)
         for board, brows in by_board_all.items()
         if board in todo_boards and board != "未归属"])
     pre_leaders: list[tuple[dict, dict | None, dict | None]] = []
@@ -1606,7 +1758,8 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             trial=trial, reg_corpus=reg_corpus,
             mbl_state=mbl_state,
             trial_strength=r.get("trialStrength"),
-            series_facts=series_facts))
+            series_facts=series_facts, matched_pcts=matched_pcts,
+            matched_srcs=matched_srcs, matched_ready=matched_ready))
     built_leaders: list[dict] = []
     for (r, rerun_doc, trial), built in zip(pre_leaders, _build_pool(build_jobs)):
         board = str(r.get("board") or "未归属")
@@ -1622,6 +1775,9 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             # 晨间补源值 2.01 被 None 覆写 → 列表竞价涨幅列退化 '-'）
             if rerun_doc.get("auctionPct") is not None:
                 built["auctionBidPct"] = rerun_doc["auctionPct"]
+            # 结构锚档同冻结：叙事里的「结构锚档」行是晨间判档产物，落库字段与封板
+            # 审计须对同一份判档载荷（旧档无该载荷 → None，叙事亦无锚档行）
+            built["structAnchor"] = rerun_doc.get("structFacts")
             built["chars"] = len(built["narrative"])
             built["estimatedTokens"] = estimate_tokens(built["chars"])
         else:
@@ -1663,6 +1819,7 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             print(b["narrative"])
         return {"ok": True, "date": date, "timings": timings, "dryRun": True,
                 "leaders": len(todo), "docs": len(built_all), "estimatedTokens": est,
+                "matchedReady": matched_ready,
                 "selection": selection, "sourceStates": source_states,
                 "selectionFrozen": frozen_doc is not None,
                 "freezeState": freeze_state, "forcedOutsideSelection": forced_outside}
@@ -1719,10 +1876,15 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     # 失败 doc）；部分降级仍 ok=True；零开火（人群缺席/无候选）→ 调度层按零落档
     # 不记终态（2026-11-30 裁决，重试自愈）。
     run_ok = not (leader_dispatched_n > 0 and leader_ok_n == 0)
+    # 未就绪产出计入 degraded（撮合档缺席日的降级产出在 run 级聚合可见；
+    # 档级审计走 corpusState.matchedReady，doc status 不因此降级——避免重试链
+    # 对降级日整批重烧 token）
+    degraded_total = degraded_n + (0 if matched_ready else len(built_all))
     result = {"ok": run_ok, "date": date, "timings": timings,
               "leaders": len(todo), "docs": len(built_all),
               "okCount": ok_n, "leaderOkCount": leader_ok_n,
-              "leaderDispatched": leader_dispatched_n, "degraded": degraded_n,
+              "leaderDispatched": leader_dispatched_n, "degraded": degraded_total,
+              "matchedReady": matched_ready,
               "tokensUsed": tokens,
               "estimatedTokensBudgetGuard": est,
               "selection": selection, "sourceStates": source_states,

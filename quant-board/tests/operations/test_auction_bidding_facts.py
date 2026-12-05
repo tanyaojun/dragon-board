@@ -40,6 +40,17 @@ class FakeCol:
         self.docs = {str(d["_id"]): dict(d) for d in (docs or [])}
         self.updates = []
 
+    @staticmethod
+    def _flt_ok(d, flt):
+        """等值 + $exists 筛选（重建入口并发「首次」判据所需的最小查询面）。"""
+        for k, v in (flt or {}).items():
+            if isinstance(v, dict) and set(v) == {"$exists"}:
+                if (k in d) != bool(v["$exists"]):
+                    return False
+            elif d.get(k) != v:
+                return False
+        return True
+
     def find_one(self, q=None, projection=None):
         if self.doc is not None:
             return json.loads(json.dumps(self.doc))
@@ -57,8 +68,12 @@ class FakeCol:
 
     def update_one(self, flt, update, upsert=False):
         self.updates.append((flt, update))
+        cur = self.docs.get(flt["_id"])
+        if cur is not None and not self._flt_ok(cur, flt):
+            return type("UpdRes", (), {"matched_count": 0})()
         d = self.docs.setdefault(flt["_id"], {"_id": flt["_id"]})
         d.update(update.get("$set") or {})
+        return type("UpdRes", (), {"matched_count": 1})()
 
 
 class FakeDb:
@@ -290,11 +305,13 @@ def test_no_mbl_series_day_fallback_state_gate():
     t916 = dt.datetime.fromisoformat(f"{DATE}T09:16:00+08:00").timestamp()
     db = _mk_db(bid_items=[
         {"stock_id": "603030", "bidding_amount": 26669214.0, "bidding_net": 0.0,
-         "bidding_turnover": 1.07, "last_seen_ts": t925, "real_float": 2499813743.0},
+         "bidding_turnover": 1.07, "last_seen_ts": t925, "content_ts": t925,
+         "real_float": 2499813743.0},
         {"stock_id": "600410", "bidding_amount": 0.0, "bidding_net": 0.0,
-         "bidding_turnover": 0.0, "last_seen_ts": t916, "real_float": 20285151636.0},
+         "bidding_turnover": 0.0, "last_seen_ts": t916, "content_ts": t916,
+         "real_float": 20285151636.0},
         {"stock_id": "002685", "bidding_amount": 420443307.0, "bidding_net": -8183651.0,
-         "bidding_turnover": 5.86, "last_seen_ts": t916}])
+         "bidding_turnover": 5.86, "last_seen_ts": t916, "content_ts": t916}])
     out = M.resolve_bidding_trio(db, DATE)
     assert out["state"]["noMblSeriesDay"] is True
     a = out["facts"]["603030"]   # 留池：真 0 净额保留
@@ -306,6 +323,26 @@ def test_no_mbl_series_day_fallback_state_gate():
     assert b["bidding_net_state"] == "missing"
     c = out["facts"]["002685"]   # 掉池但非 0 = 公布事实保留
     assert c["bidding_net"] == -8183651.0 and c["bidding_amount"] == 420443307.0
+
+
+def test_no_mbl_series_day_no_content_ts_not_fresh():
+    """旧档无 content_ts（仅 last_seen_ts）→ 不可判新鲜：0 值缺位（不回退
+    last_seen_ts 冒充留池证据），非 0 公布事实照常保留，读旧档不抛错。"""
+    import datetime as dt
+    t925 = dt.datetime.fromisoformat(f"{DATE}T09:26:00+08:00").timestamp()
+    db = _mk_db(bid_items=[
+        {"stock_id": "603030", "bidding_amount": 26669214.0, "bidding_net": 0.0,
+         "bidding_turnover": 1.07, "last_seen_ts": t925, "real_float": 2499813743.0},
+        {"stock_id": "600410", "bidding_amount": 0.0, "bidding_net": 0.0,
+         "bidding_turnover": 0.0, "last_seen_ts": t925, "real_float": 20285151636.0}])
+    out = M.resolve_bidding_trio(db, DATE)
+    a = out["facts"]["603030"]
+    assert a["bidding_amount"] == 26669214.0   # 非 0 公布事实保留
+    assert a["bidding_net"] is None            # 0 值不可证留池 → 缺位
+    assert a["bidding_turnover"] == 1.07
+    b = out["facts"]["600410"]
+    assert b["bidding_amount"] is None and b["bidding_net"] is None \
+        and b["bidding_turnover"] is None
 
 
 def test_not_in_auction_pool_and_tencent_privilege_retired():
@@ -378,7 +415,7 @@ def test_stale_bid_final_rescued_by_series_pick():
     db = _mk_db(
         bid_items=[{"stock_id": "300857", "bidding_amount": 8086800.0,
                     "bidding_net": 0.0, "bidding_turnover": 0.0,
-                    "last_seen_ts": t_end}],
+                    "last_seen_ts": t_end, "content_ts": t_end}],
         ticks=[_tick("09:24:36", [_it("300857", amt=39435400.0)]),
                _tick("09:25:13", [_it("300857", amt=101707289.0, tur=0.23),
                                   _it("603030", amt=26669214.0, tur=1.07)]),
@@ -396,6 +433,35 @@ def test_stale_bid_final_rescued_by_series_pick():
 
 # ══════ 语料外科重建（计划 §4.8/§7-12）══════
 
+def test_terminal_matched_pct_map_priority_sources():
+    """撮合涨幅终值映射唯一构造：按 (a) 撮合档 rows → (b) supplement_rows →
+    (c) runner 腾讯竞价补源 → 终值来源试盘行取首个命中；非终值来源试盘行与
+    非补源 bid item 不进映射。"""
+    pcts, srcs = M.terminal_matched_pct_map(
+        matched_rows={"600120": {"pct": 4.9}},
+        matched_sup_rows={"600198": {"pct": 2.9}},
+        bid_supplement_items={"603135": {"source": "tencent_auction",
+                                         "bidding_pct": 3.0},
+                              "603999": {"source": "kpl_bid_lane",
+                                         "bidding_pct": 9.9}},
+        trial_rows={"600120": {"jj_percent": 4.9, "jjSource": "mbl_terminal"},
+                    "600641": {"jj_percent": 5.14, "jjSource": "tencent_open"},
+                    "600520": {"jj_percent": 9.61, "jjSource": "tencent_live"}})
+    assert pcts == {"600120": 4.9, "600198": 2.9, "603135": 3.0, "600641": 5.14}
+    assert srcs == {"600120": "mbl_terminal", "600198": "tencent_open",
+                    "603135": "tencent_auction", "600641": "tencent_open"}
+    assert "600520" not in pcts and "603999" not in pcts
+    # 优先级：同码多来源取首类（rows 压过补源与试盘行）
+    p2, s2 = M.terminal_matched_pct_map(
+        matched_rows={"600120": {"pct": 4.9}},
+        matched_sup_rows={"600120": {"pct": 4.8}},
+        bid_supplement_items={"600120": {"source": "tencent_auction",
+                                         "bidding_pct": 4.7}},
+        trial_rows={"600120": {"jj_percent": 4.6, "jjSource": "mbl_terminal"}})
+    assert p2 == {"600120": 4.9} and s2 == {"600120": "mbl_terminal"}
+    assert M.terminal_matched_pct_map() == ({}, {})
+
+
 def _labels_db(fx):
     db = FakeDb({k: _col_for(k, v) for k, v in fx.items()
                  if k != "hotlist_jev_auction_leader_labels"})
@@ -404,10 +470,27 @@ def _labels_db(fx):
     return db
 
 
+def _seed_trial_frozen(db, rows: dict) -> None:
+    """冻结试盘档种子（schema=4 读穿）：终值来源行=撮合涨幅映射唯一原料。"""
+    db.cols["kpl_auction_trial_frozen"] = FakeCol(doc={
+        "_id": DATE, "schema": 4,
+        "rows": {c: {"jj_percent": p, "jjSource": "mbl_terminal"}
+                 for c, p in rows.items()}})
+
+
+def _leader_codes(fx) -> list[str]:
+    return [str(d.get("code"))[-6:]
+            for d in fx["hotlist_jev_auction_leader_labels"]
+            if d.get("docKind") == "leader" and d.get("code")]
+
+
 def test_rebuild_path_b_fallback_600410(fx):
     """今日存量档（无 bidLine）路径 B：600410 行无「竞价净额」、有「竞价成交额
-    1.24亿」观测串；伪 0 竞昨比（旧额 0 派生）剔除；其余行零漂移。"""
+    1.24亿」观测串；伪 0 竞昨比（旧额 0 派生）剔除；竞价涨幅=撮合冻结值；
+    其余行零漂移。"""
     db = _labels_db(fx)
+    # 撮合涨幅单主链种子：600410 自身 + 同板 peer 002685 华东重机（+10.04）
+    _seed_trial_frozen(db, {"600410": 2.5, "002685": 10.04})
     doc0 = next(d for d in fx["hotlist_jev_auction_leader_labels"]
                 if d.get("code") == "600410")
     rep = M.rebuild_auction_bid_lines(db, DATE)
@@ -420,8 +503,9 @@ def test_rebuild_path_b_fallback_600410(fx):
     assert "竞价净额" not in ln            # 缺位整段缺席（红线 8）
     assert "竞价成交额 1.24亿" in ln       # col10 掉池前观测
     assert "竞价换手 0.61%" in ln        # 派生换手
+    assert "竞价涨幅 +2.50%" in ln, "重建后竞价涨幅=撮合冻结值（非池档快照列）"
     assert "竞昨比" not in ln              # 旧 ratio 0.00% 由缺位额派生 = 伪 0 → 剔除
-    assert "同板竞价对比 华东重机 +10.04% 额 4.20亿" in ln   # peers 投影值
+    assert "同板竞价对比 华东重机 +10.04% 额 4.20亿" in ln   # peers 映射值
     assert new["bidLine"] == ln
     assert new["bidLineState"]["codes"]["600410"]["net_state"] == "missing"
     assert new["rebuiltAt"] and new["rebuildReason"]
@@ -433,8 +517,21 @@ def test_rebuild_path_b_fallback_600410(fx):
     assert len(diff) == 1 and diff[0][0].startswith("竞价（")
 
 
+def test_rebuild_matched_pct_absent_no_segment(fx):
+    """映射缺席 → 该股竞价涨幅段缺席（池档快照列不回退）；同板对比只出名与额。"""
+    db = _labels_db(fx)
+    rep = M.rebuild_auction_bid_lines(db, DATE)
+    col = db.cols["hotlist_jev_auction_leader_labels"]
+    new = col.docs[f"{DATE}:600410"]
+    ln = next(x for x in new["narrative"].split("\n") if x.startswith("竞价（"))
+    assert "竞价涨幅" not in ln, "映射缺席=段缺席，池档快照列值不出场"
+    # 同板 peer（002685 华东重机，日档在）无映射 → 只出名与额
+    assert "华东重机 额 4.20亿" in ln and "华东重机 +" not in ln
+
+
 def test_rebuild_valid_ratio_carryover(fx):
-    """留池股旧竞昨比（旧额>0 派生）原串保留（basis 离线不可恢复，零外呼）。"""
+    """留池股旧竞昨比（旧额>0 派生）原串保留（basis 离线不可恢复，零外呼）；
+    映射缺席 → 竞价涨幅段缺席（池档快照列不回退）。"""
     db = _labels_db(fx)
     doc0 = next(d for d in fx["hotlist_jev_auction_leader_labels"]
                 if d.get("code") == "603030")
@@ -447,6 +544,7 @@ def test_rebuild_valid_ratio_carryover(fx):
     if m and float(m.group(1)) > 0:
         assert f"竞昨比 {m.group(1)}%" in new_ln
     assert "竞价净额 1110.9万" in new_ln   # 公布净额照出（11109148 → 1110.9万）
+    assert "竞价涨幅" not in new_ln, "无映射不出竞价涨幅段"
     assert rep["ok"]
 
 
@@ -573,6 +671,110 @@ def test_rebuild_idempotent_second_run(fx):
     assert rep2["no_change_n"] == rep2["docs_n"]
 
 
+def test_rebuild_first_rewrite_saves_morning_fields(fx):
+    """首次改写留存晨间叙事：narrativeMorning=改写前全文、bidLineMorning=改写前
+    竞价行（路径 B 前缀定位行），报告 morningSaved=true；再次真改写不覆盖。"""
+    db = _labels_db(fx)
+    _seed_trial_frozen(db, {"600410": 2.5})
+    doc0 = next(d for d in fx["hotlist_jev_auction_leader_labels"]
+                if d.get("code") == "600410")
+    old_line = next(ln for ln in doc0["narrative"].split("\n")
+                    if ln.startswith("竞价（"))
+    rep = M.rebuild_auction_bid_lines(db, DATE)
+    col = db.cols["hotlist_jev_auction_leader_labels"]
+    new = col.docs[f"{DATE}:600410"]
+    assert new["narrativeMorning"] == doc0["narrative"]
+    assert new["bidLineMorning"] == old_line
+    e = next(d for d in rep["per_doc"] if d["_id"] == f"{DATE}:600410")
+    assert e["morningSaved"] is True
+    # 二次真改写（映射值已变 → 行再变）：晨间两字段保持首轮留存值
+    _seed_trial_frozen(db, {"600410": 3.3})
+    rep2 = M.rebuild_auction_bid_lines(db, DATE)
+    new2 = col.docs[f"{DATE}:600410"]
+    assert new2["narrativeMorning"] == doc0["narrative"]
+    assert new2["bidLineMorning"] == old_line
+    assert "竞价涨幅 +3.30%" in new2["narrative"], "第二次改写照常生效"
+    e2 = next(d for d in rep2["per_doc"] if d["_id"] == f"{DATE}:600410")
+    assert e2["morningSaved"] is False
+
+
+def test_rebuild_already_rebuilt_doc_keeps_morning_absent(fx):
+    """已带重建留痕的档（有 rebuiltAt 无晨间字段）：档上叙事已非晨间原文，
+    不冒充——两字段保持缺席，报告 morningSaved=false。"""
+    db = _labels_db(fx)
+    _seed_trial_frozen(db, {"600410": 2.5})
+    col = db.cols["hotlist_jev_auction_leader_labels"]
+    doc = col.docs[f"{DATE}:600410"]
+    old_narrative = doc["narrative"]
+    doc["rebuiltAt"] = "2026-11-19T20:54:00"
+    doc["rebuildReason"] = "legacy_rebuild"
+    rep = M.rebuild_auction_bid_lines(db, DATE)
+    new = col.docs[f"{DATE}:600410"]
+    assert "narrativeMorning" not in new and "bidLineMorning" not in new
+    assert new["narrative"] != old_narrative, "改写本身照常完成"
+    e = next(d for d in rep["per_doc"] if d["_id"] == f"{DATE}:600410")
+    assert e["morningSaved"] is False
+
+
+def test_rebuild_sector_saves_morning_fields(fx):
+    """sector 档同样首次留存晨间叙事与竞价行。"""
+    db = _labels_db(fx)
+    _seed_trial_frozen(db, {"002916": 5.0})
+    sid = f"{DATE}:board:AI硬件"
+    doc0 = next(d for d in fx["hotlist_jev_auction_leader_labels"] if d["_id"] == sid)
+    old_line = next(ln for ln in doc0["narrative"].split("\n")
+                    if ln.startswith("竞价（"))
+    rep = M.rebuild_auction_bid_lines(db, DATE)
+    col = db.cols["hotlist_jev_auction_leader_labels"]
+    new = col.docs[sid]
+    assert new["narrativeMorning"] == doc0["narrative"]
+    assert new["bidLineMorning"] == old_line
+    e = next(d for d in rep["per_doc"] if d["_id"] == sid)
+    assert e["morningSaved"] is True and e["docKind"] == "sector"
+
+
+def test_rebuild_no_prior_line_bid_morning_none(fx):
+    """旧叙事无竞价行（old_line=None）→ 首次改写 bidLineMorning=None（缺席如实
+    留痕），晨间叙事仍全文留存。"""
+    db = _labels_db(fx)
+    _seed_trial_frozen(db, {"600410": 2.5})
+    col = db.cols["hotlist_jev_auction_leader_labels"]
+    doc = col.docs[f"{DATE}:600410"]
+    stripped = "\n".join(ln for ln in doc["narrative"].split("\n")
+                         if not ln.startswith("竞价（"))
+    doc["narrative"] = stripped
+    rep = M.rebuild_auction_bid_lines(db, DATE)
+    new = col.docs[f"{DATE}:600410"]
+    assert new["bidLineMorning"] is None
+    assert new["narrativeMorning"] == stripped
+    e = next(d for d in rep["per_doc"] if d["_id"] == f"{DATE}:600410")
+    assert e["morningSaved"] is True and e["action"] == "inserted"
+
+
+def test_rebuild_concurrent_first_miss_falls_back(fx):
+    """并发首次判据：带 rebuiltAt 不在场的筛选未命中（已被并发写者重建）→
+    退回不带晨间字段的普通更新，改写完成且晨间两字段不写。"""
+    db = _labels_db(fx)
+    _seed_trial_frozen(db, {"600410": 2.5})
+    col = db.cols["hotlist_jev_auction_leader_labels"]
+    real_update = col.update_one
+
+    def racy_update(flt, update, upsert=False):
+        # 模拟并发写者：带「首次」筛选的更新一律判不命中，且档上已先被写入 rebuiltAt
+        if any(isinstance(v, dict) and "$exists" in v for v in (flt or {}).values()):
+            col.docs[flt["_id"]]["rebuiltAt"] = "2026-11-19T21:13:00"
+            return type("UpdRes", (), {"matched_count": 0})()
+        return real_update(flt, update, upsert)
+
+    col.update_one = racy_update
+    rep = M.rebuild_auction_bid_lines(db, DATE)
+    new = col.docs[f"{DATE}:600410"]
+    assert "narrativeMorning" not in new and "bidLineMorning" not in new
+    assert "竞价涨幅 +2.50%" in new["narrative"], "退回更新仍完成改写"
+    e = next(d for d in rep["per_doc"] if d["_id"] == f"{DATE}:600410")
+    assert e["morningSaved"] is False
+
+
 # ══════ 撮合后同屏占位行兜底（2026-11-30 形态：col7/col8 双 0、col10 撮合收敛）══════
 
 def test_postmatch_placeholder_row_col10_rescued():
@@ -619,3 +821,90 @@ def test_frozen_branch_placeholder_col10_rescued():
     assert r["bidding_amount"] == 106555515.0 and r["bidding_amount_src"] == "mbl_frozen"
     assert r["bidding_turnover"] == round(106555515.0 / 29111282967.0 * 100, 4)
     assert "col8_placeholder_col10_converged" in r["reasons"]
+
+
+# ══════ 页内容时刻分离（P1-5）：新鲜度判断一律 content_ts，last_seen_ts 仅留痕 ══════
+
+def test_no_content_ts_bid_not_fresh_no_mismatch_disclosure(fx):
+    """旧档 bid 成员无 content_ts → 不可判新鲜：bid 冻结值不与公布锚对拍
+    （无 amount_mismatch_bid_frozen 披露），值仍取 mbl 公布帧，读旧档不抛错。"""
+    fx2 = json.loads(json.dumps(fx))
+    bi = next(i for i in fx2["kpl_daban_pool"]["bid_items"]
+              if i["stock_id"] == "300857")
+    bi["bidding_amount"] = 8086800.0   # 陈旧终态（300857 案形态）
+    bi["bidding_net"] = 0.0
+    bi["bidding_turnover"] = 0.0
+    bi.pop("content_ts", None)         # 旧档形态：无内容时刻
+    db = FakeDb({k: _col_for(k, v) for k, v in fx2.items()
+                 if k != "hotlist_jev_auction_leader_labels"})
+    db.cols["hotlist_jev_auction_leader_labels"] = FakeCol(
+        docs=fx2["hotlist_jev_auction_leader_labels"])
+    out = M.resolve_bidding_trio(db, DATE)
+    f = out["facts"]["300857"]
+    assert f["bidding_amount"] == 101707289.0   # 公布帧权威值不变
+    assert f["bidding_amount_src"] == "mbl_postmatch"
+    assert "amount_mismatch_bid_frozen" not in f["reasons"]   # 不可判新鲜 → 不对拍
+
+
+def test_in_pool_wide_judgement_requires_no_bid_record(fx):
+    """①支在池宽判边界：bid 有在场记录但缺 content_ts（不可判新鲜）→ 不宽判，
+    trio_state=dropped_post_match；bid_ls/bid_cts 皆缺（无任何在场记录）才宽判
+    in_pool_matched。"""
+    fx2 = json.loads(json.dumps(fx))
+    bi = next(i for i in fx2["kpl_daban_pool"]["bid_items"]
+              if i["stock_id"] == "300857")
+    bi.pop("content_ts", None)   # 有记录、无内容时刻 → 不可判新鲜
+    db = FakeDb({k: _col_for(k, v) for k, v in fx2.items()
+                 if k != "hotlist_jev_auction_leader_labels"})
+    db.cols["hotlist_jev_auction_leader_labels"] = FakeCol(
+        docs=fx2["hotlist_jev_auction_leader_labels"])
+    out = M.resolve_bidding_trio(db, DATE)
+    assert out["facts"]["300857"]["trio_state"] == "dropped_post_match"
+    # 对照：完全无在场记录（成员不在 bid_items）→ 保留在池宽判
+    fx3 = json.loads(json.dumps(fx))
+    fx3["kpl_daban_pool"]["bid_items"] = [
+        i for i in fx3["kpl_daban_pool"]["bid_items"]
+        if i["stock_id"] != "300857"]
+    db3 = FakeDb({k: _col_for(k, v) for k, v in fx3.items()
+                  if k != "hotlist_jev_auction_leader_labels"})
+    db3.cols["hotlist_jev_auction_leader_labels"] = FakeCol(
+        docs=fx3["hotlist_jev_auction_leader_labels"])
+    out3 = M.resolve_bidding_trio(db3, DATE)
+    assert out3["facts"]["300857"]["trio_state"] == "in_pool_matched"
+
+
+def test_no_content_ts_stale_bid_rescued_via_series_without_stale_diff():
+    """无 content_ts 时 bid 留池证据不成立（不回退 last_seen_ts 冒充）：
+    陈旧 bid 终态改经 series 公布后帧 rescue（⑤ 正值证据路径），无
+    bid_frozen_stale_diff 披露，读旧档不抛错。"""
+    import datetime as dt
+    t_pub = dt.datetime.fromisoformat(f"{DATE}T09:25:13+08:00").timestamp()
+    t_end = dt.datetime.fromisoformat(f"{DATE}T11:29:01+08:00").timestamp()
+    db = _mk_db(
+        bid_items=[{"stock_id": "300857", "bidding_amount": 8086800.0,
+                    "bidding_net": 0.0, "bidding_turnover": 0.0,
+                    "last_seen_ts": t_end}],   # 无 content_ts
+        ticks=[_tick("09:24:36", [_it("300857", amt=39435400.0)]),
+               _tick("09:25:13", [_it("300857", amt=101707289.0, tur=0.23),
+                                  _it("603030", amt=26669214.0, tur=1.07)]),
+               _tick("09:25:50", [_it("300857", amt=101707289.0, tur=0.23,
+                                      net=27741379.0)]),
+               _tick("11:29:01", [_it("300857", amt=8086800.0)])],
+        bid_ts=t_end)
+    out = M.resolve_bidding_trio(db, DATE)
+    f = out["facts"]["300857"]
+    assert f["bidding_amount"] == 101707289.0   # 公布后选取帧 rescue 照常
+    assert f["bidding_net"] == 27741379.0
+    assert f["bidding_amount_src"] == "series_postmatch"
+    assert "bid_frozen_stale_diff" not in f["reasons"]   # 留池证据不成立 → 无该披露
+
+
+def test_freshness_comparisons_use_content_ts_only():
+    """源码守卫：新鲜度比较不得以 last_seen_ts 为基准（`bid_ls > ts_pub_amt` /
+    `_hmss(bid_ls) >= _MATCH_HMSS` 全模块消失）；last_seen_ts 保留的合法用法
+    =末帧在池判断（bid_final_ts 比较）与时序留痕。"""
+    import inspect
+    src = inspect.getsource(M)
+    assert "bid_ls > ts_pub_amt" not in src
+    assert "_hmss(bid_ls) >= _MATCH_HMSS" not in src
+    assert 'bi.get("content_ts")' in src   # 新鲜度基准=content_ts 在场

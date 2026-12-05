@@ -223,7 +223,9 @@ def test_status_exposes_lane(svc):
     st = svc.status()["daban_refresh"]
     assert set(st.keys()) == {"enabled", "frames_sent", "last_ts",
                               "send_drops", "window_active", "pages_by_pid",
-                              "mode", "visible_pid"}
+                              "mode", "visible_pid",
+                              "cycles", "cycle_open_pages", "resp_pages_hist",
+                              "empty_frames"}
     assert st["enabled"] is True
     assert st["pages_by_pid"] == {"8": 7, "0": 1, "6": 1, "1": 1, "2": 1, "3": 1}
     assert svc.status()["pending_group_frames"] == 0
@@ -405,3 +407,88 @@ def test_list_face_shrink_off_when_unsub_disabled():
     _ack_list_entry(s2, 2, 101, proto.CMD_GROUP_QUOTAS, "801045")   # 共享 subId=cmd 回声
     s2.set_subscriptions(["600156"])
     assert s2._pending_unsub == [101], "族退订去重单 id"
+
+
+# ── 应答观测：每周期应答页数分布 + 空帧计数 ──
+# ── 页内容时刻分离：content_ts=最后一次非空回包时刻，空帧不推进 ──
+
+
+def _feed_daban_page(svc, monkeypatch, *, pid=8, index=0, items, day="2026-12-07"):
+    """驱动 _dispatch 的 2103 分支：假解析器注入页数据（全 mock，零网络）。"""
+    data = {"pid_type": pid, "index": index, "items": items, "max_size": 30,
+            "date": day, "raw_len": 10, "count": len(items)}
+    monkeypatch.setitem(daban.DABAN_RESP_PARSERS, daban.CMD_DABAN_STOCK_LIST,
+                        lambda dec: data)
+    svc._dispatch({"cmd": daban.CMD_DABAN_STOCK_LIST, "payload": b"00", "fmt": "push"})
+
+
+def test_resp_pages_hist_and_empty_frames(svc, in_window, monkeypatch):
+    """页应答计入本周期；重请求 tick 闭合并入分布；空帧（无任何有效条目）单独计数。"""
+    _feed_daban_page(svc, monkeypatch, items=[{"stock_id": "300001", "name": "a"}])
+    _feed_daban_page(svc, monkeypatch, index=1, items=[])   # 空帧
+    st = svc._daban_refresh_stats
+    assert st["cycle_pages"] == 2 and st["empty_frames"] == 1 and st["cycles"] == 0
+    svc._drain_daban_refresh(FakeSock(), _seq(), now=1000.0)   # tick 闭合上一周期
+    assert st["cycles"] == 1 and st["cycle_pages"] == 0
+    assert st["resp_pages_hist"] == {"2": 1}
+    status = svc._daban_refresh_status()
+    assert status["cycles"] == 1 and status["resp_pages_hist"] == {"2": 1}
+    assert status["empty_frames"] == 1 and status["cycle_open_pages"] == 0
+    # 分布按页数累计多周期
+    _feed_daban_page(svc, monkeypatch, items=[{"stock_id": "300002", "name": "b"}])
+    svc._drain_daban_refresh(FakeSock(), _seq(), now=1004.0)
+    assert st["resp_pages_hist"] == {"2": 1, "1": 1}
+
+
+def test_content_ts_advances_nonempty_kept_empty(svc, monkeypatch):
+    """非空回包推进页 content_ts；空帧只刷 ts/last_empty_seen，content_ts 不动；
+    读口条目带页级 content_ts，快照级 content_ts=各页最大值。"""
+    import backend.services.kpl_collector_service as KS
+    clock = {"v": 1000.0}
+    monkeypatch.setattr(KS.time, "time", lambda: clock["v"])
+    _feed_daban_page(svc, monkeypatch, items=[{"stock_id": "300001", "name": "a"}])
+    page = svc._daban_lists[8][0]
+    assert page["content_ts"] == 1000.0
+    snap = svc.get_daban_list(8)
+    assert snap["ok"] and snap["content_ts"] == 1000.0
+    assert snap["items"][0]["content_ts"] == 1000.0
+    clock["v"] = 1010.0
+    _feed_daban_page(svc, monkeypatch, items=[])   # 空帧：仅刷 ts
+    page = svc._daban_lists[8][0]   # 空帧路径整页替换（kept），重取引用
+    assert page["ts"] == 1010.0
+    assert page["last_empty_seen"] == 1010.0
+    assert page["content_ts"] == 1000.0, "空帧不推进内容时刻"
+    snap2 = svc.get_daban_list(8)
+    assert snap2["content_ts"] == 1000.0
+    assert snap2["items"][0]["content_ts"] == 1000.0
+    clock["v"] = 1020.0
+    _feed_daban_page(svc, monkeypatch, items=[{"stock_id": "300001", "name": "a2"}])
+    assert svc._daban_lists[8][0]["content_ts"] == 1020.0, "非空回包推进内容时刻"
+
+
+def test_stockless_items_frame_treated_as_empty(svc, in_window, monkeypatch):
+    """items 非空但全部缺 stock_id 的回包按空帧同一判据：计入空帧、不覆盖非空缓存、
+    不推进 content_ts（观测与缓存抑制同源）。"""
+    import backend.services.kpl_collector_service as KS
+    clock = {"v": 1000.0}
+    monkeypatch.setattr(KS.time, "time", lambda: clock["v"])
+    _feed_daban_page(svc, monkeypatch, items=[{"stock_id": "300001", "name": "a"}])
+    clock["v"] = 1010.0
+    _feed_daban_page(svc, monkeypatch, items=[{"name": "no_id"}])
+    page = svc._daban_lists[8][0]
+    assert page["items"][0]["stock_id"] == "300001"   # 缓存未被无 id 帧覆盖
+    assert page["content_ts"] == 1000.0
+    assert page["last_empty_seen"] == 1010.0
+    st = svc._daban_refresh_stats
+    assert st["cycle_pages"] == 2 and st["empty_frames"] == 1
+
+
+def test_content_ts_absent_old_page_not_fabricated(svc, monkeypatch):
+    """旧缓存页无 content_ts → 条目不带该字段、快照级 content_ts=None（不可判新鲜，
+    不回退 ts 冒充）。"""
+    svc._daban_lists[8] = {0: {"pid_type": 8, "index": 0, "items": [
+        {"stock_id": "300003", "name": "c"}], "max_size": 30, "date": "2026-12-05",
+        "raw_len": 10, "ts": 500.0}}
+    snap = svc.get_daban_list(8)
+    assert snap["ok"] and snap["content_ts"] is None
+    assert all("content_ts" not in it for it in snap["items"])

@@ -407,6 +407,102 @@ def _clip_excerpt(text: str, limit: int) -> str:
     return (out + "…") if out else cut + "…"
 
 
+# 共享子串锚从 matchHow 行文提取（「共享子串「锚」」），供摘录定位复用同一锚
+_SHARED_ANCHOR_RE = re.compile(r"共享子串「(.+?)」")
+# 摘录窗口锚前导上下文字数：起点前移时在锚前保留的句内线索量
+_ANCHOR_WINDOW_LEAD_CHARS = 40
+
+
+def _article_anchor_hit(paras: list[str], norm_paras: list[str],
+                        keys: list[str]) -> tuple[int, str] | None:
+    """段列表 → 首个含锚 (段序号, 锚)：先原文包含，后归一包含（归一去标点/空白）。"""
+    for i, p in enumerate(paras):
+        np_ = norm_paras[i]
+        for k in keys:
+            if k and (k in p or (np_ and k in np_)):
+                return i, k
+    return None
+
+
+def _clip_window_with_anchor(text: str, anchor: str, limit: int) -> str:
+    """锚段摘录窗口：上限沿用 limit，完整锚必在窗内。
+
+    锚尾在前 limit 字内 → 从段首取窗；否则起点前移到锚前
+    _ANCHOR_WINDOW_LEAD_CHARS 处并回退最近句界（段首从完整句起，回退后仍须
+    容下完整锚；回退不得时改取锚前导段内的首个句界之后），起点非段首以「…」
+    披露删节。尾部超限时回退到锚之后的最近句界，无句界则硬截断，尾附「…」
+    披露删节。锚只在归一文本（去标点/空白）命中时按长度比例近似定位。
+    """
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(text) <= limit:
+        return text
+    pos = text.find(anchor)
+    if pos < 0:
+        nseg = normalize_name(text)
+        npos = nseg.find(normalize_name(anchor))
+        pos = 0 if npos < 0 else min(
+            len(text) - 1, round(npos / max(len(nseg), 1) * len(text)))
+    a_end = min(len(text), pos + len(anchor))
+    start = 0
+    if a_end > limit:
+        start = max(a_end - limit, pos - _ANCHOR_WINDOW_LEAD_CHARS)
+        back = max(text[:start + 1].rfind(ch) for ch in _SENT_END)
+        if 0 < back + 1 <= pos and a_end - (back + 1) <= limit:
+            start = back + 1
+        else:
+            fwd = min((i for i in (text.find(ch, start, pos) for ch in _SENT_END)
+                       if i >= 0), default=-1)
+            if fwd >= 0:
+                start = fwd + 1
+    end = min(len(text), start + limit)
+    if end >= len(text):
+        out = text[start:]
+    else:
+        cut = start + max(text[start:end].rfind(ch) for ch in _SENT_END)
+        out = text[start:cut + 1] if anchor in text[start:cut + 1] else text[start:end]
+        if out.endswith("。"):
+            out = out[:-1]
+        out += "…"
+    return ("…" + out.lstrip()) if start > 0 else out
+
+
+def _article_anchor_excerpt(item: dict, *, board_name: str | None,
+                            leader_name: str | None, content_chars: int) -> str:
+    """栏目文章摘录=锚所在段（替代「文章开头」摘录：正文锚命中条目的开头
+    常属其他题材节，对本板块判读无信息量）。
+
+    锚优先级：① 待判龙头股名所在段（个股档传 leader_name；板块档不传）；
+    ② 板块关键词/命中共享锚所在段；③ 正文无锚（标题命中/摘不出锚）→ 维持
+    正文开头摘录。段=按换行分段；最近【…】小标题行并入含锚段（节标题+
+    正文首段构成完整证据段）。摘录上限沿用 content_chars。
+    """
+    body = str(item.get("contentText") or "").strip()
+    if not body:
+        return _clip(str(item.get("title") or ""), content_chars)
+    paras = [p.strip() for p in body.split("\n") if p.strip()]
+    norm_paras = [normalize_name(p) for p in paras]
+    lead_keys = [k for k in dict.fromkeys(
+        (str(leader_name or "").strip(), normalize_name(leader_name))) if k]
+    hit = _article_anchor_hit(paras, norm_paras, lead_keys) if lead_keys else None
+    if hit is None:
+        keys = board_keywords(board_name)
+        shared = _SHARED_ANCHOR_RE.search(str(item.get("matchHow") or ""))
+        if shared:
+            keys = keys + [shared.group(1)]
+        hit = _article_anchor_hit(paras, norm_paras, keys)
+    if hit is None:
+        # 正文无锚（标题命中/纯标题摘录）→ 维持正文开头摘录
+        return _clip(body, content_chars)
+    idx, anchor = hit
+    start = 0
+    for i in range(idx, -1, -1):
+        if paras[i].startswith("【") and "】" in paras[i]:
+            start = i
+            break
+    segment = "\n".join(paras[start:idx + 1])
+    return _clip_window_with_anchor(segment, anchor, content_chars)
+
+
 def _days_between(a: str | None, b: str | None) -> int | None:
     from datetime import datetime
     try:
@@ -840,7 +936,8 @@ def build_theme_evidence_block(db, *, board_name: str, date: str,
                               leader_expound_chars: int | None = None,
                               include_morning: bool = False,
                               include_flash: bool = False,
-                              include_article: bool = False) -> dict:
+                              include_article: bool = False,
+                              leader_name: str | None = None) -> dict:
     """生成题材证据块（v4：产业树 + KPL 事件/新闻/日历 + L2 板内解析）。
 
     返回 {text, industry, events, news, calendar, state, ...}（text 直接可拼进叙事）。
@@ -868,8 +965,11 @@ def build_theme_evidence_block(db, *, board_name: str, date: str,
     `include_article`（2026-11-30 第 3 源，可选）：True 时消费 KPL 文章栏目
     【盘前机会早知道】同窗条目（`kpl_article`，窗口/口径与快讯一致，发布时间
     CreateTime 显式在档故无 late 判定）；正文锚优先匹配，≤3 条×260 字，节名
-    「盘前机会早知道（开盘啦）」；返回 articleState/articleDate/articleHits；缺席=
+    「盘前机会早知道（开盘啦）」；摘录取锚所在段（见 _article_anchor_excerpt），
+    非「文章开头」；返回 articleState/articleDate/articleHits；缺席=
     整行零字；不参与 evidenceMissing 三层门。
+    `leader_name`（可选）：待判龙头股名，个股档传入使文章摘录优先取股名所在段；
+    板块档不传（摘录回退板块锚所在段）。
     """
     state = corpus_state(db, date=date)
     nodes = S.get_industry_nodes(db) if state.get("ok") else []
@@ -1147,8 +1247,10 @@ def build_theme_evidence_block(db, *, board_name: str, date: str,
             lines.append("盘前机会早知道（开盘啦）：")
             for it in article_hits:
                 when = f"{it.get('ctimeDate')} {it.get('ctimeHHMM')}".strip()
-                body = str(it.get("contentText") or "").strip() or str(it.get("title") or "")
-                lines.append(f"- {when} {_clip(body, content_chars)}")
+                excerpt = _article_anchor_excerpt(it, board_name=board_name,
+                                                  leader_name=leader_name,
+                                                  content_chars=content_chars)
+                lines.append(f"- {when} {excerpt}")
 
     # 近两日题材新闻（开盘啦 ThemeNews）+ 前瞻日历（开盘啦 Type=3）。
     # 2026-11-18 用户裁决：「无匹配」占位行整行缺席（含双空合并行/单边空行，

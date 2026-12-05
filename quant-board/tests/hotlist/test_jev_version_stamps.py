@@ -139,37 +139,48 @@ def test_relay_v9_phase_state_machine_criteria():
 
 
 def test_auction_leader_vA5_dedicated_stamps():
-    """竞价龙头晨间链独立版本戳（vA5，2026-11-18 用户裁决修复 A+B 两大类）：
-    独立题集代际 + 独立 AMMO 戳；落档用独立戳（跨代不可比违规防范）。"""
+    """竞价龙头晨间链独立版本戳（vA5 起独立题集代际 + 独立 AMMO 戳；落档用
+    独立戳，跨代不可比违规防范）。"""
     import inspect
     from backend.analysis.hotlist import auction_leader_ammo as al
     from backend.operations import auction_leader_label as ops
-    assert al.QUESTION_SET_VERSION_AUCTION_LEADER == "vA8"
-    assert al.AMMO_VERSION_AUCTION_LEADER == "2026-12-04a"   # 第4源「明天炒什么」叙事行+口径桥（题面 hash 不动）；前版 2026-12-03b = 竞价行可读性修正；再前 2026-11-30b = 多源选股换代（入选来源行 + 盘前机会早知道行 + 基础率锚按主来源分桶 + 口径桥机会概念）；更前 2026-11-28b = B2 竞价事实行整理
-    assert al.QUESTION_SET_HASH_AUCTION_LEADER == "bc993bb9957f"   # vA8（封板题④改竞价三类证据行缺失门）；前代 6a02fc6fcf53 = vA7 / f945412269fd = vA6 / fb671c8f0223 = vA5（跨代不可比）
+    assert al.QUESTION_SET_VERSION_AUCTION_LEADER == "vA10"
+    assert al.AMMO_VERSION_AUCTION_LEADER == "2026-12-05d"
+    assert al.QUESTION_SET_HASH_AUCTION_LEADER == "a35e642115e4"   # 前代 1fe00dc38c83 = vA9（跨代不可比）
     assert al.QUESTION_SET_HASH_AUCTION_LEADER == al._questions_hash(al.QUESTIONS_AUCTION_LEADER)
-    # vA7 题目结构：个股 4 题（身位题退役，过程形态+偏离依据进场）
+    # vA10 题目结构：个股 4 题，两面证据题在前、封板档位合读在后；偏离依据题退场
     assert al.AUCTION_LEADER_QUESTIONS == (
-        "auction_leader_seal_today", "leader_catalyst_hardness",
-        "auction_process_shape", "seal_deviation_basis")
+        "auction_process_shape", "leader_carry_base", "leader_catalyst_hardness",
+        "auction_leader_seal_today")
     assert "auction_seat_durability" not in al.QUESTIONS_AUCTION_LEADER
     assert "trial_settlement_pattern" not in al.QUESTIONS_AUCTION_LEADER
+    assert "seal_deviation_basis" not in al.QUESTIONS_AUCTION_LEADER
     shape = al.QUESTIONS_AUCTION_LEADER["auction_process_shape"]
     assert "当日涨跌幅限制" in shape["instructions"] and "首帧涨幅" in shape["instructions"], \
         "过程形态主轴=撮合涨幅×限制 + 首帧→撮合过程轴"
-    assert "oneword_seal" in shape["criteria"] and "spike_fade" in shape["criteria"], \
-        "一字封板型/冲高回落型档位（已结算 72%/48% 梯度为一字轴校准依据）"
-    dev = al.QUESTIONS_AUCTION_LEADER["seal_deviation_basis"]
-    assert "anchor_aligned" in dev["criteria"], "偏离依据结构化（引用义务可审计）"
-    # ── vA5/vA7 延续锁定：广百案审计错配修复 ──
+    assert set(shape["criteria"]) == {"steady_strong", "high_fade", "low_flat",
+                                      "low_fade", "insufficient"}, \
+        "四格互斥（两轴定档；spike_fade/weak_open 旧三档键退役）"
+    carry = al.QUESTIONS_AUCTION_LEADER["leader_carry_base"]
+    assert set(carry["criteria"]) == {"carry_strong", "carry_normal", "carry_weak", "insufficient"}
+    assert "待判龙头" in carry["instructions"] and "板内相关个股" in carry["instructions"], \
+        "续板基础只读待判龙头自身事实（同伴折计数）"
+    # ── vA10 封板五档锚定：结构锚档行定概率中枢、只允许凭清单证据移一档 ──
     seal = al.QUESTIONS_AUCTION_LEADER["auction_leader_seal_today"]
-    assert "硬一字" in seal["criteria"]["high_ge65"], "A1 一字板 high 档变体（净额≡0 结构性不可达修复）"
-    assert "涨停委买额" in seal["instructions"] and "竞昨比" in seal["instructions"], "A1 六件套字段进判据源"
-    assert "竞价成交量/昨日成交量×100" in seal["instructions"], "vA7 竞昨比量口径与代码一致"
-    assert "同板试盘对比" in seal["instructions"], "vA7 同板试盘对比行进判据源"
-    assert "涨停基因行" in seal["instructions"], "B3 基因行接为消费（背景佐证）"
-    # vA8：缺失门改竞价三类证据行（题材证据缺席不是 insufficient 理由，与门控收窄同口径）
-    assert "竞价行、竞价试盘行、竞价过程事实行全部缺席" in seal["instructions"]
+    assert "概率中枢=「结构锚档」行" in seal["instructions"], "封板题锚定结构锚档"
+    assert "只允许相对锚档上移或下移一档" in seal["instructions"]
+    assert "涨停委买额" in seal["instructions"], "六件套字段进移档证据清单"
+    assert "「同板试盘对比」行" in seal["instructions"], "同板试盘对比行进移档证据清单"
+    assert "「昨日结构」行昨日未封板" in seal["instructions"], "昨日未封板进下调证据清单"
+    assert "「竞价」行、「竞价试盘」行、竞价过程事实行全部缺席" in seal["instructions"]
+    assert list(seal["criteria"]) == ["vhigh_ge65", "high_35_65", "mid_15_35",
+                                      "low_8_15", "vlow_lt8", "insufficient"], \
+        "封板五档档序自低至高（high_ge65 等旧四档键退役）"
+    assert al.SEAL_BANDS_AUCTION_LEADER == ("vlow_lt8", "low_8_15", "mid_15_35",
+                                            "high_35_65", "vhigh_ge65")
+    # 协议事实：choice 题独立判答，题面不得引用其他题的判答
+    for other in ("「过程形态」题判答", "「续板基础」题判答", "「催化硬度」题判答"):
+        assert other not in seal["instructions"], other
     assert "三层证据（产业树/题材事件·新闻/板内解析）同时缺失" not in seal["instructions"]
     ah = al.QUESTIONS_AUCTION_LEADER["leader_catalyst_hardness"]
     assert "爆发原因行" not in ah["instructions"] and "打标交叉行" not in ah["instructions"].split("③")[0], \
@@ -177,7 +188,7 @@ def test_auction_leader_vA5_dedicated_stamps():
     assert "因果关联" in ah["instructions"] and "受益方" not in ah["instructions"], \
         "继承题材 v18 A2 驱动归因（valence 中性，与⑤负面驱动正交）"
     assert "market_line" not in inspect.signature(al.build_auction_leader_narrative).parameters, \
-        "B1 盘面事实行参数退役（四题零消费+封板①禁整体行情调档）"
+        "B1 盘面事实行参数退役（四题零消费+封板题禁整体行情移档）"
     assert "popularity_rank_line" in inspect.signature(al.build_auction_leader_narrative).parameters, \
         "B2 热度排名行接线（身位题悬空引用修复）"
     assert "built[\"answers\"] = answers" in inspect.getsource(ops._label_one), \

@@ -2196,6 +2196,58 @@ def plate_strength_line(match: dict) -> str | None:
 
 # ── 龙虎榜事实行（AMMO 2026-10-30a，2026-10-30 用户指示；预登记 §23） ──
 
+def _lhb_indexes(f: dict) -> tuple[list[dict], dict[str, dict], Any, Any]:
+    """龙虎榜 facts 索引（lhb_line 与 lhb_on_board_codes 共用，成员判据单一事实源）。
+
+    返回 (主榜个股行列表, 分组榜单 code→行 join（首组优先，带 group_reason）,
+    席位榜 code→行, 机构榜 code→行)；非 dict 条目剔除（与归一层口径一致）。
+    """
+    stocks = [s for s in f.get("stocks") or [] if isinstance(s, dict)]
+    # 分组榜单兜底：个股行端点失败/行被上游丢弃时，已取得的分组榜单
+    # 不得丢弃——相关代码可从 groups join；主力资金字段该端缺位，段内只列已有事实
+    groups_by_code: dict[str, dict] = {}
+    for g in f.get("groups") or []:
+        if not isinstance(g, dict):
+            continue
+        g_reason = str(g.get("reason") or "").strip()
+        for s in g.get("stocks") or []:
+            if not isinstance(s, dict):
+                continue
+            k = str(s.get("code") or "")[-6:]
+            if k and k not in groups_by_code:
+                groups_by_code[k] = {**s, "group_reason": g_reason}
+    # 席位/机构兜底：主榜未生成/相关代码只在席位榜时，已取得的
+    # GetStockList/GetAgencyListV2 事实不得丢弃——按 code join 出兜底段；
+    # buy_in 缺位 = 无可读事实，不算命中（不伪装 0）
+    return stocks, groups_by_code, f.get("stock_board") or {}, f.get("agency") or {}
+
+
+def lhb_on_board_codes(facts: dict | None, codes: Any) -> set[str]:
+    """相关代码 → 上榜代码集（与 lhb_line 的 ordered 成员判据同一口径）。
+
+    判据 = 主榜 stocks / groups join / 席位榜 / 机构榜任一命中；席位/机构行须
+    buy_in 在场（缺位=无可读事实，不算命中，同 lhb_line）。facts=None → 空集；
+    端点失败造成的漏读由调用方结合 facts 端点标志区分「验证未上榜」与「不可验证」，
+    本函数只回答「在已取得事实里是否在榜」。
+    """
+    f = facts or {}
+    stocks, groups_by_code, sb, ag = _lhb_indexes(f)
+    by_code = {str(s.get("code") or "")[-6:]: s
+               for s in stocks if str(s.get("code") or "")[-6:]}
+
+    def _has_seat_facts(k: str) -> bool:
+        s, a = sb.get(k), ag.get(k)
+        return ((isinstance(s, dict) and s.get("buy_in") is not None)
+                or (isinstance(a, dict) and a.get("buy_in") is not None))
+
+    out: set[str] = set()
+    for c in (codes or []):
+        k = str(c or "")[-6:]
+        if k and (k in by_code or k in groups_by_code or _has_seat_facts(k)):
+            out.add(k)
+    return out
+
+
 def lhb_line(facts: dict | None, *, codes: Any, roles: dict[str, str] | None = None,
              max_items: int = 6) -> str:
     """龙虎榜事实行（AMMO 2026-10-30a）：按叙事相关个股过滤当日 HisBeOnTheLHB 事实。
@@ -2232,25 +2284,7 @@ def lhb_line(facts: dict | None, *, codes: Any, roles: dict[str, str] | None = N
 
     head = "龙虎榜："
     f = facts or {}
-    stocks = [s for s in f.get("stocks") or [] if isinstance(s, dict)]
-    # 分组榜单兜底（2026-11-11）：个股行端点失败/行被上游丢弃时，已取得的分组榜单
-    # 不得丢弃——相关代码可从 groups join；主力资金字段该端缺位，段内只列已有事实
-    groups_by_code: dict[str, dict] = {}
-    for g in f.get("groups") or []:
-        if not isinstance(g, dict):
-            continue
-        g_reason = str(g.get("reason") or "").strip()
-        for s in g.get("stocks") or []:
-            if not isinstance(s, dict):
-                continue
-            k = str(s.get("code") or "")[-6:]
-            if k and k not in groups_by_code:
-                groups_by_code[k] = {**s, "group_reason": g_reason}
-    # 席位/机构兜底（C，2026-11-11 用户裁决）：主榜未生成/相关代码只在席位榜时，
-    # 已取得的 GetStockList/GetAgencyListV2 事实不得丢弃——按 code join 出兜底段；
-    # buy_in 缺位 = 无可读事实，不算命中（不伪装 0）
-    sb = f.get("stock_board") or {}
-    ag = f.get("agency") or {}
+    stocks, groups_by_code, sb, ag = _lhb_indexes(f)
 
     def _seat_facts(k: str) -> tuple[dict | None, dict | None]:
         s, a = sb.get(k), ag.get(k)

@@ -3,6 +3,11 @@ const AL_CHOICE_CN = {
   mid_45_65: '中',
   low_25_45: '低',
   verylow_lt25: '极低',
+  vhigh_ge65: '极高',
+  high_35_65: '高',
+  mid_15_35: '中',
+  low_8_15: '低',
+  vlow_lt8: '极低',
   insufficient: '证据不足',
 }
 const AL_CHOICE_RANGE = {
@@ -10,7 +15,30 @@ const AL_CHOICE_RANGE = {
   mid_45_65: '45-65%',
   low_25_45: '25-45%',
   verylow_lt25: '<25%',
+  vhigh_ge65: '≥65%',
+  high_35_65: '35-65%',
+  mid_15_35: '15-35%',
+  low_8_15: '8-15%',
+  vlow_lt8: '<8%',
 }
+// 旧四档键（历史代际档的封板档位；与现行五档同名不同刻度）
+const AL_LEGACY_CHOICE_KEYS = ['high_ge65', 'mid_45_65', 'low_25_45', 'verylow_lt25']
+// 档位筛选项：名称+区间，现行五档在前；旧四档带「旧档」后缀区分同名档
+const AL_CHOICE_OPTIONS = [
+  'vhigh_ge65', 'high_35_65', 'mid_15_35', 'low_8_15', 'vlow_lt8',
+  ...AL_LEGACY_CHOICE_KEYS,
+  'insufficient',
+].map((k) => [
+  k,
+  AL_CHOICE_RANGE[k]
+    ? AL_CHOICE_CN[k] +
+      ' ' +
+      AL_CHOICE_RANGE[k] +
+      (AL_LEGACY_CHOICE_KEYS.includes(k) ? '（旧档）' : '')
+    : AL_CHOICE_CN[k],
+])
+// 结构锚档五级中文名（程序按撮合位/首帧回落/竞价榜内外/昨日活跃判定）
+const AL_ANCHOR_CN = { 1: '极低', 2: '低', 3: '中', 4: '高', 5: '极高' }
 const AL_HARD_CN = {
   hard_fact: '硬催化',
   sector_story: '板块叙事',
@@ -49,7 +77,41 @@ const AL_CONT_BADGE = {
   ending: 'b-blue',
   insufficient: 'b-gray',
 }
-const AL_MIDPOINTS = { high_ge65: 0.75, mid_45_65: 0.55, low_25_45: 0.35, verylow_lt25: 0.125 }
+// 过程形态（09:25 前可观测的集合竞价形态；两轴规则=撮合位高低×首帧是否回落）
+const AL_SHAPE_CN = {
+  steady_strong: '稳强',
+  high_fade: '高位回落',
+  low_flat: '低位平稳',
+  low_fade: '低位回落',
+  spike_fade: '冲高回落',
+  weak_open: '弱开',
+  oneword_seal: '一字封板',
+  insufficient: '证据不足',
+}
+const AL_SHAPE_BADGE = {
+  steady_strong: 'b-red',
+  high_fade: 'b-amber',
+  low_flat: 'b-blue',
+  low_fade: 'b-gray',
+  spike_fade: 'b-amber',
+  weak_open: 'b-blue',
+  oneword_seal: 'b-purple',
+  insufficient: 'b-gray',
+}
+// 续板基础（昨日已成立事实对今日续板的支撑强弱）
+const AL_CARRY_CN = {
+  carry_strong: '强',
+  carry_normal: '中性',
+  carry_weak: '弱',
+  insufficient: '证据不足',
+}
+const AL_CARRY_BADGE = {
+  carry_strong: 'b-red',
+  carry_normal: 'b-amber',
+  carry_weak: 'b-blue',
+  insufficient: 'b-gray',
+}
+const AL_MIDPOINTS = { vhigh_ge65: 0.789, high_35_65: 0.375, mid_15_35: 0.28, low_8_15: 0.095, vlow_lt8: 0.049, high_ge65: 0.75, mid_45_65: 0.55, low_25_45: 0.35, verylow_lt25: 0.125 }
 // 选股源徽章（多源选股：selectionSources 首位=主来源；历史档源殿后）
 const AL_SOURCE_CN = {
   manual_pick: '手动',
@@ -117,12 +179,89 @@ function alPctTxt(v) {
   if (v == null || !isFinite(n)) return '-'
   return (n > 0 ? '+' : '') + n.toFixed(2) + '%'
 }
+// 偏移文本：0/+N/−N（负号用 U+2212，与减号区分）；缺位→'—'
+function alGapTxt(g) {
+  if (g == null) return '—'
+  return g > 0 ? '+' + g : g < 0 ? '−' + Math.abs(g) : '0'
+}
+// 锚档缺席原因（结构化状态→业务措辞）
+function alAnchorAbsentTip(r) {
+  return r.structAnchorState === 'no_matched_pct' || r.matchedReady === false
+    ? '撮合终值缺席，无结构锚档'
+    : '该档无结构锚档（历史代际）'
+}
+// 锚档判档事实（程序直读，逐项业务措辞）
+function alAnchorTip(r) {
+  const f = r.structFacts
+  if (!f) return alAnchorAbsentTip(r)
+  const parts = []
+  parts.push(
+    f.high === true ? '撮合位不低于限制一半'
+      : f.high === false ? '撮合位低于限制一半'
+        : '撮合位不可判',
+  )
+  if (f.fadeKnown === false) parts.push('首帧缺席按未回落读')
+  else parts.push(f.faded === true ? '首帧→撮合回落≥3个百分点' : f.faded === false ? '首帧→撮合未回落' : '首帧→撮合不可判')
+  parts.push(f.inPool === true ? '撮合时竞价榜内' : f.inPool === false ? '撮合时竞价榜外' : '竞价榜内外不可判')
+  parts.push(f.t1Active != null ? '昨日活跃 ' + f.t1Active + '/4' : '昨日活跃不可判')
+  parts.push(
+    f.ztBuyGe1Yi === true ? '涨停委买额≥1亿'
+      : f.ztBuyLt01Yi === true ? '涨停委买额<0.1亿'
+        : f.ztBuyGe1Yi === false && f.ztBuyLt01Yi === false ? '涨停委买额介于两者之间'
+          : '涨停委买额缺席',
+  )
+  parts.push(
+    f.rankTopQ === true ? '板内撮合涨幅排位前1/4'
+      : f.rankBottomQ === true ? '板内撮合涨幅排位后1/4'
+        : f.rankTopQ === false && f.rankBottomQ === false ? '板内撮合涨幅排位居中'
+          : '板内撮合涨幅排位不可判',
+  )
+  return parts.join('；')
+}
+// 锚档格：L{级} {中文名} {同档历史封板率}
+function alAnchorCell(r) {
+  const lv = r.structAnchorLevel
+  if (lv == null) return '<span title="' + esc(alAnchorAbsentTip(r)) + '">—</span>'
+  const rateTxt =
+    r.structAnchorRate != null ? ' ' + Math.round(r.structAnchorRate * 1000) / 10 + '%' : ''
+  return (
+    '<span title="' +
+    esc(alAnchorTip(r)) +
+    '">' +
+    esc('L' + lv + ' ' + (AL_ANCHOR_CN[lv] || '') + rateTxt) +
+    '</span>'
+  )
+}
+// 档位审计 ⚠（只披露不覆盖档位）：历史代=档位×形态方向；结构锚档代=禁令/偏移两档/移档证据不足
+function alChoiceAudit(r) {
+  const isAnchored = r.structAnchorLevel != null || r.questionSetVersion === 'vA10'
+  if (!isAnchored) {
+    return r.sealShapeMismatch === true
+      ? '<span class="badge b-amber" title="档位与形态方向不一致：档位判高而形态非稳强，或档位判低而形态稳强（只披露，不覆盖模型档位）">⚠</span>'
+      : ''
+  }
+  const g = r.sealAnchorGap
+  let tip = ''
+  if (r.sealAnchorProhibition === true)
+    tip = '触犯禁令：锚档 L1/L2 不得判高/极高，锚档 L5 不得判极低/低'
+  else if (g != null && Math.abs(g) >= 2)
+    tip = '相对锚档偏移两档及以上'
+  else if ((g === 1 || g === -1) && r.sealMoveSupported === false)
+    tip =
+      '移档清单证据不足：上调须 2 条（涨停委买额≥1亿、板内排位前1/4），' +
+      '下调须 2 条（涨停委买额<0.1亿、板内排位后1/4、昨日未封板）'
+  return tip
+    ? '<span class="badge b-amber" title="' + esc(tip) + '">⚠</span>'
+    : ''
+}
 function alConfTip(r, key) {
   if (r.gate && r.gate.applied && (r.gate.forcedKeys || []).includes(key))
     return '证据不足：该题由规则直接判定（非模型置信）'
   const a = {
     auction_leader_seal_today: r.choiceConfidence,
     leader_catalyst_hardness: r.leaderCatalystHardnessConfidence,
+    auction_process_shape: r.auctionProcessShapeConfidence,
+    leader_carry_base: r.leaderCarryBaseConfidence,
   }[key]
   if (a == null || typeof a !== 'number' || !isFinite(a)) return ''
   const p = Math.round(a * 100)
@@ -136,8 +275,19 @@ function alMatches(row, f) {
   if (f.board && (row.board || '未归属') !== f.board) return false
   if (f.choice && (row.choice || '') !== f.choice) return false
   if (f.hard && (row.leaderCatalystHardness || '') !== f.hard) return false
+  if (f.shape && (row.auctionProcessShape || '') !== f.shape) return false
+  if (f.carry && (row.leaderCarryBase || '') !== f.carry) return false
   if (f.outcome && alOutcomeKey(row) !== f.outcome) return false
   if (f.source && !(row.selectionSources || []).includes(f.source)) return false
+  if (f.anchor && (f.anchor === 'absent' ? row.structAnchorLevel != null : String(row.structAnchorLevel) !== f.anchor)) return false
+  if (f.gap) {
+    const g = row.sealAnchorGap
+    const hit =
+      f.gap === 'absent' ? g == null
+        : f.gap === 'ge2' ? g != null && Math.abs(g) >= 2
+          : g != null && g === Number(f.gap)
+    if (!hit) return false
+  }
   if (f.q) {
     const q = f.q.toLowerCase()
     const hay = String(row.code || '') + String(row.name || '') + String(row.board || '')
@@ -208,6 +358,10 @@ function alClear() {
     outcome: '',
     hard: '',
     source: '',
+    shape: '',
+    carry: '',
+    anchor: '',
+    gap: '',
     openKey: null,
     page: 1,
     mode: STATE.alUi.mode,
@@ -370,7 +524,24 @@ function alRenderBar() {
     '" oninput="alQ(this.value)">' +
     alSel('板块', 'board', boards) +
     alSel('来源', 'source', sources.map((v) => [v, AL_SOURCE_CN[v] || v])) +
-    alSel('档位', 'choice', Object.entries(AL_CHOICE_CN)) +
+    alSel('档位', 'choice', AL_CHOICE_OPTIONS) +
+    alSel('形态', 'shape', Object.entries(AL_SHAPE_CN)) +
+    alSel('锚档', 'anchor', [
+      ['1', 'L1 极低'],
+      ['2', 'L2 低'],
+      ['3', 'L3 中'],
+      ['4', 'L4 高'],
+      ['5', 'L5 极高'],
+      ['absent', '缺席'],
+    ]) +
+    alSel('偏移', 'gap', [
+      ['0', '0'],
+      ['1', '+1'],
+      ['-1', '−1'],
+      ['ge2', '|≥2|'],
+      ['absent', '缺席'],
+    ]) +
+    alSel('续板基础', 'carry', Object.entries(AL_CARRY_CN)) +
     alSel('催化', 'hard', Object.entries(AL_HARD_CN)) +
     alSel('结局', 'outcome', [
       ['sealed', '当日封板'],
@@ -428,11 +599,11 @@ function alRenderRows() {
     th('竞价涨幅', 'pct') +
     th('开盘涨幅', 'open') +
     th('封板概率', 'prob') +
-    '<th>来源</th><th>档位</th><th>催化</th>' +
+    '<th>来源</th><th>档位</th><th>形态</th><th>锚档</th><th>偏移</th><th>续板基础</th><th>催化</th>' +
     '<th>题材深度</th><th>延续性</th><th title="事件/新闻/题材证据与监管风险徽章（昨收盘数据；悬停看明细）">事件</th><th>结局</th></tr>' +
     (pg.rows.length
       ? pg.rows.map((r) => alRowHtml(r, f)).join('')
-      : '<tr><td class="empty" colspan="15">无匹配竞价龙头（调整区间或筛选条件）</td></tr>')
+      : '<tr><td class="empty" colspan="19">无匹配竞价龙头（调整区间或筛选条件）</td></tr>')
   const ph = $('alPagerHost')
   if (ph) ph.innerHTML = alPager(pg.page, pg.total)
   regEnsureDates(
@@ -495,9 +666,9 @@ function alRowHtml(r, f) {
     .join('；')
   const choice = badge(
     AL_CHOICE_CN[r.choice] || r.choice || '-',
-    r.choice === 'high_ge65'
+    r.choice === 'vhigh_ge65' || r.choice === 'high_ge65'
       ? 'b-red'
-      : r.choice === 'mid_45_65'
+      : r.choice === 'high_35_65' || r.choice === 'mid_45_65'
         ? 'b-amber'
         : r.choice === 'insufficient'
           ? 'b-gray'
@@ -508,6 +679,27 @@ function alRowHtml(r, f) {
     AL_HARD_CN[r.leaderCatalystHardness] || r.leaderCatalystHardness || '-',
     AL_HARD_BADGE[r.leaderCatalystHardness] || 'b-gray',
     alConfTip(r, 'leader_catalyst_hardness'),
+  )
+  const shapeCell = badge(
+    AL_SHAPE_CN[r.auctionProcessShape] || r.auctionProcessShape || '-',
+    AL_SHAPE_BADGE[r.auctionProcessShape] || 'b-gray',
+    alConfTip(r, 'auction_process_shape'),
+  )
+  // 形态审计 ⚠：模型形态判答与程序两轴规则形态不同（只披露）
+  const ruleCn =
+    r.structFacts && r.structFacts.shapeRule
+      ? AL_SHAPE_CN[r.structFacts.shapeRule] || r.structFacts.shapeRule
+      : null
+  const shapeWarn =
+    r.shapeRuleMismatch === true
+      ? '<span class="badge b-amber" title="程序规则形态：' +
+        esc(ruleCn || '不可判') +
+        '（撮合位×首帧→撮合是否回落≥3个百分点）">⚠</span>'
+      : ''
+  const carryCell = badge(
+    AL_CARRY_CN[r.leaderCarryBase] || r.leaderCarryBase || '-',
+    AL_CARRY_BADGE[r.leaderCarryBase] || 'b-gray',
+    alConfTip(r, 'leader_carry_base'),
   )
   const depthCell = badge(
     AL_DEPTH_CN[r.themeSpeculationDepth] || r.themeSpeculationDepth || '-',
@@ -536,6 +728,14 @@ function alRowHtml(r, f) {
   const sourceCell = r.status === 'pending'
     ? badge('待打标', 'b-amber', '手动选股已入名单，待晨跑/即时打标')
     : (alSourceBadges(r) || '-')
+  // 行级产出状态：叙事被重建过 / 当日撮合终值缺席的降级产出
+  const rebuiltBadge = r.rebuiltAt
+    ? badge('已重建', 'b-blue', r.rebuiltAt + (r.rebuildReason ? '；' + r.rebuildReason : ''))
+    : ''
+  const degradedBadge =
+    r.matchedReady === false
+      ? badge('撮合档缺席', 'b-amber', '当日撮合终值缺席，按降级产出判定')
+      : ''
   return (
     '<tr class="lg-row' +
     (open ? ' open' : '') +
@@ -554,6 +754,8 @@ function alRowHtml(r, f) {
     '</td>' +
     '<td>' +
     esc(r.name || '') +
+    rebuiltBadge +
+    degradedBadge +
     '</td>' +
     '<td>' +
     esc(r.board || '未归属') +
@@ -574,13 +776,23 @@ function alRowHtml(r, f) {
     '）">' +
     openTxt +
     '</td>' +
-    '<td class="num" title="封板概率＝模型四档概率加权换算"><b>' +
+    '<td class="num" title="封板概率＝模型档位概率加权换算"><b>' +
     p.text +
     '</b></td>' +
     '<td>' +
     sourceCell +
     '</td><td>' +
     choice +
+    alChoiceAudit(r) +
+    '</td><td>' +
+    shapeCell +
+    shapeWarn +
+    '</td><td>' +
+    alAnchorCell(r) +
+    '</td><td class="num">' +
+    alGapTxt(r.sealAnchorGap) +
+    '</td><td>' +
+    carryCell +
     '</td><td>' +
     hardCell +
     '</td>' +
@@ -593,7 +805,7 @@ function alRowHtml(r, f) {
     '</td><td>' +
     outcome +
     '</td></tr>' +
-    (open ? '<tr class="lg-detail"><td colspan="15">' + alDetailHtml(r) + '</td></tr>' : '')
+    (open ? '<tr class="lg-detail"><td colspan="19">' + alDetailHtml(r) + '</td></tr>' : '')
   )
 }
 function alOpenRow() {
@@ -816,14 +1028,36 @@ function alDetailHtml(r) {
       '</div></div>' +
       '</div>'
   }
-  const overridden = r.modelChoice && r.modelChoice !== r.choice
-  const warn = overridden
+  const warn = r.modelChoice && r.modelChoice !== r.choice
     ? '<div class="prov" style="margin:10px 0 0;color:var(--amber)">证据门覆盖：模型原答 ' +
       esc(AL_CHOICE_CN[r.modelChoice] || r.modelChoice) +
       ' → 采纳 ' +
       esc(AL_CHOICE_CN[r.choice] || r.choice) +
       '；原始答案已存档备查</div>'
     : ''
+  // 晨间叙事块：落库叙事被盘后重建改写时，展示模型判答时所见原文（随叙事
+  // 惰性拉取同路取得）；缺席（历史档）不显示，行内「已重建」徽章仍披露重建态
+  const gotN = alNarrOf(alKey(r)) || {}
+  const morningTxt =
+    typeof gotN.narrativeMorning === 'string' && gotN.narrativeMorning !== ''
+      ? gotN.narrativeMorning
+      : null
+  const curTxt = gotN.narrative != null ? gotN.narrative : r.narrative
+  const morningHtml =
+    morningTxt != null && morningTxt !== curTxt
+      ? '<div class="lg-panel" style="margin-top:10px">' +
+        '<div class="lg-phead"><b>晨间叙事（模型判答时所见）</b>' +
+        (r.rebuiltAt
+          ? '<span class="st">当前叙事已于 ' +
+            esc(r.rebuiltAt) +
+            ' 重建' +
+            (r.rebuildReason ? '：' + esc(r.rebuildReason) : '') +
+            '</span>'
+          : '') +
+        '</div><pre style="max-height:360px">' +
+        esc(morningTxt) +
+        '</pre></div>'
+      : ''
   const err = r.errorCode
     ? '<div class="prov" style="margin:10px 0 0;color:var(--red)">调用异常 ' +
       esc(r.errorCode) +
@@ -851,6 +1085,7 @@ function alDetailHtml(r) {
     warn +
     err +
     alSeriesSectionHtml(r) +
+    morningHtml +
     body +
     foot +
     '</div>'
@@ -939,7 +1174,10 @@ async function alLoadNarrative(r) {
     const cur = alOpenRow()
     if (gen && cur && cur.computedAt && cur.computedAt !== gen) return
     STATE.alNarr[key] = row
-      ? { narrative: row.narrative, questionsRaw: row.questionsRaw, responseRaw: row.responseRaw }
+      ? { narrative: row.narrative,
+          narrativeMorning: row.narrativeMorning,
+          questionsRaw: row.questionsRaw,
+          responseRaw: row.responseRaw }
       : {}
   } catch (e) {
     STATE.alNarr[key] = { error: String(e) }

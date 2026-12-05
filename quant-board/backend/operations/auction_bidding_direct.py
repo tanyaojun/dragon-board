@@ -69,6 +69,22 @@ def parse_mbl_rows(info: list[list[Any]]) -> dict[str, dict]:
     return rows
 
 
+def frame_is_premarket_virtual(rows_raw: Any) -> bool:
+    """帧级盘前虚拟态判别（纯函数）：全部条目竞价成交额（17 列位 8）为 0、缺列或
+    不可判数值 → 盘前虚拟态（帧时刻虽 ≥09:25 但成交额未翻转，不具撮合终值语义）；
+    存在任一非零成交额 → 已翻转（False）。空帧（无条目）恒判虚拟态，与读侧
+    rows 空投影 None 同向；非列表 rows_raw 同样按虚拟态处理。"""
+    if not isinstance(rows_raw, (list, tuple)):
+        return True
+    for raw in rows_raw:
+        if not isinstance(raw, (list, tuple)) or len(raw) <= 8:
+            continue
+        v = _f(raw[8])
+        if v is not None and v != 0:
+            return False
+    return True
+
+
 # 竞价页多筛选页签（PidType=页签, Type=排序字段）：炸板/撤单龙头掉出「涨停委买」
 # 页签后仍留在「撮合成交」「近期热门」页签，单页签采集会漏，故按页签并集跟踪。
 MBL_TABS: tuple[tuple[int, int, int], ...] = (
@@ -736,6 +752,8 @@ def project_matched_from_mbl_frame(db: Any, date: str) -> dict[str, Any] | None:
     2026-11-20 任务 A 实测（零新增外呼，既有帧对拍冻结档）：09:25:34 帧
     pct/amount **89/89 逐值吻合** 09:26:20 冻结档（终值在 +34s 已全量可用）；
     09:24:29 帧仍盘前虚拟态（pct 10/62、amount 0/62）→ 只取撮合后帧，不盲猜。
+    盘前虚拟态帧判别见 frame_is_premarket_virtual：成交额全 0/缺的帧视同撮合前
+    帧，不参与选帧（全部候选均虚拟态 → None，调用方走 raw 投影/直采兜底）。
     帧 rows=raw 数组态 → parse_mbl_rows 具名 → 终值合同；day≠date/无撮合后帧
     → None（调用方直采兜底）。price 仅帧时点<09:30 在场（=开盘价）。
     """
@@ -755,6 +773,8 @@ def project_matched_from_mbl_frame(db: Any, date: str) -> dict[str, Any] | None:
             continue   # 撮合前帧=盘前虚拟态，非终值
         if str(f.get("day") or "") != date:
             continue
+        if frame_is_premarket_virtual(f.get("rows")):
+            continue   # 成交额全 0/缺=数值未翻转，非终值帧
         if best is None or snap > best[0]:
             best = (snap, f)
     if best is None:

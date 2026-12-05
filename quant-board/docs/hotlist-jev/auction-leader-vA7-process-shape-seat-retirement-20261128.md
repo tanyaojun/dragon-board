@@ -59,3 +59,7 @@
 ## 7. 后续换代指针
 
 - vA8（2026-12-02，证据门收窄 + KPL 题材库兑底板块归属）：`auction-leader-vA8-kpl-theme-fallback-preregistration-20261202.md`；归因见 `auction-leader-insufficient-evidence-attribution-20261202.md`。
+- vA9（2026-12-05，撮合涨幅单主链 + 过程形态题接消费面 + 偏离依据题换续板基础题）：
+  `auction-leader-vA9-shape-wiring-carry-base-preregistration-20261205.md`。本文件 §2 A2 的过程形态题
+  据此删死档 `oneword_seal` 并改三档互斥；§2 A3 的偏离依据小题 `seal_deviation_basis` 整题退场
+  （锚行缺席 45%、锚在场时模型从不选 `anchor_aligned`，见 vA9 §1.1）。

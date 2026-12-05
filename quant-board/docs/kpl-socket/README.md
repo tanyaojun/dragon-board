@@ -2176,7 +2176,8 @@ relay_page HTML 守卫 11 + series 压缩日期依赖 1，HEAD worktree 同复�
 - 调度：`_THEME_CORPUS_ATTEMPTS` 增 `article1/2`（08:50/09:10）；collector
   `kpl_article`（超时 300s）；status `sched._kpl_article_last`。
 - 消费：`build_theme_evidence_block(include_article=True)` 节名「盘前机会早知道
-  （开盘啦）」，正文锚优先+标题兑底，≤3 条×260 字，返回 `articleState/articleDate/
+  （开盘啦）」，正文锚优先+标题兑底，≤3 条×260 字（摘录取锚所在段，不取文章开头，
+  AMMO `2026-12-05c` 起），返回 `articleState/articleDate/
   articleHits/articleCoverage`；竞价两 builder + corpusState(`articleState/articleDate/
   articleCoverage`) + 证据读口
   旧档重建 + `diagnose_theme_ammo_hits --include-article` 同轮接线；AMMO 戳

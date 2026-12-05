@@ -208,6 +208,31 @@ def test_get_with_narrative(client):
     assert "auction_leader_seal_today" in row["questionsRaw"]
 
 
+def test_morning_fields_passthrough(client):
+    """晨间叙事/竞价行留痕透传合同：narrativeMorning 与 narrative 同口径
+    （仅 with_narrative=1）；bidLineMorning 始终透传；历史档缺 → None。"""
+    c, db = client
+    col = db[R.COLLECTION]
+    col.docs[f"{DATE}:603135"]["narrativeMorning"] = "晨间叙事原文"
+    col.docs[f"{DATE}:603135"]["bidLineMorning"] = "竞价（09:25 匹配价）：中重科技"
+    row = next(x for x in c.get("/api/hotlist-jev/auction-leaders",
+                                params={"date": DATE, "with_narrative": 1}).json()["leaders"]
+               if x["code"] == "603135")
+    assert row["narrativeMorning"] == "晨间叙事原文"
+    assert row["bidLineMorning"] == "竞价（09:25 匹配价）：中重科技"
+    row2 = next(x for x in c.get("/api/hotlist-jev/auction-leaders",
+                                 params={"date": DATE}).json()["leaders"]
+                if x["code"] == "603135")
+    assert "narrativeMorning" not in row2
+    assert row2["bidLineMorning"] == "竞价（09:25 匹配价）：中重科技"
+    col.docs[f"{DATE}:603135"].pop("narrativeMorning")
+    col.docs[f"{DATE}:603135"].pop("bidLineMorning")
+    row3 = next(x for x in c.get("/api/hotlist-jev/auction-leaders",
+                                 params={"date": DATE, "with_narrative": 1}).json()["leaders"]
+                if x["code"] == "603135")
+    assert row3["narrativeMorning"] is None and row3["bidLineMorning"] is None
+
+
 def test_get_range_and_no_data(client):
     c, db = client
     doc = c.get("/api/hotlist-jev/auction-leaders",
@@ -1178,6 +1203,42 @@ def test_row_of_malformed_model_answers_degraded_no_crash():
         assert row["modelChoice"] is None
 
 
+def test_row_projects_carry_base_and_shape_audit(client):
+    """续板基础/形态判答与置信投影；档位×形态方向审计：新档直读落库值，历史档
+    （无该字段）读口即时回算，任一证据不足 → None；偏离依据字段历史档照常透传。"""
+    c, db = client
+    col = db[R.COLLECTION]
+    col.docs[f"{DATE}:603135"].update({
+        "auctionSealToday": "high_ge65", "auctionProcessShape": "steady_strong",
+        "leaderCarryBase": "carry_strong", "sealShapeMismatch": False,
+        "answers": {"auction_leader_seal_today": {"choice": "high_ge65", "confidence": 0.7},
+                    "auction_process_shape": {"choice": "steady_strong", "confidence": 0.9},
+                    "leader_carry_base": {"choice": "carry_strong", "confidence": 0.6}}})
+    old = {"_id": f"{DATE}:600999", "tradingDate": DATE, "docKind": "leader",
+           "code": "600999", "name": "旧档股", "board": "机器人", "status": "ok",
+           "realtimePct": 1.0, "auctionPct": 2.0, "auctionSealToday": "high_ge65",
+           "auctionProcessShape": "weak_open", "sealDeviationBasis": "auction_evidence",
+           "sealDeviationMismatch": False,
+           "answers": {"auction_process_shape": {"choice": "weak_open", "confidence": 0.8}}}
+    col.docs[f"{DATE}:600999"] = old
+    rows = {x["code"]: x for x in
+            c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()["leaders"]}
+    new = rows["603135"]
+    assert new["auctionProcessShape"] == "steady_strong"
+    assert new["auctionProcessShapeConfidence"] == 0.9
+    assert new["leaderCarryBase"] == "carry_strong" and new["leaderCarryBaseConfidence"] == 0.6
+    assert new["sealShapeMismatch"] is False, "新档审计值直读落库"
+    o = rows["600999"]
+    assert o["sealShapeMismatch"] is True, "历史档无落库审计值 → 读口按档位×形态回算"
+    assert o["sealDeviationBasis"] == "auction_evidence" and o["sealDeviationMismatch"] is False
+    assert o["leaderCarryBase"] is None
+    # 形态证据不足 → 不可判（None，不伪装一致）
+    old["auctionProcessShape"] = "insufficient"
+    rows = {x["code"]: x for x in
+            c.get("/api/hotlist-jev/auction-leaders", params={"date": DATE}).json()["leaders"]}
+    assert rows["600999"]["sealShapeMismatch"] is None
+
+
 def test_get_excluded_rows_and_count(client):
     """MBL 门禁被剔股（2026-12-04 裁决：不打标不进列表）：不出行，仅计数披露
     nodeFilter.excludedRows；逐股明细仍在 selection.trialGate 结构化披露。"""
@@ -1199,3 +1260,67 @@ def test_get_excluded_rows_and_count(client):
     assert rows["600100"].get("status") != "excluded"
     # selection 披露块透出 trialGate（逐股被剔明细审计可见）
     assert doc["selection"]["trialGate"]["excludedN"] == 1
+
+
+def test_row_of_struct_anchor_passthrough_and_legacy_none():
+    """结构锚档字段读口逐个透传：新档直读落库值；历史档（无该字段）→ None，
+    不改写历史档。"""
+    d = {"tradingDate": DATE, "code": "603135", "name": "中重科技",
+         "board": "机器人", "docKind": "leader", "status": "ok",
+         "realtimePct": None, "auctionPct": 2.0,
+         "structAnchorLevel": 3, "structAnchorRate": 0.28, "structAnchorN": 25,
+         "structInPool": True, "structT1Active": 3, "structFadeKnown": True,
+         "shapeRule": "low_flat", "structAnchorState": "ok",
+         "structFacts": {"anchorState": "ok", "level": 3, "t1Active": 3}}
+    row = R._row_of(d, None, False, None, None)
+    assert row["structAnchorLevel"] == 3 and row["structAnchorRate"] == 0.28
+    assert row["structAnchorN"] == 25 and row["structInPool"] is True
+    assert row["structT1Active"] == 3 and row["structFadeKnown"] is True
+    assert row["shapeRule"] == "low_flat" and row["structAnchorState"] == "ok"
+    assert row["structFacts"]["level"] == 3
+    legacy = {"tradingDate": DATE, "code": "600999", "name": "旧档股",
+              "board": "机器人", "docKind": "leader", "status": "ok",
+              "realtimePct": 1.0, "auctionPct": 2.0}
+    lrow = R._row_of(legacy, None, False, None, None)
+    for k in ("structAnchorLevel", "structAnchorRate", "structAnchorN",
+              "structInPool", "structT1Active", "structFadeKnown", "shapeRule",
+              "structAnchorState", "structFacts"):
+        assert lrow[k] is None, k
+
+
+def test_row_of_seal_anchor_audit_passthrough_and_legacy_none():
+    """封板五档审计四字段 + 叙事重建留痕读口透传：新档直读落库值；历史档缺 →
+    None；vA10 档 sealShapeMismatch 落库 None（键在场）→ 读口直读 None，不得
+    按档位×形态即时回算成 True/False。"""
+    d = {"tradingDate": DATE, "code": "603135", "name": "中重科技",
+         "board": "机器人", "docKind": "leader", "status": "ok",
+         "realtimePct": None, "auctionPct": 2.0,
+         "auctionSealToday": "mid_15_35", "auctionProcessShape": "low_flat",
+         "sealAnchorGap": 1, "sealAnchorProhibition": False,
+         "sealMoveSupported": True, "shapeRuleMismatch": False,
+         "sealShapeMismatch": None,
+         "rebuiltAt": "2026-12-04T18:00:00", "rebuildReason": "narrative_rebuild"}
+    row = R._row_of(d, None, False, None, None)
+    assert row["sealAnchorGap"] == 1
+    assert row["sealAnchorProhibition"] is False
+    assert row["sealMoveSupported"] is True
+    assert row["shapeRuleMismatch"] is False
+    assert row["rebuiltAt"] == "2026-12-04T18:00:00"
+    assert row["rebuildReason"] == "narrative_rebuild"
+    # 落库 None（键在场）→ 直读 None，不即时回算（判 high 档×稳强形态也不回算）
+    assert row["sealShapeMismatch"] is None
+    # vA10 档判答+形态在场但无落库审计键 → sealAnchor 族 None（不伪装不可判为假）
+    d2 = {**d, "sealAnchorGap": None, "sealAnchorProhibition": None,
+          "sealMoveSupported": None, "shapeRuleMismatch": None,
+          "rebuiltAt": None, "rebuildReason": None}
+    row2 = R._row_of(d2, None, False, None, None)
+    for k in ("sealAnchorGap", "sealAnchorProhibition", "sealMoveSupported",
+              "shapeRuleMismatch", "rebuiltAt", "rebuildReason"):
+        assert row2[k] is None, k
+    legacy = {"tradingDate": DATE, "code": "600999", "name": "旧档股",
+              "board": "机器人", "docKind": "leader", "status": "ok",
+              "realtimePct": 1.0, "auctionPct": 2.0}
+    lrow = R._row_of(legacy, None, False, None, None)
+    for k in ("sealAnchorGap", "sealAnchorProhibition", "sealMoveSupported",
+              "shapeRuleMismatch", "rebuiltAt", "rebuildReason"):
+        assert lrow[k] is None, k

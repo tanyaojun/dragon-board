@@ -496,3 +496,59 @@ v3 + 审计 `2026-09-30-emotion-score-audit.md` + 校准 `2026-09-30-emotion-sco
   `_label_pipeline` 单池流水线：板块档先派、涉入个股等该板判答回填注入再派发、
   无板块档个股即时派发（判答依赖序以板为粒度保留）。个股相 21s→≈7s、板块相
   等待省 ≈5s。频控预算台账同步 vA2 预登记 §6。
+- **竞价龙头 vA9：撮合涨幅单主链 + 形态题接消费面 + 续板基础题（2026-12-05 用户裁决）**：
+  只读审计（vA7+vA8 已结算 158 份）定三根因——①原料：竞价行「竞价涨幅」取 2103 竞价池
+  快照列，TDX 真实开盘仲裁 68/95，掉池股冻结在撤单前涨停虚拟价 → 改取 09:25 撮合冻结值
+  （`matched_pcts_from_trial`，个股/板块叙事与同板竞价对比共用，快照列原值留
+  `corpusState.bidLanePct`），试盘行标「撮合前离开试盘池」且不再挂窗末时点；②题目：过程
+  形态题删死档 `oneword_seal`、三档互斥（稳强 76.9% vs 另两档 ≈12%，此前零消费），偏离
+  依据题（锚缺席 45%、锚在场从不选同档）换 `leader_carry_base` 续板基础题（强/中性/弱，
+  只读待判龙头自身 T−1 事实），封板题偏离义务改「与形态判答同向」，题序两面在前、档位
+  压轴；③消费面：页面加「形态」「续板基础」两列两筛选，落 `sealShapeMismatch` 审计
+  （档位判高而形态非稳强，或档位判低/极低而形态稳强 → 真；同向或中档 → 假；证据不足 → 不可判。
+  只披露不覆盖，历史档读口回算）。
+  题集 vA9 / AMMO 2026-12-05a，题面 hash `1fe00dc38c83`。合同唯一来源：预登记
+  `docs/hotlist-jev/auction-leader-vA9-shape-wiring-carry-base-preregistration-20261205.md`。
+- **竞价龙头撮合值读侧收口 + 晨跑就绪屏障（2026-12-05 用户裁决，AMMO 升 `2026-12-05b`）**：
+  12-05a 当日已 2 份真实开火档（12-04:600120/600198，历史档不改写不重判）。只读调查定案
+  9 份在池异值根因＝竞价行读尚未收敛的 2103 竞价池日档快照列；且撮合档缺席时试盘行兜底
+  腾讯实时值、盘后重建未接单主链。修复（P0）：①撮合涨幅映射收口终值来源三类按优先级
+  首个命中——撮合档 `rows`（mbl_terminal）→ 同档 `supplement_rows`（tencent_open）→
+  runner 竞价窗腾讯补源（tencent_auction），终值来源试盘行并入同一映射；池档快照列、
+  `tencent_live`、`series_last` 一律不进映射，映射缺席=叙事无竞价涨幅段（不回退不补 0），
+  唯一构造实现 `auction_bidding_facts.terminal_matched_pct_map` / 日期级入口
+  `matched_pcts_for_date`（重建路径同源）；②非终值来源试盘行撮合三读数
+  `terminal_match_view` 收口（过程字段与来源留痕保留）；③晨跑槽以当日撮合档
+  `rows` 非空为派发前提（未就绪顺延不计 attempt、`matched_not_ready` 披露，09:30
+  复用审计窗止点后照常派发=降级产出），早盘升级槽 [09:26,09:30) 逐分钟重试成功才记
+  done；④`corpusState` 带 `matchedPctSrc`（三来源名/None）、`trialJJSource`、
+  `matchedReady`，run 结果透传 `matchedReady`、未就绪产出计入 `degraded`，读口投影
+  `matchedReady`。`corpusState.bidLanePct` 仅留痕。S3 评估口径 / S4 采集归档侧见下条 P1。
+  合同唯一来源：修复计划
+  `docs/hotlist-jev/auction-leader-match-pct-readiness-fix-plan-20261205.md`。
+- **竞价龙头撮合修复 P1（2026-12-05，修复计划 §3 P1 / §9）**：P1-1 重建链首次改写一次性留存
+  `narrativeMorning` / `bidLineMorning`（更新筛选带「`rebuiltAt` 不在场」，并发只一方留存；档已带
+  `rebuiltAt` 不再写），冻结重跑承接重建留痕四字段，读口透传（`narrativeMorning` 仅
+  `with_narrative=1`），relay 详情卡「晨间叙事（模型判答时所见）」块；P1-2 vA9 §1.4 两源基线按
+  晨间真值重算（可比 97 份：晨间竞价行 63、试盘行 81）；P1-3 归档轮次记录（`status().rounds`，
+  环形 30 条）与采集器应答周期统计（`cycles / resp_pages_hist / empty_frames`），纯内存观测；
+  P1-4 `frame_is_premarket_virtual`——成交额全 0/缺的 ≥09:25 帧不作撮合终值帧，全虚拟走既有
+  raw 投影/直采兜底；P1-5 缓存页与归档条目/lane 增 `content_ts`（最后一次非空回包时刻），
+  `resolve_bidding_trio` 四处新鲜度判断改以 `content_ts` 为时刻基准（旧档无该字段按不可判保守
+  处理），`last_seen_ts` 只留在场存在性、分支⑥末帧在池判断（S5 口径未改）与时点披露。
+  生效需重启 :8000 / :8001 / :8002。
+- **竞价龙头 vA10：结构锚档五档 + 形态四格 + 程序移档审计（2026-12-05 用户裁决，预登记即实施）**：
+  题集 vA10（hash `a35e642115e4`，首版 `457c179cbd12` 未开火即被校准修正取代）、AMMO
+  `2026-12-05d`。个股叙事新增「结构锚档」行（程序直算五级 L1–L5 + 同档历史当日封板率，撮合位
+  ×首帧回落两轴 + 竞价榜内外 + T−1 活跃四项；在池轴=撮合终值来源 `mbl_terminal`，指 MBL 竞价榜
+  成员、≠试盘池）；封板题改五档 `vlow_lt8 / low_8_15 / mid_15_35 / high_35_65 / vhigh_ge65`，
+  以锚档为概率中枢、只允许凭 ≥2 条同向清单证据移一档；形态题三档改四格；个股四题题面撤出全部
+  「理由…」义务与指向其他题的字样（判答只有选项与概率）。落库 `structAnchor*` 9 字段 + 审计
+  `sealAnchorGap / sealAnchorProhibition / sealMoveSupported / shapeRuleMismatch`（与锚档取同一份
+  判档载荷；冻结复用的重跑沿用晨间判档）；读口透传；前端「锚档」「偏移」两列两筛选（19 列）、
+  档位下拉带区间与「（旧档）」后缀。语料措辞经 jev-decisions 校准修正：「明天炒什么/盘前机会
+  早知道」行原文段标签「说明：」→「原文要点：」、锚档行过程轴「回落未达/首帧缺席」、在池轴
+  「竞价榜内/外」。校准 7 次有效调用（verify ×3、classify ×1、gate ×3，input 120,688 tokens），
+  终检声明核验 18/18 verified；gate 整体动作 escalate（评审置信度 + 影响面），提交前用户复核。
+  待裁决：试盘存续轴是否并入判档（L2 内 20.0% 对 5.0%）、板块两题理由义务。合同唯一来源：
+  预登记 `docs/hotlist-jev/auction-leader-vA10-struct-anchor-five-band-preregistration-20261205.md`。

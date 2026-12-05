@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 import pytest
 
@@ -105,18 +104,29 @@ def test_flash_badge_removed_20261115(html):
 
 
 def test_choice_cn_and_midpoints(html):
+    """AL_MIDPOINTS 单一事实源锁：五档键值逐一等于后端 STRUCT_ANCHOR_LEVELS 同档
+    历史当日封板率；历史四档键中值保持既有刻度；alProb 加权消费该常量。"""
+    from backend.analysis.hotlist.auction_leader_ammo import STRUCT_ANCHOR_LEVELS
     assert "AL_CHOICE_CN" in html and "AL_MIDPOINTS" in html
     m = re.search(r"const AL_MIDPOINTS = \{([^}]+)\}", html)
-    assert m, "AL_MIDPOINTS 常量必须在场"
-    import importlib.util
+    assert m, "AL_MIDPOINTS 常量必须在场（单行 const 形式）"
     import json
-    spec = importlib.util.spec_from_file_location(
-        "al_eval", Path(__file__).resolve().parents[2] / "scripts" / "auction_leader_pilot_eval.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
     front = json.loads("{" + re.sub(r"([A-Za-z_][A-Za-z0-9_]*):", r'"\1":', m.group(1)) + "}")
-    assert front == mod.MIDPOINTS, "前端中值与后端 Brier 中值逐键全等（防漂移）"
+    for level, meta in STRUCT_ANCHOR_LEVELS.items():
+        band = meta["bandKey"]
+        assert band in front, f"AL_MIDPOINTS 缺五档键 {band}"
+        assert front[band] == meta["rate"], \
+            f"AL_MIDPOINTS[{band}] 必须等于 STRUCT_ANCHOR_LEVELS[{level}]['rate']（单一事实源）"
+    assert front["high_ge65"] == 0.75 and front["mid_45_65"] == 0.55
+    assert front["low_25_45"] == 0.35 and front["verylow_lt25"] == 0.125
     assert "AL_MIDPOINTS" in _fn(html, "alProb")
+    # 档位筛选：选项=名称+区间且标签互不重名（现行五档与旧四档同名不同刻度，旧档带后缀）
+    assert "alSel('档位', 'choice', AL_CHOICE_OPTIONS)" in _fn(html, "alRenderBar")
+    labels = re.findall(r"AL_CHOICE_CN\['([a-z0-9_]+)'\] \+ ' ' \+ AL_CHOICE_RANGE", html)
+    assert not labels, "档位选项须经 AL_CHOICE_OPTIONS 生成，不得散落拼接"
+    opts = html[html.index("const AL_CHOICE_OPTIONS = ["):]
+    opts = opts[: opts.index("\n])\n") + 4]
+    assert "（旧档）" in opts and "...AL_LEGACY_CHOICE_KEYS" in opts
 
 
 def test_status_bar_routing_and_nits(html):
@@ -141,14 +151,122 @@ def test_dragon_source_removed_vA4(html):
     assert "srcs" not in body and "推送缺席" not in body
 
 
-def test_auction_column_count_vA4(html):
-    """vA4 删领涨列 + vA7 删身位列 + 2026-11-30 增连板/来源两列后竞价表 15 列：
-    colspan 同步 15（防列数漂移）。"""
+def test_auction_column_count(html):
+    """锚档/偏移两列进场后竞价表 19 列：colspan 同步 19，旧列数不残留（防列数漂移）。"""
     head = _fn(html, "alRenderRows")
     assert "th('领涨'" not in head
-    assert 'colspan="15"' in head and 'colspan="14"' not in head
+    assert 'colspan="19"' in head
+    assert 'colspan="18"' not in head and 'colspan="17"' not in head and 'colspan="16"' not in head
     row = _fn(html, "alRowHtml")
-    assert 'colspan="15"' in row and 'colspan="14"' not in row
+    assert 'colspan="19"' in row
+    assert 'colspan="18"' not in row and 'colspan="17"' not in row and 'colspan="16"' not in row
+
+
+def test_shape_and_carry_columns_filters_and_seal_audit(html):
+    """vA9：形态/续板基础两列 + 两筛选（两题判答此前零消费面）；档位×形态方向
+    不一致标记（sealShapeMismatch，只披露不覆盖）；偏离依据不回潮。"""
+    head = _fn(html, "alRenderRows")
+    assert "<th>形态</th>" in head and "<th>续板基础</th>" in head
+    bar = _fn(html, "alRenderBar")
+    assert "alSel('形态', 'shape'" in bar and "alSel('续板基础', 'carry'" in bar
+    row = _fn(html, "alRowHtml")
+    assert "AL_SHAPE_CN[r.auctionProcessShape]" in row
+    assert "AL_CARRY_CN[r.leaderCarryBase]" in row
+    assert "alChoiceAudit(r)" in row
+    assert "sealShapeMismatch" in _fn(html, "alChoiceAudit"), \
+        "历史档档位×形态方向审计保留在档位审计函数内"
+    assert "shapeCell" in row and "carryCell" in row
+    assert "auction_process_shape: r.auctionProcessShapeConfidence" in html
+    assert "leader_carry_base: r.leaderCarryBaseConfidence" in html
+    assert "f.shape" in _fn(html, "alMatches") and "f.carry" in _fn(html, "alMatches")
+    assert "shape: ''" in _fn(html, "alClear") and "carry: ''" in _fn(html, "alClear")
+    assert "sealDeviationBasis" not in row and "sealDeviation" not in bar
+
+
+def test_seal_bands_and_shapes_cn_kept_with_legacy(html):
+    """封板档位五档键与历史四档键并存；过程形态四格键与历史三格键并存；
+    结构锚档五级中文名表在场。"""
+    for band, cn in (
+        ("vhigh_ge65", "极高"), ("high_35_65", "高"), ("mid_15_35", "中"),
+        ("low_8_15", "低"), ("vlow_lt8", "极低"),
+    ):
+        assert f"{band}: '{cn}'" in html, f"五档新键 {band} 中文名必须在场"
+    for band, cn in (
+        ("high_ge65", "高"), ("mid_45_65", "中"), ("low_25_45", "低"), ("verylow_lt25", "极低"),
+    ):
+        assert f"{band}: '{cn}'" in html, f"历史四档键 {band} 必须保留"
+    for shape, cn in (
+        ("steady_strong", "稳强"), ("high_fade", "高位回落"),
+        ("low_flat", "低位平稳"), ("low_fade", "低位回落"),
+    ):
+        assert f"{shape}: '{cn}'" in html, f"四格新键 {shape} 中文名必须在场"
+    for shape in ("spike_fade: '冲高回落'", "weak_open: '弱开'", "oneword_seal: '一字封板'"):
+        assert shape in html, f"历史形态键 {shape} 必须保留"
+    assert "AL_ANCHOR_CN" in html
+    for rng in ("≥65%", "35-65%", "15-35%", "8-15%", "<8%"):
+        assert rng in html, f"五档区间文案 {rng} 必须在场"
+
+
+def test_anchor_gap_columns_filters_and_state(html):
+    """锚档/偏移两列紧跟形态列之后；两下拉筛选紧跟形态筛选之后；
+    alMatches/alClear/STATE.alUi 初始结构同步 anchor/gap。"""
+    head = _fn(html, "alRenderRows")
+    assert "<th>形态</th>" in head and "<th>锚档</th>" in head and "<th>偏移</th>" in head
+    assert head.index("<th>形态</th>") < head.index("<th>锚档</th>") < head.index("<th>偏移</th>")
+    bar = _fn(html, "alRenderBar")
+    assert "alSel('锚档', 'anchor'" in bar and "alSel('偏移', 'gap'" in bar
+    assert bar.index("alSel('形态', 'shape'") < bar.index("alSel('锚档', 'anchor'") \
+        < bar.index("alSel('偏移', 'gap'")
+    matches = _fn(html, "alMatches")
+    assert "f.anchor" in matches and "f.gap" in matches
+    assert "'absent'" in matches and "'ge2'" in matches, "锚档缺席/偏移两档分支必须在场"
+    clear = _fn(html, "alClear")
+    assert "anchor: ''" in clear and "gap: ''" in clear
+    assert "anchor: '', gap: ''" in html, "STATE.alUi 初始结构含 anchor/gap"
+
+
+def test_anchor_audit_rules_and_row_badges(html):
+    """档位⚠三因（禁令/偏移两档/移档证据不足，只披露不覆盖档位）；形态⚠
+    （规则形态不一致）；行内「已重建」「撮合档缺席」徽章。"""
+    audit = _fn(html, "alChoiceAudit")
+    assert "structAnchorLevel != null" in audit or "r.structAnchorLevel != null" in audit
+    assert "questionSetVersion === 'vA10'" in audit
+    assert "sealShapeMismatch === true" in audit, "历史代仍按档位×形态方向审计"
+    assert "sealAnchorProhibition === true" in audit
+    assert "触犯禁令：锚档 L1/L2 不得判高/极高，锚档 L5 不得判极低/低" in audit
+    assert "相对锚档偏移两档及以上" in audit
+    assert "sealMoveSupported === false" in audit
+    assert "移档清单证据不足：上调须 2 条（涨停委买额≥1亿、板内排位前1/4）" in audit
+    assert "下调须 2 条（涨停委买额<0.1亿、板内排位后1/4、昨日未封板）" in audit
+    row = _fn(html, "alRowHtml")
+    assert "r.shapeRuleMismatch === true" in row
+    assert "撮合位×首帧→撮合是否回落≥3个百分点" in row
+    assert "已重建" in row and "rebuiltAt" in row and "rebuildReason" in row
+    assert "撮合档缺席" in row and "matchedReady === false" in row
+
+
+def test_anchor_cell_titles_fail_visible(html):
+    """锚档格 L{级} {名} {率}；缺席状态说明（撮合终值缺席/历史代际）；
+    判档事实 title 逐项业务措辞；偏移文本负号用 U+2212。"""
+    cell = _fn(html, "alAnchorCell")
+    assert "structAnchorLevel" in cell and "structAnchorRate" in cell
+    absent = _fn(html, "alAnchorAbsentTip")
+    assert "撮合终值缺席，无结构锚档" in absent
+    assert "该档无结构锚档（历史代际）" in absent
+    assert "no_matched_pct" in absent and "matchedReady === false" in absent
+    tip = _fn(html, "alAnchorTip")
+    assert "撮合位不低于限制一半" in tip and "撮合位低于限制一半" in tip
+    assert "首帧→撮合回落≥3个百分点" in tip and "首帧→撮合未回落" in tip
+    assert "首帧缺席按未回落读" in tip
+    assert "撮合时竞价榜内" in tip and "撮合时竞价榜外" in tip
+    assert "试盘池" not in tip, "在池轴判的是竞价榜内外（MBL 竞价榜），不得写成试盘池"
+    assert "昨日活跃" in tip and "/4" in tip
+    assert "涨停委买额≥1亿" in tip and "涨停委买额<0.1亿" in tip
+    assert "涨停委买额介于两者之间" in tip and "涨停委买额缺席" in tip
+    assert "板内撮合涨幅排位前1/4" in tip and "板内撮合涨幅排位后1/4" in tip
+    assert "板内撮合涨幅排位居中" in tip
+    gap = _fn(html, "alGapTxt")
+    assert "−" in gap and "'—'" in gap
 
 
 def test_source_column_and_filter_multisource(html):
@@ -390,3 +508,19 @@ def test_tomorrow_topic_badge_and_excluded_rows(html, relay_page_source):
         "b-teal 徽章色类在样式表定义"
     trial = _fn(html, "atRender")
     assert "'明': 'b-teal'" in trial, "试盘页来源芯片配色查表含明天源"
+
+
+def test_morning_narrative_block_in_detail(html):
+    """晨间叙事块（P1-1 落库叙事=模型所见）：详情卡在叙事区之前展示改写前原文
+    + 重建说明；条件=晨间原文在场且与当前叙事不同；历史档缺席不显示该块，
+    行内「已重建」徽章（alRowHtml）仍披露重建态。"""
+    detail = _fn(html, "alDetailHtml")
+    assert "晨间叙事（模型判答时所见）" in detail
+    assert "当前叙事已于 " in detail and "r.rebuiltAt" in detail \
+        and "r.rebuildReason" in detail
+    # 数据经叙事惰性拉取同路取得（with_narrative=1 行携带 narrativeMorning）
+    assert "narrativeMorning" in _fn(html, "alLoadNarrative")
+    # 显示条件：晨间原文为非空字符串且 ≠ 当前叙事
+    assert "morningTxt != null && morningTxt !== curTxt" in detail
+    # 块位于叙事面板区之前
+    assert detail.index("morningHtml") < detail.index("body +")

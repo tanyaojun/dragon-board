@@ -1283,6 +1283,112 @@ def test_match_article_items_deterministic():
     assert D.match_article_items(ARTICLE_OK, "俄乌重建") == []
     assert D.match_article_items(ARTICLE_OK, None) == []
 
+
+# ── 栏目文章摘录=锚段（待判龙头股名优先/板块锚次之/正文无锚回退开头） ──────
+
+def _article_db(body, *, title="多节文章", match_how="包含"):
+    it = {**ARTICLE_OK[0], "title": title, "contentText": body,
+          "matchHow": match_how}
+    return _db_with_articles([it])
+
+
+def test_article_excerpt_leader_name_segment_first():
+    """个股档传 leader_name：摘录取股名所在段（含其节小标题），不再取文章开头。"""
+    body = ("开头导语讲的是别的题材\n"
+            "【海洋经济】国际航博会盛大启幕，行业需求爆发\n"
+            "正文讲海洋经济产业链。\n"
+            "相关个股：\n"
+            "证通电子，全资子公司布局量子保密通信与抗量子密码业务\n"
+            "风险提示：仅供参考。")
+    db = _article_db(body)
+    res = D.build_theme_evidence_block(db, board_name="海洋经济",
+                                       date="2026-11-14", include_article=True,
+                                       leader_name="证通电子")
+    line = next(l for l in res["text"].split("\n") if l.startswith("- "))
+    assert "证通电子" in line and "量子保密通信" in line, "摘录=股名所在段"
+    assert "开头导语" not in line, "开头（其他题材节）不再进摘录"
+    # 板块档不传 leader_name → 回退板块锚所在段（【海洋经济】小标题段）
+    db2 = _article_db(body)
+    res2 = D.build_theme_evidence_block(db2, board_name="海洋经济",
+                                        date="2026-11-14", include_article=True)
+    line2 = next(l for l in res2["text"].split("\n") if l.startswith("- "))
+    assert "【海洋经济】" in line2 and "证通电子" not in line2
+
+
+def test_article_excerpt_board_anchor_segment_and_title_fallback():
+    """无股名锚 → 板块关键词/共享锚所在段；正文无锚（标题命中）→ 维持开头摘录。"""
+    body = ("开头导语讲的是别的题材\n"
+            "【量子科技】后量子密码升级利好板块\n"
+            "量子科技正文首段。")
+    db = _article_db(body, match_how="包含")
+    res = D.build_theme_evidence_block(db, board_name="量子科技",
+                                       date="2026-11-14", include_article=True)
+    line = next(l for l in res["text"].split("\n") if l.startswith("- "))
+    assert "【量子科技】" in line and "开头导语" not in line
+    # 正文无锚：标题命中条目维持正文开头摘录（现行行为）
+    db2 = _article_db("正文无任何关键词", title="量子科技盘前速递",
+                      match_how="共享子串「量子科技」")
+    res2 = D.build_theme_evidence_block(db2, board_name="量子科技",
+                                        date="2026-11-14", include_article=True)
+    line2 = next(l for l in res2["text"].split("\n") if l.startswith("- "))
+    assert "正文无任何关键词" in line2
+
+
+def test_article_excerpt_shared_anchor_segment():
+    """标题命中但正文只共享子串：matchHow 共享锚也可定位段。"""
+    body = ("开头导语讲的是别的题材\n"
+            "【算力】智算中心建设提速，算力基础设施扩容\n"
+            "算力正文。")
+    db = _article_db(body, title="数字经济新动向", match_how="共享子串「算力」")
+    res = D.build_theme_evidence_block(db, board_name="算力",
+                                       date="2026-11-14", include_article=True)
+    line = next(l for l in res["text"].split("\n") if l.startswith("- "))
+    assert "【算力】" in line and "开头导语" not in line
+
+
+def test_article_excerpt_anchor_inside_window_and_cap():
+    """摘录上限=content_chars（260）；锚不在窗前段时起点前移保锚在窗内，
+    起点非段首以「…」披露删节；include_article=False 仍字节级零变化。"""
+    pad = "这段讲海洋会展的背景铺陈。" * 30   # 段内锚前长铺垫
+    body = (f"【海洋经济】国际航博会盛大启幕\n{pad}"
+            "证通电子量子业务落地。\n相关个股：证通电子。")
+    db = _article_db(body)
+    res = D.build_theme_evidence_block(db, board_name="海洋经济",
+                                       date="2026-11-14", include_article=True,
+                                       leader_name="证通电子")
+    line = next(l for l in res["text"].split("\n") if l.startswith("- "))
+    excerpt = line.split(" ", 3)[3]
+    assert len(excerpt) <= 261, f"摘录上限 260（省略号+1）实际 {len(excerpt)}"
+    assert "证通电子" in excerpt, "锚必须在窗内"
+    assert excerpt.startswith("…"), "起点前移须披露删节"
+    # 缺省（include_article=False）零变化：传入 leader_name 不影响
+    a = D.build_theme_evidence_block(_article_db(body), board_name="海洋经济",
+                                     date="2026-11-14", leader_name="证通电子")
+    b = D.build_theme_evidence_block(_db_with_articles(), board_name="海洋经济",
+                                     date="2026-11-14")
+    assert a["text"] == b["text"] and a["articleState"] is None
+
+
+def test_article_excerpt_window_keeps_anchor_and_discloses_tail_cut():
+    """锚段超上限：完整锚必在窗内；起点回退/前移不得把锚挤出窗外；
+    尾部删节（硬截断或句界回退）一律以「…」披露。"""
+    # 锚尾越过上限 → 起点前移，锚不被截断
+    out = D._clip_window_with_anchor("甲" * 257 + "量子科技" + "丙" * 100,
+                                     "量子科技", 260)
+    assert "量子科技" in out and out.startswith("…") and len(out) <= 262
+    # 锚后无句界 → 硬截断须披露删节
+    text = "甲" * 100 + "。" + "乙" * 200 + "量子科技" + "丙" * 100
+    out = D._clip_window_with_anchor(text, "量子科技", 260)
+    assert "量子科技" in out and out.startswith("…乙") and out.endswith("…")
+    assert len(out) <= 262
+    # 锚后有句界 → 回退到该句界，句号让位省略号
+    out = D._clip_window_with_anchor(text + "。" + "丁" * 100, "量子科技", 260)
+    assert "量子科技" in out and out.endswith("丙…") and "丁" not in out
+    # 锚所在句之前的句界离锚太远（容不下锚）→ 起点取锚所在句句首
+    out = D._clip_window_with_anchor("甲" * 300 + "。" + "乙" * 300 + "。"
+                                     + "量子科技" + "丙" * 100, "量子科技", 260)
+    assert out.startswith("…量子科技") and "量子科技" in out
+
 # ── 2026-11-17 语料精简（用户裁决，西陇科学案例）：枚举压缩/摘录截断治理/零日区间化 ──
 
 def test_compress_enum_long_run_only():

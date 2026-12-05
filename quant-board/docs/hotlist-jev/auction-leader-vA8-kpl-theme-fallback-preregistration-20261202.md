@@ -73,3 +73,8 @@
   留痕、叙事含题材库归属行；城发环境归属为空、原因 `board_unresolved`、无空名占位行。
 - 浏览器验收（playwright-cli，主代理单线程，:8008 竞价龙头页）：旧 9 份显示
   「板块归属缺失」、旧档数值无变化、无控制台错误。
+
+## 7. 后续换代指针
+
+- vA9（2026-12-05，撮合涨幅单主链 + 过程形态题接消费面 + 偏离依据题换续板基础题）：
+  `auction-leader-vA9-shape-wiring-carry-base-preregistration-20261205.md`。

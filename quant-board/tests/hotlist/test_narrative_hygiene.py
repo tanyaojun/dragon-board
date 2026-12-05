@@ -261,6 +261,45 @@ def test_hygiene_lhb_line_all_variants():
                   "lhb_line(席位/机构兜底)")
 
 
+def test_hygiene_auction_leader_lhb_self_and_peer_count_lines():
+    """竞价个股档龙虎榜新行文（自身段+同伴计数）过黑名单：同伴条目折叠为
+    「板内相关个股 N 只上榜」计数，不携带开发口径注。"""
+    from backend.operations.auction_leader_label import _leader_lhb_line
+    facts_self = {"ok": True, "list_ok": True, "stock_ok": True,
+                  "stocks": [
+                      {"code": "605255", "name": "天普股份",
+                       "main_net_yuan": 8.6e7},
+                      {"code": "603232", "name": "格尔软件",
+                       "main_net_yuan": 7.3e7}],
+                  "groups": [], "stock_board": {}, "agency": {}}
+    codes = ["605255", "603232", "600715"]
+    roles = {"605255": "待判龙头"}
+    txt, n = _leader_lhb_line(facts_self, lhb_codes=codes, lhb_roles=roles,
+                              self_code="605255", prev_date="2026-11-12")
+    _assert_clean(txt, "个股档龙虎榜(自身在榜+同伴计数)")
+    assert txt.endswith("板内相关个股另 1 只上榜") and n == 1
+    facts_absent = {"ok": True, "list_ok": True, "stock_ok": True,
+                    "stocks": [{"code": "603232", "name": "格尔软件",
+                                "main_net_yuan": 7.3e7}],
+                    "groups": [], "stock_board": {}, "agency": {}}
+    txt2, _ = _leader_lhb_line(facts_absent, lhb_codes=codes, lhb_roles=roles,
+                               self_code="605255", prev_date="2026-11-12")
+    _assert_clean(txt2, "个股档龙虎榜(验证未上榜+同伴计数)")
+    txt3, _ = _leader_lhb_line(
+        {"ok": False, "list_ok": False, "stock_ok": False, "stocks": [],
+         "groups": [],
+         "stock_board": {"603232": {"name": "格尔软件", "buy_in": 2.4e8,
+                                    "join_num": 3, "turnover": 12.5}},
+         "agency": {}},
+        lhb_codes=codes, lhb_roles=roles, self_code="605255",
+        prev_date="2026-11-12")
+    _assert_clean(txt3, "个股档龙虎榜(不可验证只出计数)")
+    txt4, n4 = _leader_lhb_line(None, lhb_codes=codes, lhb_roles=roles,
+                                self_code="605255", prev_date="2026-11-12")
+    _assert_absent(txt4, "个股档龙虎榜(facts 缺席整行缺席)")
+    assert n4 is None
+
+
 def test_hygiene_reason_and_driver_cross_lines():
     _assert_clean(A.limitup_reason_line(
         [{"label": "主板龙一 龙江交通",
@@ -575,7 +614,7 @@ def test_hygiene_auction_no_unverifiable_noise():
     # 题面措辞同步：竞价三新题无「不可考」（theme_continuation 为 v17 复用共享对象，
     # 题面属题材链裁决范围，本轮不动，保持 is 同一对象身份）
     for qk in ("auction_leader_seal_today", "leader_catalyst_hardness",
-               "auction_process_shape", "seal_deviation_basis"):
+               "auction_process_shape", "leader_carry_base"):
         assert "不可考" not in _json.dumps(AL.QUESTIONS_AUCTION_LEADER[qk], ensure_ascii=False)
     # 2026-11-13f review G1/G4：竞价专项禁词集（全局 FORBIDDEN 属 theme 链裁决不动）：
     # 「不可算」（theme 共享梯队行占位段经消费点过滤，见 test_auction_leader_label），
@@ -637,11 +676,12 @@ def test_hygiene_auction_leader_vA4_anchor_structure():
 def test_auction_question_texts_no_calibration_leak():
     """vA3 §2 纪律（2026-11-14 裁决）：题面禁嵌历史基数率/校准措辞——题面随每次投喂
     重复注入，嵌率烧 token 且形成锚定偏差；校准梯度只进预登记文档与评估层。
-    档位定义百分比（45%-65%/<25% 等）不在禁列。"""
+    档位定义百分比（45%-65%/<25% 等）不在禁列；vA10 起五档刻度 35%/15% 同属
+    档位定义（封板档位键 = 结构锚档 bandKey），同不入禁列。"""
     from backend.analysis.hotlist import auction_leader_ammo as AL3
     banned_words = ("基率", "回测", "校准", "抽样", "分桶")
-    banned_stats = ("70%", "73%", "41%", "36%", "18%", "74%", "72%", "34%", "35%",
-                    "15%", "19%", "22%", "13%", "12%", "23%", "61%", "78%", "44%",
+    banned_stats = ("70%", "73%", "41%", "36%", "18%", "74%", "72%", "34%",
+                    "19%", "22%", "13%", "12%", "23%", "61%", "78%", "44%",
                     "14%", "4%",
                     # 60 日复校新数（base-rate-60d-evaluation §2/§3，同入禁列；
                     # "5%" 与档位定义 "95%" 子串碰撞不单列，由其余禁数覆盖）
@@ -780,12 +820,13 @@ def test_hygiene_auction_multi_source_lines():
         board_hint="算力")
     _assert_clean(opp, "auction_opportunity_line")
     assert "盘前机会早知道：《盘前催化》（08:31）【算力】" in opp
-    assert "说明：测试说明" in opp
-    # 分段缺席：无标题/时点 → 只出题材与说明段
+    # 原文段标签写明出处：文章里该股锚点后的原文，不得用易被读作操作说明的泛称
+    assert "原文要点：测试说明" in opp and "说明：" not in opp
+    # 分段缺席：无标题/时点 → 只出题材与原文要点段
     ln_opp2 = AL.auction_opportunity_line({"title": None, "ctimeHHMM": "",
-                                           "note": "只有说明"}, board_hint=None)
+                                           "note": "只有要点"}, board_hint=None)
     _assert_clean(ln_opp2, "auction_opportunity_line(分段缺席)")
-    assert ln_opp2 == "说明：只有说明"   # 头部三段全缺 → 不出裸头
+    assert ln_opp2 == "原文要点：只有要点"   # 头部三段全缺 → 不出裸头
     _assert_absent(AL.auction_opportunity_line(None), "opportunity(无载荷)")
     _assert_absent(AL.auction_opportunity_line({"title": "", "ctimeHHMM": "",
                                                 "note": ""}), "opportunity(全缺)")
@@ -860,12 +901,12 @@ def test_hygiene_auction_tomorrow_topic_line():
          "tName": "机器人", "eventId": "2591"},
         board_hint="机器人", head="明天炒什么：")
     _assert_clean(ln, "auction_topic_line")
-    assert ln == "明天炒什么：《明天炒什么·事件》（20:31）【机器人】；说明：回购要点"
-    # 分段缺席：无标题/时点 → 只出题材与说明段（与机会行同规则）
-    ln2 = AL.auction_opportunity_line({"note": "只有说明"}, board_hint=None,
+    assert ln == "明天炒什么：《明天炒什么·事件》（20:31）【机器人】；原文要点：回购要点"
+    # 分段缺席：无标题/时点 → 只出题材与原文要点段（与机会行同规则）
+    ln2 = AL.auction_opportunity_line({"note": "只有要点"}, board_hint=None,
                                       head="明天炒什么：")
     _assert_clean(ln2, "auction_topic_line(分段缺席)")
-    assert ln2 == "说明：只有说明"
+    assert ln2 == "原文要点：只有要点"
     _assert_absent(AL.auction_opportunity_line(None, head="明天炒什么："),
                    "topic(无载荷)")
     # 板块归属口径桥：明天炒什么题材轨（与归属板名异名才出）
@@ -889,3 +930,29 @@ def test_hygiene_auction_tomorrow_topic_line():
         bidding_series_line=None, peer_line=None, limit_line=None,
         structure=None, evidence_block="题材证据块：测试")
     assert "明天炒什么题材" not in n2
+
+
+def test_hygiene_auction_struct_anchor_line():
+    """结构锚档行（程序直算五级锚档）过黑名单；缺席整行零字（状态只在
+    structFacts 结构化字段）。"""
+    from backend.analysis.hotlist import auction_leader_ammo as AL
+    l3 = AL.auction_struct_anchor_line(AL.struct_anchor(
+        code="600120", matched_pct=4.0, matched_src="mbl_terminal",
+        first_pct=4.5, sealed_prev=True,
+        structure_line="昨日（2026-12-03）结构：昨日封板",
+        gene_line="涨停基因：涨停5次", popularity_rank_line="热度排名：28/5575"))
+    _assert_clean(l3, "auction_struct_anchor_line(L3)")
+    assert l3.startswith("结构锚档：L3 中；")
+    l4 = AL.auction_struct_anchor_line(AL.struct_anchor(
+        code="600120", matched_pct=9.0, first_pct=12.5,
+        matched_src="tencent_open"))
+    _assert_clean(l4, "auction_struct_anchor_line(L4)")
+    # 档位缺席（撮合涨幅缺席/限制不可得）→ 整行缺席
+    _assert_absent(AL.auction_struct_anchor_line(None),
+                   "auction_struct_anchor_line(缺席)")
+    _assert_absent(AL.auction_struct_anchor_line(
+        AL.struct_anchor(code="600120", matched_pct=None)),
+        "auction_struct_anchor_line(撮合缺席)")
+    _assert_absent(AL.auction_struct_anchor_line(
+        AL.struct_anchor(code="", matched_pct=4.0)),
+        "auction_struct_anchor_line(限制不可得)")

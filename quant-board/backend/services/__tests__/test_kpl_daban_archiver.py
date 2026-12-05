@@ -1630,3 +1630,173 @@ def test_load_theme_library_reads_mappings_and_counts_members():
         "stockReason": "", "stockHot": 5, "updatedAt": "2026-11-13 00:30:00"}
     r2 = load_theme_library(db2)
     assert r2["ok"] is False and r2["reason"] == "no_stock_code"
+
+
+# ── 轮次记录（纯观测环形有界）与页内容时刻（content_ts）──────────
+
+
+def test_archive_once_round_record(monkeypatch):
+    """每轮一条结构化轮次记录：起止时刻 + 四通道抓到页数/应有页数/成员数；
+    失败通道 pages=None + reason；status 暴露最近记录。"""
+    import asyncio
+    from backend.services import kpl_daban_archiver as arch
+
+    class _S:
+        storage_backend = "mongodb"
+
+    class _Resp:
+        def __init__(self, content):
+            self._c = content
+
+        def json(self):
+            return self._c
+
+    class _OkClient:
+        def __init__(self, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url, timeout=None):
+            pid = url.rsplit("=", 1)[-1]
+            if pid == "2":
+                raise OSError("conn refused")   # 炸板池 fetch 失败
+            snaps = {"1": _snap, "8": _bid_snap, "3": _dt_snap}
+            sid = "600001" if pid == "3" else "000001"
+            return _Resp(snaps[pid](100.0, [sid], date="2026-11-06"))
+
+    monkeypatch.setattr(arch.httpx, "AsyncClient", _OkClient)
+    _patch_trading_calendar(monkeypatch)
+    db = _FakeDb()
+    archiver = DabanPoolArchiver(
+        settings=_S(), database_factory=lambda: db, interval_seconds=60,
+        gene_fetcher=_fake_gene, clock=_TEST_CLOCK)
+    asyncio.run(archiver._archive_once())
+    rounds = archiver.status()["rounds"]
+    assert len(rounds) == 1
+    rec = rounds[0]
+    assert rec["started_at"] and rec["ended_at"] and rec["ok"] is False
+    lanes = rec["lanes"]
+    assert lanes["pool"] == {"pages": 2, "pages_expected": 2, "item_n": 1,
+                             "reason": None}
+    assert lanes["bid"]["pages"] == 6 and lanes["bid"]["item_n"] == 1
+    assert lanes["zb"]["pages"] is None and lanes["zb"]["item_n"] is None \
+        and lanes["zb"]["reason"].startswith("fetch_failed:")
+    assert lanes["dt"] == {"pages": 1, "pages_expected": 1, "item_n": 1,
+                           "reason": None}
+    # 第二轮挤出语义由环形缓冲承担（记录只增不改抓取行为）
+    asyncio.run(archiver._archive_once())
+    assert len(archiver.status()["rounds"]) == 2
+
+
+def test_archive_once_round_ok_when_all_lanes_succeed(monkeypatch):
+    """全通道成功（含 mblFrame 窗口外有意跳过）→ 轮次 ok=True，不误报失败。"""
+    import asyncio
+    from backend.services import kpl_daban_archiver as arch
+
+    class _S:
+        storage_backend = "mongodb"
+
+    class _Resp:
+        def __init__(self, content):
+            self._c = content
+
+        def json(self):
+            return self._c
+
+    class _OkClient:
+        def __init__(self, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url, timeout=None):
+            pid = url.rsplit("=", 1)[-1]
+            snaps = {"1": _snap, "8": _bid_snap, "2": _snap, "3": _dt_snap}
+            sid = "600001" if pid == "3" else "000001"
+            return _Resp(snaps[pid](100.0, [sid], date="2026-11-08"))
+
+    monkeypatch.setattr(arch.httpx, "AsyncClient", _OkClient)
+    _patch_trading_calendar(monkeypatch)
+    # 交易日打桩为当日（_TEST_CLOCK=10:00 在 MBL 窗外 → mblFrame=skipped 有意跳过）
+    monkeypatch.setattr(arch, "_trading_day_context",
+                        lambda now: (True, now.date().isoformat()))
+    # lead/prevPct 通道依赖 TDX 日线外部路径，与本测试无关，打桩为成功
+    import backend.services.kpl_lead_service as _lead_svc
+    import backend.services.market.trial_quote_supplement as _prev_svc
+    monkeypatch.setattr(_lead_svc, "compute_and_archive_lead",
+                        lambda db, date: {"ok": True, "item_n": 1})
+    monkeypatch.setattr(_prev_svc, "collect_prev_day_pct",
+                        lambda db, date: {"ok": True, "item_n": 1})
+    db = _FakeDb()
+    archiver = DabanPoolArchiver(
+        settings=_S(), database_factory=lambda: db, interval_seconds=60,
+        gene_fetcher=_fake_gene, notice_fetcher=_notice_result,
+        clock=_TEST_CLOCK)
+    asyncio.run(archiver._archive_once())
+    rec = archiver.status()["rounds"][-1]
+    assert archiver._last_error is None, archiver._last_error
+    assert rec["ok"] is True, rec
+    assert all(v["reason"] is None for v in rec["lanes"].values())
+
+
+def test_round_log_ring_bounded():
+    """轮次记录环形上限：超过 _ROUND_LOG_MAX 挤出最旧（status 只见最近窗）。"""
+    from backend.services.kpl_daban_archiver import _ROUND_LOG_MAX
+
+    class _S:
+        storage_backend = "mongodb"
+
+    archiver = DabanPoolArchiver(settings=_S(), interval_seconds=60, clock=_TEST_CLOCK)
+    assert archiver._round_log.maxlen == _ROUND_LOG_MAX
+    for i in range(_ROUND_LOG_MAX + 5):
+        archiver._round_log.append({"i": i})
+    assert len(archiver._round_log) == _ROUND_LOG_MAX
+    assert archiver._round_log[0]["i"] == 5
+    assert archiver.status()["rounds"][-1]["i"] == _ROUND_LOG_MAX + 4
+
+
+def test_content_ts_member_lane_and_stale_drop():
+    """归档条目 content_ts=读口携带的页内容时刻；lane 级同帧落值；
+    旧上游快照（无 content_ts）→ 成员旧 content_ts 移除、lane 级写 None
+    （不可判新鲜，不残留旧值冒充）。"""
+    db = _FakeDb()
+    s1 = _bid_snap(200.0, ["300001"])
+    s1["content_ts"] = 150.0
+    s1["items"][0]["content_ts"] = 150.0
+    archive_bid_snapshot(db, s1)
+    row = load_day(db, "2026-11-07", lane="bid")
+    assert row["content_ts"] == 150.0
+    assert row["items"][0]["content_ts"] == 150.0
+    assert row["items"][0]["last_seen_ts"] == 200.0   # last_seen_ts 语义不动
+    s2 = _bid_snap(300.0, ["300001"])   # 旧上游：无 content_ts
+    archive_bid_snapshot(db, s2)
+    row2 = load_day(db, "2026-11-07", lane="bid")
+    assert row2["content_ts"] is None
+    assert all("content_ts" not in m for m in row2["items"])
+    assert row2["items"][0]["last_seen_ts"] == 300.0
+
+
+def test_content_ts_empty_frame_no_advance():
+    """空帧（源空池首写路径除外）不推进成员 content_ts：带成员的空帧走
+    empty_snapshot_ignored 早退，成员字段含 content_ts 原样保留。"""
+    db = _FakeDb()
+    s1 = _bid_snap(200.0, ["300001"])
+    s1["content_ts"] = 150.0
+    s1["items"][0]["content_ts"] = 150.0
+    archive_bid_snapshot(db, s1)
+    s_empty = _bid_snap(300.0, [])
+    s_empty["items"] = []
+    s_empty["content_ts"] = None   # 空帧：内容时刻不可判，但成员不受影响
+    r = archive_bid_snapshot(db, s_empty)
+    assert r["ok"] and r.get("note") == "empty_snapshot_ignored"
+    row = load_day(db, "2026-11-07", lane="bid")
+    assert row["items"][0]["content_ts"] == 150.0   # 未推进

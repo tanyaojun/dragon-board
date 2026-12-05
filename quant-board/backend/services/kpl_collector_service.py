@@ -556,7 +556,11 @@ class KplCollectorService:
         self._daban_refresh = bool(pid8_refresh)
         self._daban_refresh_stats: Dict[str, Any] = {
             "frames_sent": 0, "last_ts": 0.0, "send_drops": 0,
-            "mode": "rotate", "visible_pid": None}
+            "mode": "rotate", "visible_pid": None,
+            # 应答观测（周期=两次重请求 tick 间隔）：cycle_pages=本周期已收 2103
+            # 页应答数；cycles=已闭合周期数；resp_pages_hist=每周期应答页数分布
+            # （页数串键 → 周期数）；empty_frames=空帧计数（回包无任何有效条目）
+            "cycle_pages": 0, "cycles": 0, "resp_pages_hist": {}, "empty_frames": 0}
         self._daban_last_refresh = 0.0   # 会话重建随 setup 初始 burst 重置（_session）
         # 2026-12-03 用户裁决「收敛到 App 单页可见语义」：可见页=前端上报
         # （set_daban_visible，TTL 内该 pid 按 3s 重请求）；无上报时竞价窗
@@ -698,17 +702,24 @@ class KplCollectorService:
         ordered = [pages[i] for i in sorted(pages)]
         items: List[Dict[str, Any]] = []
         for p in ordered:
-            items.extend(p.get("items") or [])
+            # 条目带页级 content_ts（该页最后一次非空回包时刻；页级空帧刷新不推进），
+            # 供存档层按条目落成员内容时刻；旧缓存页无该字段 → 条目不带（不可判新鲜）
+            cts = p.get("content_ts")
+            for it in p.get("items") or []:
+                items.append({**it, "content_ts": cts} if cts is not None else it)
         max_size = next((p.get("max_size") for p in ordered if p.get("max_size") is not None), 0)
         page_size = max(self._daban_list_page_size, 1)
         expected_pages = max(1, -(-int(max_size or 0) // page_size))
         present = {i // page_size for i in pages if isinstance(i, int) and i >= 0}
         latest = max(p.get("ts", 0.0) for p in ordered)
+        content_ts = max((p.get("content_ts") for p in ordered
+                          if p.get("content_ts") is not None), default=None)
         # 页级元数据全量透出（order_type/sort_type/index/count/indexes），供存档层
         # 全字段落库（2026-11-07 涨停池全量存档要求）；items 内含完整 quotas×28 原始数组。
         pages_meta = [
             {k: p.get(k) for k in ("index", "count", "order_type", "sort_type",
-                                    "indexes", "max_size", "date", "raw_len", "ts")}
+                                    "indexes", "max_size", "date", "raw_len", "ts",
+                                    "content_ts")}
             for p in ordered
         ]
         return self._jsonable({
@@ -717,7 +728,8 @@ class KplCollectorService:
             "pages": len(pages), "pages_expected": expected_pages,
             "pages_missing": sorted(set(range(expected_pages)) - present),
             "pages_meta": pages_meta,
-            "ts": latest, "raw_len": sum(p.get("raw_len", 0) for p in ordered),
+            "ts": latest, "content_ts": content_ts,
+            "raw_len": sum(p.get("raw_len", 0) for p in ordered),
         })
 
     def get_lhb_forecast(self) -> Dict[str, Any]:
@@ -923,6 +935,7 @@ class KplCollectorService:
         if now - self._daban_last_refresh < self._PID8_REFRESH_INTERVAL_S:
             return
         self._daban_last_refresh = now
+        self._close_refresh_cycle()
         items = []
         for pid, page in self._daban_refresh_targets(now):
             req_pb = daban.build_daban_stock_list_req_pb(
@@ -950,15 +963,28 @@ class KplCollectorService:
         self._daban_refresh_stats["frames_sent"] += len(items)
         self._daban_refresh_stats["last_ts"] = now
 
+    def _close_refresh_cycle(self) -> None:
+        """闭合上一个应答周期：cycle_pages 计入分布并清零（纯统计，不改发送面）。"""
+        st = self._daban_refresh_stats
+        key = str(st["cycle_pages"])
+        st["resp_pages_hist"][key] = st["resp_pages_hist"].get(key, 0) + 1
+        st["cycles"] += 1
+        st["cycle_pages"] = 0
+
     def _daban_refresh_status(self) -> Dict[str, Any]:
         """订阅页签重请求 lane 结构化观测（status 透出；不藏状态）。"""
+        st = self._daban_refresh_stats
         return {"enabled": self._daban_refresh,
-                "frames_sent": self._daban_refresh_stats["frames_sent"],
-                "last_ts": self._daban_refresh_stats["last_ts"],
-                "send_drops": self._daban_refresh_stats["send_drops"],
+                "frames_sent": st["frames_sent"],
+                "last_ts": st["last_ts"],
+                "send_drops": st["send_drops"],
                 "window_active": self._auction_window_active(),
-                "mode": self._daban_refresh_stats["mode"],
-                "visible_pid": self._daban_refresh_stats["visible_pid"],
+                "mode": st["mode"],
+                "visible_pid": st["visible_pid"],
+                "cycles": st["cycles"],
+                "cycle_open_pages": st["cycle_pages"],
+                "resp_pages_hist": dict(st["resp_pages_hist"]),
+                "empty_frames": st["empty_frames"],
                 "pages_by_pid": {str(pid): self._daban_pid_pages(pid)
                                  for pid in self._daban_list_pids}}
 
@@ -3554,6 +3580,15 @@ class KplCollectorService:
                 # （35s 内 14 帧 Resp，12 空/2 满 25 项），无条件覆盖会让读口绝大多数时间为空；
                 # 故空帧不覆盖非空页缓存（仅刷 ts + 记 last_empty_seen），真清空（盘后）随
                 # 日期切换/采集重启自然重置。
+                # 空帧判据（观测与缓存抑制同源）：items 无任何带非空 stock_id 的条目
+                valid = any(isinstance(it, dict)
+                            and str(it.get("stock_id") or "").strip()
+                            for it in (data.get("items") or []))
+                if self._daban_refresh:
+                    # 应答观测：页应答计入本周期；空帧单独计数
+                    self._daban_refresh_stats["cycle_pages"] += 1
+                    if not valid:
+                        self._daban_refresh_stats["empty_frames"] += 1
                 try:
                     pid = int(data.get("pid_type", 0))
                     idx = int(data.get("index", 0))
@@ -3570,13 +3605,16 @@ class KplCollectorService:
                             pages_pid.pop(stale_idx, None)
                     new_items = data.get("items") or []
                     prev = self._daban_lists.get(pid, {}).get(idx)
-                    if not new_items and prev and (prev.get("items") or []):
+                    if not valid and prev and (prev.get("items") or []):
                         kept = dict(prev)
                         kept["ts"] = time.time()
                         kept["last_empty_seen"] = time.time()
+                        # content_ts 不动：空帧回包无新内容，页内容时刻保持最后一次非空回包
                         self._daban_lists.setdefault(pid, {})[idx] = kept
                     else:
-                        self._daban_lists.setdefault(pid, {})[idx] = {**data, "ts": time.time()}
+                        self._daban_lists.setdefault(pid, {})[idx] = {
+                            **data, "ts": time.time(),
+                            "content_ts": time.time()}   # 非抑制回包=内容时刻推进
                 except (TypeError, ValueError):
                     pass
                 if int(data.get("pid_type", 0) or 0) == 8 and new_items:

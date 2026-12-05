@@ -23,6 +23,7 @@ from typing import Any
 from fastapi import APIRouter
 from pydantic import BaseModel
 
+from backend.analysis.hotlist.auction_leader_ammo import seal_shape_mismatch
 from backend.data.repositories import repository_factory
 
 router = APIRouter(prefix="/api/hotlist-jev", tags=["hotlist-jev-auction"])
@@ -157,13 +158,44 @@ def _row_of(d: dict, sector: dict | None, with_narrative: bool,
         "auctionSeatDurability": d.get("auctionSeatDurability"),
         "auctionSeatDurabilityConfidence": (answers.get("auction_seat_durability") or {}).get("confidence"),
         "auctionProcessShape": d.get("auctionProcessShape"),
+        "auctionProcessShapeConfidence": (answers.get("auction_process_shape") or {}).get("confidence"),
+        "leaderCarryBase": d.get("leaderCarryBase"),
+        "leaderCarryBaseConfidence": (answers.get("leader_carry_base") or {}).get("confidence"),
         "trialSettlementPattern": d.get("trialSettlementPattern"),
+        # 偏离依据题已退场：历史档字段照常透传（读不得删）
         "sealDeviationBasis": d.get("sealDeviationBasis"),
         "sealDeviationMismatch": d.get("sealDeviationMismatch"),
+        # 档位×形态方向审计：新档直读落库值；无该字段的历史档按档位×形态回算
+        "sealShapeMismatch": (d["sealShapeMismatch"] if "sealShapeMismatch" in d
+                              else seal_shape_mismatch(d.get("auctionSealToday"),
+                                                       d.get("auctionProcessShape"))),
+        # 结构锚档（程序直算五级与判档载荷；历史档缺 → None，不改写历史档）
+        "structAnchorLevel": d.get("structAnchorLevel"),
+        "structAnchorRate": d.get("structAnchorRate"),
+        "structAnchorN": d.get("structAnchorN"),
+        "structInPool": d.get("structInPool"),
+        "structT1Active": d.get("structT1Active"),
+        "structFadeKnown": d.get("structFadeKnown"),
+        "shapeRule": d.get("shapeRule"),
+        "structAnchorState": d.get("structAnchorState"),
+        "structFacts": d.get("structFacts"),
+        # 封板五档审计四字段（随判答落库；历史档缺 → None）+ 叙事重建留痕
+        # （重建链已写在档上，这里只读透传）
+        "sealAnchorGap": d.get("sealAnchorGap"),
+        "sealAnchorProhibition": d.get("sealAnchorProhibition"),
+        "sealMoveSupported": d.get("sealMoveSupported"),
+        "shapeRuleMismatch": d.get("shapeRuleMismatch"),
+        "rebuiltAt": d.get("rebuiltAt"),
+        "rebuildReason": d.get("rebuildReason"),
+        # 晨间竞价行留痕（重建链首次改写时落档；历史档缺 → None）
+        "bidLineMorning": d.get("bidLineMorning"),
         "themeSpeculationDepth": depth_out,
         "themeContinuation": cont_out,
         "modelChoice": mseal.get("choice"), "modelProbabilities": mseal.get("probabilities"),
         "gate": d.get("gate"), "status": d.get("status"),
+        # 撮合终值档就绪（corpusState 同字段审计）：False=当日无竞价涨幅段的降级产出
+        "matchedReady": ((d.get("corpusState") or {}).get("matchedReady")
+                         if isinstance(d.get("corpusState"), dict) else None),
         "sampleOrigin": d.get("sampleOrigin"), "computedAt": d.get("computedAt"),
         "questionSetVersion": d.get("questionSetVersion"),
         "evidenceMissing": d.get("evidenceMissing"),
@@ -192,6 +224,8 @@ def _row_of(d: dict, sector: dict | None, with_narrative: bool,
     }
     if with_narrative:
         row["narrative"] = d.get("narrative")
+        # 晨间叙事原文与 narrative 同口径透传（模型判答时所见；历史档缺 → None）
+        row["narrativeMorning"] = d.get("narrativeMorning")
         row["questionsRaw"] = d.get("questionsRaw")
         row["responseRaw"] = d.get("responseRaw")
     return row

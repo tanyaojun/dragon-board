@@ -158,9 +158,9 @@ def env(monkeypatch):
         return {"ok": True, "model": "fake", "usage": {"input_tokens": 100, "output_tokens": 20},
                 "answers": {k: {"choice": "mid_45_65" if k == "auction_leader_seal_today"
                                 else ("hard_fact" if k == "leader_catalyst_hardness"
-                                      else ("steady_strong" if k == "auction_process_shape"
-                                            else ("anchor_aligned" if k == "seal_deviation_basis"
-                                                  else "fermenting"))),
+                                else ("steady_strong" if k == "auction_process_shape"
+                                      else ("carry_strong" if k == "leader_carry_base"
+                                            else "fermenting"))),
                                 "confidence": 0.7,
                                 "probabilities": {"mid_45_65": 0.6}}
                             for k in (expected_keys or ())}}
@@ -278,7 +278,7 @@ def test_fire_writes_docs_and_idempotent(env):
     sector = col.docs[f"{DATE}:board:机器人"]
     assert leader["docKind"] == "leader" and leader["status"] == "ok"
     assert leader["auctionSealToday"] == "mid_45_65"
-    assert leader["questionSetVersion"] == "vA8"
+    assert leader["questionSetVersion"] == "vA10"
     assert leader["outcomeSealedToday"] is None
     assert "竞价看龙头推送（09:15 试盘价）：" in leader["narrative"]
     assert sector["docKind"] == "sector"
@@ -324,7 +324,7 @@ def test_opportunity_source_population(env):
     assert d["sourcePayload"]["preopen_opportunity"]["title"] == "盘前催化汇总"
     assert "入选来源：机会" in d["narrative"]
     assert "盘前机会早知道：《盘前催化汇总》（08:31）【算力】" in d["narrative"]
-    assert "说明：测试说明文本" in d["narrative"]
+    assert "原文要点：测试说明文本" in d["narrative"]
 
 
 def test_multi_source_union_priority_and_payloads(env):
@@ -716,6 +716,9 @@ def test_bid_six_fields_with_ratio(env, monkeypatch):
                        "bidding_pct": 10.0, "bidding_net": 1e6,
                        "bidding_turnover": 1.0, "bidding_amount": 11e6,
                        "zt_buy_amount": 5e6}]}
+    # 撮合涨幅单主链：竞价涨幅只认撮合终值档（池档快照列仅留痕）
+    db["kpl_auction_matched"].docs[DATE] = {
+        "_id": DATE, "rows": {"603135": {"pct": 10.0}}}
     monkeypatch.setattr(L, "get_daban_prev_day_basis", lambda date, codes: {
         "ok": True, "date": date,
         "basis": {"603135": {"prev_close": 10.0, "prev_volume_shou": 20000.0}},
@@ -727,10 +730,12 @@ def test_bid_six_fields_with_ratio(env, monkeypatch):
     assert "竞价涨幅 +10.00%" in n and "不可考" not in n
     cs = db[L.COLLECTION].docs[f"{DATE}:603135"]["corpusState"]
     assert cs["bidIn"] is True and cs["basisState"] == "ok"
+    assert cs["matchedPctSrc"] == "mbl_terminal" and cs["matchedReady"] is True
 
 
 def test_bid_supplement_tencent_in_window(env, monkeypatch):
-    """A4d：竞价榜外码 09:25–09:30 窗内经腾讯补源入叙事；bidSource/bidSupplement 留痕。"""
+    """A4d：竞价榜外码 09:25–09:30 窗内经腾讯补源入叙事；bidSource/bidSupplement
+    留痕；窗内补源值是撮合涨幅终值第三来源（source=c，前两类缺席时出场）。"""
     db, calls = env
     monkeypatch.setattr(L, "_in_auction_window", lambda: True)
     monkeypatch.setattr(L, "get_auction_snapshot_tencent", lambda codes: {
@@ -746,6 +751,8 @@ def test_bid_supplement_tencent_in_window(env, monkeypatch):
     cs = doc["corpusState"]
     assert cs["bidIn"] is True and cs["bidSource"] == "tencent_auction"
     assert cs["bidSupplement"] == "tencent_auction"
+    assert cs["matchedPctSrc"] == "tencent_auction"
+    assert doc["auctionPct"] == 10.0
     # 补源原始 item 落库（盘后不可重采；rebuild 恢复链原料）
     si = cs["bidSupplementItem"]
     assert si["source"] == "tencent_auction" and si["bidding_pct"] == 10.0 \
@@ -830,20 +837,24 @@ def test_evaluate_generation_breakdown():
     assert res["byQuestionSetVersion"]["vA2"]["buckets"]["high_ge65"]["sealedRate"] == 0.0
 
 
-def test_auction_pct_from_bid_lane_not_push(env):
-    """2026-11-14 修复：auctionPct=bid 通道 bidding_pct（真竞价）；
-    realtimePct=推送芯片 pct（推送源载荷），两值严格分离。"""
+def test_auction_pct_from_matched_terminal_not_push(env):
+    """撮合涨幅单主链：auctionPct=撮合终值档值（非推送 pct、非池档快照列来源）；
+    realtimePct=推送芯片 pct（推送源载荷），两值严格分离；池档原值只留痕。"""
     db, calls = env
-    # bid 通道日档：603135 竞价涨幅 5.5（≠推送 pct 3.0）
+    # bid 通道日档：603135 竞价涨幅 5.5（≠推送 pct 3.0）；终值档同值
     db["kpl_daban_pool"].docs[DATE] = {
         "_id": DATE, "bid_date": DATE,
         "bid_items": [{"stock_id": "603135", "name": "中重科技",
                        "bidding_pct": 5.5, "pct": 3.0}]}
+    db["kpl_auction_matched"].docs[DATE] = {
+        "_id": DATE, "rows": {"603135": {"pct": 5.5}}}
     res = L.run(DATE, confirm_budget=True)
-    assert res["ok"]
+    assert res["ok"] and res["matchedReady"] is True
     d603 = db[L.COLLECTION].docs[f"{DATE}:603135"]
-    assert d603["auctionPct"] == 5.5        # 真竞价值（bid 通道）
+    assert d603["auctionPct"] == 5.5        # 撮合终值（单主链）
     assert d603["realtimePct"] == 3.0       # 推送芯片 pct（推送源载荷）
+    cs = d603["corpusState"]
+    assert cs["matchedPctSrc"] == "mbl_terminal" and cs["bidLanePct"] == 5.5
     # 证据三徽章字段落库（复刻题材龙头事件列；env mock 证据块无 industry→None）
     assert "evidenceIndustry" in d603 and "evidenceBoardResolved" in d603
     assert "evidenceKwordTags" in d603
@@ -972,6 +983,46 @@ def test_frozen_rerun_keeps_morning_auction_pct(env):
     assert doc["auctionPct"] == 2.01
 
 
+def test_frozen_rerun_carries_rebuild_marks(env):
+    """冻结重跑（叙事原样复用）承接重建留痕四字段：被复用叙事可能已是盘后重建
+    形态，其晨间原文与重建时间/原因不可随整档覆写丢失（旧档有键才承接）。"""
+    db, calls = env
+    L.run(DATE, confirm_budget=True)
+    col = db[L.COLLECTION]
+    d = col.docs[f"{DATE}:603135"]
+    d["computedAt"] = f"{DATE}T09:26:00.000"
+    d["narrativeMorning"] = "晨间叙事原文"
+    d["bidLineMorning"] = "竞价（09:25 匹配价）：中重科技 竞价涨幅 +3.00%"
+    d["rebuiltAt"] = f"{DATE}T20:54:00"
+    d["rebuildReason"] = "trio_rebuild"
+    L.run(DATE, confirm_budget=True, force=True, codes={"603135"})
+    doc = col.docs[f"{DATE}:603135"]
+    assert doc["corpusFrozen"] is True
+    assert doc["narrativeMorning"] == "晨间叙事原文"
+    assert doc["bidLineMorning"] == "竞价（09:25 匹配价）：中重科技 竞价涨幅 +3.00%"
+    assert doc["rebuiltAt"] == f"{DATE}T20:54:00"
+    assert doc["rebuildReason"] == "trio_rebuild"
+
+
+def test_non_frozen_rerun_drops_rebuild_marks(env):
+    """非冻结重跑（叙事从头重建，新档=模型所见）：重建留痕四字段不承接，
+    随整档覆写消失。"""
+    db, calls = env
+    L.run(DATE, confirm_budget=True)
+    col = db[L.COLLECTION]
+    d = col.docs[f"{DATE}:603135"]
+    d["computedAt"] = f"{DATE}T14:00:00.000"   # 非晨间原件 → 重跑走全量重建
+    d["narrativeMorning"] = "晨间叙事原文"
+    d["bidLineMorning"] = "竞价（09:25 匹配价）：中重科技"
+    d["rebuiltAt"] = f"{DATE}T20:54:00"
+    d["rebuildReason"] = "trio_rebuild"
+    L.run(DATE, confirm_budget=True, force=True, codes={"603135"})
+    doc = col.docs[f"{DATE}:603135"]
+    assert doc["corpusFrozen"] is False
+    for k in ("narrativeMorning", "bidLineMorning", "rebuiltAt", "rebuildReason"):
+        assert k not in doc
+
+
 def test_fresh_run_injects_sector_judgment(env):
     """2026-11-18 bug 修复（广百案审计）：首跑板块判答必须注入龙头叙事。
     此前 _label_one 不回写 built["answers"] → run() 收集恒 {} → 板块判定行
@@ -1038,9 +1089,11 @@ def test_trial_state_contract_pending_and_renderer_wiring(env, monkeypatch):
         board_codes=[row], trial=trial)
     assert built["corpusState"]["trialState"]["state"] == "ok"
     assert built["corpusState"]["trialState"]["prevPercentCross"] == "agree_3src"
-    assert "竞价试盘（09:15:01–09:18:13）" in built["narrative"]
+    # 竞价行缺席 → 撮合涨幅由试盘行承载（09:25 撮合值，不挂窗末时点）；窗早于撮合结束
+    assert "竞价试盘（09:15:01–09:18:13，撮合前离开试盘池）" in built["narrative"]
     assert "首开 756万" in built["narrative"]
-    assert "撮合涨幅 +4.78%（09:18:13 时点）" in built["narrative"]
+    assert "撮合涨幅 +4.78%（09:25 匹配）" in built["narrative"]
+    assert "时点" not in built["narrative"]
 
 
 def test_run_wires_trial_in_window(env, monkeypatch):
@@ -1057,7 +1110,8 @@ def test_run_wires_trial_in_window(env, monkeypatch):
     assert res["ok"]
     doc = db[L.COLLECTION].docs[f"{DATE}:603135"]
     assert "竞价试盘（09:15:00–09:25:00）：首开 211.6万" in doc["narrative"]
-    assert "撮合涨幅 -2.36%（竞价全程匹配）" in doc["narrative"]
+    assert "撮合涨幅 -2.36%（09:25 匹配）" in doc["narrative"]
+    assert "离开试盘池" not in doc["narrative"]
     ts = doc["corpusState"]["trialState"]
     assert ts["state"] == "ok" and ts["source"] == "kpl_bidding_series_derived"
     assert ts["n_rows"] == 1
@@ -1067,8 +1121,8 @@ def test_run_wires_trial_in_window(env, monkeypatch):
 
 
 def test_b2_series_diff_anchor_and_board_bridge(env, monkeypatch):
-    """B2 竞价事实行整理：过程事实行撮合锚取值序（bid 通道 bidding_pct 优先、
-    试盘行 jj_percent 兜底）+ 板块归属口径桥（trialStrength.board/产业树名异名出轨）。"""
+    """过程事实行撮合锚单主链（终值来源试盘行为锚、映射缺席不出差段不补 0、
+    池档快照列不回退）+ 板块归属口径桥（trialStrength.board/产业树名异名出轨）。"""
     db, calls = env
     monkeypatch.setattr(L.digest, "build_theme_evidence_block",
                         lambda *a, **k: {"text": "题材证据块：测试", "state": {},
@@ -1091,28 +1145,107 @@ def test_b2_series_diff_anchor_and_board_bridge(env, monkeypatch):
     trial = {"source": "kpl_bidding_series_derived", "fetchedAt": "x",
              "prevPercentCross": None,
              "row": {"start_time": "09:15:00", "end_time": "09:25:00",
-                     "first_amount": 1.0e7, "jj_percent": 4.0}}
-    # ① bid 通道优先：bidding_pct=6.14 为撮合锚 → 首帧 7.20 回落 1.06 个百分点；桥双轨
+                     "first_amount": 1.0e7, "jj_percent": 4.0,
+                     "jjSource": "mbl_terminal"}}
+    lanes = {"bid": {"000889": {"bidding_pct": 6.14, "bidding_amount": 5.0e7}}}
+    # ① 终值来源试盘行 jj_percent=4.0 为撮合锚 → 首帧 7.20 回落 3.20；
+    #    竞价行「竞价涨幅」同写 4.00（单主链，快照列 6.14 只留痕）；桥双轨
     built = L.build_one(
         db, DATE, "2026-11-12", row, t1_row=None,
-        pool_prev={"items": {}, "degraded": None},
-        lanes={"bid": {"000889": {"bidding_pct": 6.14}}},
+        pool_prev={"items": {}, "degraded": None}, lanes=lanes,
         gene_corpus={}, notice_corpus={}, heat_corpus={}, reason_corpus={},
         lhb_facts=None, base_rate_stats=None, sector_judgment=None,
         board_codes=[row], trial=trial,
         trial_strength={"board": "算力", "rank": 1, "pct0925": 6.14})
     n = built["narrative"]
-    assert "首帧涨幅 7.20%" in n and "首帧→撮合回落 1.06 个百分点" in n
+    assert "首帧涨幅 7.20%" in n and "首帧→撮合回落 3.20 个百分点" in n
+    assert "竞价涨幅 +4.00%" in n and "竞价涨幅 +6.14%" not in n
+    assert "撮合涨幅 +4.00%（09:25 匹配）" not in n, "竞价行已出撮合值，试盘行不重复"
+    assert built["corpusState"]["bidLanePct"] == 6.14
+    assert built["corpusState"]["matchedPctSrc"] == "mbl_terminal"
+    assert built["auctionBidPct"] == 4.0
     assert "板块归属：国产算力（试盘板块：算力；产业树：国产算力芯片）" in n
-    # ② bid 通道缺 → 试盘行 jj_percent 兜底（首帧 7.20 − 撮合 4.00 = 回落 3.20）
+    # ② 映射缺席 → 段缺席不回退池档快照列：竞价行无「竞价涨幅」段、过程事实行
+    #    无撮合差段（首帧 7.20 与末帧 6.14 过程观测照出）、快照列仅留痕
     built2 = L.build_one(
+        db, DATE, "2026-11-12", row, t1_row=None,
+        pool_prev={"items": {}, "degraded": None}, lanes=lanes,
+        gene_corpus={}, notice_corpus={}, heat_corpus={}, reason_corpus={},
+        lhb_facts=None, base_rate_stats=None, sector_judgment=None,
+        board_codes=[row])
+    n2 = built2["narrative"]
+    assert "竞价涨幅" not in n2 and "首帧→撮合" not in n2
+    assert "首帧涨幅 7.20%" in n2 and "末帧 6.14%" in n2
+    cs2 = built2["corpusState"]
+    assert cs2["matchedPctSrc"] is None and cs2["bidLanePct"] == 6.14
+    assert built2["auctionBidPct"] is None
+    assert "板块归属：国产算力（产业树：国产算力芯片）" in n2
+    # ③ 无 bid 档且映射缺席 → 行缺席、无差段、不补 0
+    built3 = L.build_one(
         db, DATE, "2026-11-12", row, t1_row=None,
         pool_prev={"items": {}, "degraded": None}, lanes={},
         gene_corpus={}, notice_corpus={}, heat_corpus={}, reason_corpus={},
         lhb_facts=None, base_rate_stats=None, sector_judgment=None,
-        board_codes=[row], trial=trial)
-    assert "首帧→撮合回落 3.20 个百分点" in built2["narrative"]
-    assert "板块归属：国产算力（产业树：国产算力芯片）" in built2["narrative"]
+        board_codes=[row])
+    assert "首帧→撮合" not in built3["narrative"]
+    assert built3["corpusState"]["matchedPctSrc"] is None
+
+
+def test_build_one_matched_pcts_override_peers(env):
+    """同板竞价对比的同伴竞价涨幅同走撮合终值单主链；映射缺席者只出名与额
+    （池档快照列不回退、不整行缺席），映射缺席主股不出「竞价涨幅」段。"""
+    db, calls = env
+    leader = {"code": "600120", "name": "浙江东方", "board": "量子科技"}
+    peer_a = {"code": "603232", "name": "格尔软件", "board": "量子科技"}
+    peer_b = {"code": "300520", "name": "科大国创", "board": "量子科技"}
+    lanes = {"bid": {c: {"bidding_pct": p, "bidding_amount": 2.0e7}
+                     for c, p in (("600120", 5.26), ("603232", 9.99), ("300520", 12.45))}}
+    built = L.build_one(
+        db, DATE, "2026-11-12", leader, t1_row=None,
+        pool_prev={"items": {}, "degraded": None}, lanes=lanes,
+        gene_corpus={}, notice_corpus={}, heat_corpus={}, reason_corpus={},
+        lhb_facts=None, base_rate_stats=None, sector_judgment=None,
+        board_codes=[leader, peer_a, peer_b],
+        matched_pcts={"603232": 9.61}, matched_srcs={"603232": "mbl_terminal"})
+    n = built["narrative"]
+    assert "浙江东方 竞价涨幅" not in n, "映射缺席主股不出竞价涨幅段（快照列不回退）"
+    assert "格尔软件 +9.61% 额" in n and "格尔软件 +9.99%" not in n
+    assert "科大国创 额 2000.0万" in n and "科大国创 +12.45%" not in n
+    cs = built["corpusState"]
+    assert cs["matchedPctSrc"] is None and cs["matchedReady"] is True
+    assert built["auctionBidPct"] is None
+
+
+def test_label_doc_stores_carry_base_and_shape_audit(env, monkeypatch):
+    """落库：续板基础判答 + 形态判答原样保留；档位×形态方向审计在现行题集恒
+    None（不按形态方向审计，历史代际档由读口回算）；偏离依据字段不再写；
+    派发题序=两面证据题在前、封板档位在后。"""
+    db, calls = env
+    L.run(DATE, confirm_budget=True)
+    d = db[L.COLLECTION].docs[f"{DATE}:603135"]
+    assert d["leaderCarryBase"] == "carry_strong"
+    assert d["auctionProcessShape"] == "steady_strong"
+    assert d["sealShapeMismatch"] is None, "现行题集不按形态方向审计"
+    assert "sealDeviationBasis" not in d and "sealDeviationMismatch" not in d
+    leader_q = next(q for narrative, q in calls if "待判龙头" in narrative)
+    assert tuple(leader_q) == L.AUCTION_LEADER_QUESTIONS
+    # 模型档位原样落库（即使判答为旧代际键，写侧不改判、审计字段如实判 None）
+    def parse_high_weak(env_, ms, expected_keys=None):
+        pick = {"auction_leader_seal_today": "high_ge65",
+                "auction_process_shape": "weak_open",
+                "leader_carry_base": "carry_weak"}
+        return {"ok": True, "model": "fake", "usage": {},
+                "answers": {k: {"choice": pick.get(k, "fermenting"), "confidence": 0.5}
+                            for k in (expected_keys or ())}}
+    monkeypatch.setattr(L, "parse_jev_response", parse_high_weak)
+    db[L.COLLECTION].docs.clear()
+    L.run(DATE, confirm_budget=True)
+    d2 = db[L.COLLECTION].docs[f"{DATE}:603135"]
+    assert d2["auctionSealToday"] == "high_ge65", "写侧只落库，不覆盖模型档位"
+    assert d2["sealShapeMismatch"] is None
+    assert d2["leaderCarryBase"] == "carry_weak"
+    sec = db[L.COLLECTION].docs[f"{DATE}:board:机器人"]
+    assert "leaderCarryBase" not in sec or sec["leaderCarryBase"] is None
 
 
 def test_run_out_of_window_trial_skipped(env, monkeypatch):
@@ -1201,6 +1334,161 @@ def test_build_one_wires_regulatory_line():
                                      "reason": "no_archive", "states": {}})
     assert "监管风险" not in built0["narrative"]
     assert built0["regulatoryState"]["laneOk"] is False
+
+
+def _build_lhb_fixture(peers):
+    """build_one 直调夹具：待判龙头 605255 + 板内同伴 peers（自身不入 peers）。"""
+    db = FakeDb()
+    row = {"code": "605255", "name": "天普股份", "board": "机器人"}
+    board_codes = [row] + [{"code": c, "name": n, "board": "机器人"}
+                           for c, n in peers]
+    return db, row, board_codes
+
+
+def test_build_one_lhb_keeps_self_segment_folds_peers():
+    """个股档龙虎榜行：只留待判龙头自身段，同伴上榜折计数（同伴条目非本股证据）。"""
+    db, row, board_codes = _build_lhb_fixture(
+        [("603232", "格尔软件"), ("300520", "科大国创"), ("600715", "上工申贝")])
+    built = L.build_one(db, DATE, "2026-11-12", row, t1_row=None,
+                        pool_prev={"items": {}}, lanes={}, gene_corpus={},
+                        notice_corpus={}, heat_corpus={}, reason_corpus={},
+                        base_rate_stats=None, sector_judgment=None,
+                        board_codes=board_codes, reg_corpus=_REG_LANE_OK,
+                        lhb_facts=_LHB_SELF_AND_PEERS)
+    n = built["narrative"]
+    assert "龙虎榜（2026-11-12 榜单）：待判龙头 天普股份（605255）：主力净额 0.86亿" in n
+    assert "格尔软件" not in n and "科大国创" not in n, "同伴段不再逐只列数字"
+    assert "；板内相关个股另 2 只上榜" in n
+    cs = built["corpusState"]
+    assert cs["lhbPeerOnBoardN"] == 2, "600715 不在榜不计入"
+    assert cs["regulatoryPeerHitN"] == 0
+
+
+def test_build_one_lhb_self_absent_verified_vs_unverifiable():
+    """自身未上榜：双端点成功=验证后缺席写「未上榜」；端点失败只出计数不断言缺席。"""
+    db, row, board_codes = _build_lhb_fixture([("603232", "格尔软件")])
+    built = L.build_one(db, DATE, "2026-11-12", row, t1_row=None,
+                        pool_prev={"items": {}}, lanes={}, gene_corpus={},
+                        notice_corpus={}, heat_corpus={}, reason_corpus={},
+                        base_rate_stats=None, sector_judgment=None,
+                        board_codes=board_codes, reg_corpus=_REG_LANE_OK,
+                        lhb_facts=_LHB_PEER_ONLY_VERIFIED)
+    n = built["narrative"]
+    assert "龙虎榜（2026-11-12 榜单）：待判龙头未上榜；板内相关个股 1 只上榜" in n
+    assert "格尔软件" not in n
+    assert built["corpusState"]["lhbPeerOnBoardN"] == 1
+    # 端点失败（同伴仅席位榜命中）→ 只出计数
+    seat_only = {"ok": False, "list_ok": False, "stock_ok": False, "degraded": True,
+                 "reason": "stock_rows_fetch_failed", "stocks": [], "groups": [],
+                 "stock_board": {"603232": {"name": "格尔软件", "buy_in": 2.4e8,
+                                            "join_num": 3, "turnover": 12.5}},
+                 "agency": {}}
+    built2 = L.build_one(db, DATE, "2026-11-12", row, t1_row=None,
+                         pool_prev={"items": {}}, lanes={}, gene_corpus={},
+                         notice_corpus={}, heat_corpus={}, reason_corpus={},
+                         base_rate_stats=None, sector_judgment=None,
+                         board_codes=board_codes, reg_corpus=_REG_LANE_OK,
+                         lhb_facts=seat_only)
+    n2 = built2["narrative"]
+    assert "板内相关个股 1 只上榜" in n2 and "待判龙头未上榜" not in n2
+    assert built2["corpusState"]["lhbPeerOnBoardN"] == 1
+
+
+def test_build_one_lhb_zero_hit_line_and_facts_none():
+    """自身与同伴均未上榜 → 沿用共享行验证后缺席文案；facts=None → 整行缺席+计数 None。"""
+    db, row, board_codes = _build_lhb_fixture([("603232", "格尔软件")])
+    built = L.build_one(db, DATE, "2026-11-12", row, t1_row=None,
+                        pool_prev={"items": {}}, lanes={}, gene_corpus={},
+                        notice_corpus={}, heat_corpus={}, reason_corpus={},
+                        base_rate_stats=None, sector_judgment=None,
+                        board_codes=board_codes, reg_corpus=_REG_LANE_OK,
+                        lhb_facts=_LHB_ZERO_HIT)
+    assert "龙虎榜（2026-11-12 榜单）：当日全市场上榜 1 只，" \
+           "本叙事相关个股 0 只上榜" in built["narrative"]
+    assert built["corpusState"]["lhbPeerOnBoardN"] == 0
+    built2 = L.build_one(db, DATE, "2026-11-12", row, t1_row=None,
+                         pool_prev={"items": {}}, lanes={}, gene_corpus={},
+                         notice_corpus={}, heat_corpus={}, reason_corpus={},
+                         base_rate_stats=None, sector_judgment=None,
+                         board_codes=board_codes, reg_corpus=_REG_LANE_OK,
+                         lhb_facts=None)
+    assert "龙虎榜" not in built2["narrative"]
+    assert built2["corpusState"]["lhbPeerOnBoardN"] is None
+
+
+def test_build_one_regulatory_self_entry_only_peer_count():
+    """监管风险行个股档只渲染待判龙头自身条目；同伴命中折 regulatoryPeerHitN；
+    lane 未成功 → 计数 None（不可验证不伪装 0）。"""
+    db, row, board_codes = _build_lhb_fixture(
+        [("603232", "格尔软件"), ("002579", "中京电子")])
+    reg = {"byCode": {"605255": {
+                "monitor_current": {"stock_id": "605255", "stock_name": "天普股份",
+                                    "start_date": "2026-11-13",
+                                    "end_date": "2026-11-26"}},
+                "002579": {
+                    "monitor_current": {"stock_id": "002579",
+                                        "stock_name": "中京电子",
+                                        "start_date": "2026-11-01",
+                                        "end_date": "2026-11-10"}},
+                "603232": {
+                    "monitor_current": {"stock_id": "603232",
+                                        "stock_name": "格尔软件",
+                                        "start_date": "2026-11-02",
+                                        "end_date": "2026-11-12"}}},
+           "laneOk": True, "reason": None, "states": {}}
+    built = L.build_one(db, DATE, "2026-11-12", row, t1_row=None,
+                        pool_prev={"items": {}}, lanes={}, gene_corpus={},
+                        notice_corpus={}, heat_corpus={}, reason_corpus={},
+                        base_rate_stats=None, sector_judgment=None,
+                        board_codes=board_codes, reg_corpus=reg,
+                        lhb_facts=None)
+    n = built["narrative"]
+    assert "监管风险：待判龙头 天普股份605255 重点监控(2026-11-13~2026-11-26)" in n
+    assert "中京电子" not in n and "格尔软件" not in n, "同伴监管条目不进叙事"
+    assert built["corpusState"]["regulatoryPeerHitN"] == 2
+    assert built["regulatoryState"]["hitCodes"] == ["605255", "603232", "002579"], \
+        "审计层保留全部命中码"
+    # 自身无监管事实 → 整行缺席；同伴命中只留计数
+    reg_self_absent = {"byCode": {"002579": reg["byCode"]["002579"]},
+                       "laneOk": True, "reason": None, "states": {}}
+    built2 = L.build_one(db, DATE, "2026-11-12", row, t1_row=None,
+                         pool_prev={"items": {}}, lanes={}, gene_corpus={},
+                         notice_corpus={}, heat_corpus={}, reason_corpus={},
+                         base_rate_stats=None, sector_judgment=None,
+                         board_codes=board_codes, reg_corpus=reg_self_absent,
+                         lhb_facts=None)
+    assert "监管风险" not in built2["narrative"]
+    assert built2["corpusState"]["regulatoryPeerHitN"] == 1
+    # lane 未成功 → 计数 None
+    built3 = L.build_one(db, DATE, "2026-11-12", row, t1_row=None,
+                         pool_prev={"items": {}}, lanes={}, gene_corpus={},
+                         notice_corpus={}, heat_corpus={}, reason_corpus={},
+                         base_rate_stats=None, sector_judgment=None,
+                         board_codes=board_codes,
+                         reg_corpus={"byCode": {}, "laneOk": False,
+                                     "reason": "no_archive", "states": {}},
+                         lhb_facts=None)
+    assert built3["corpusState"]["regulatoryPeerHitN"] is None
+
+
+_LHB_SELF_AND_PEERS = {"ok": True, "list_ok": True, "stock_ok": True,
+                       "stocks": [
+                           {"code": "605255", "name": "天普股份",
+                            "main_net_yuan": 8.6e7},
+                           {"code": "603232", "name": "格尔软件",
+                            "main_net_yuan": 7.3e7},
+                           {"code": "300520", "name": "科大国创",
+                            "main_net_yuan": 3.69e8}],
+                       "groups": [], "stock_board": {}, "agency": {}}
+_LHB_PEER_ONLY_VERIFIED = {"ok": True, "list_ok": True, "stock_ok": True,
+                           "stocks": [{"code": "603232", "name": "格尔软件",
+                                       "main_net_yuan": 7.3e7}],
+                           "groups": [], "stock_board": {}, "agency": {}}
+_LHB_ZERO_HIT = {"ok": True, "list_ok": True, "stock_ok": True,
+                 "stocks": [{"code": "000001", "name": "无关股",
+                             "main_net_yuan": 1e7}],
+                 "groups": [], "stock_board": {}, "agency": {}}
+_REG_LANE_OK = {"byCode": {}, "laneOk": True, "reason": None, "states": {}}
 
 
 # ── 多源集成夹具（试盘行种子=手动源宇宙/对比载荷原料；ABM/root 真链） ──────
@@ -1900,8 +2188,7 @@ def test_kpl_library_unavailable_records_state_and_not_block(env, monkeypatch):
 
 
 def test_gate_narrowed_to_hardness_only(env, monkeypatch):
-    """vA8 门控收窄：证据缺失时个股档只强制催化硬度题，封板/形态/偏离交模型；
-    板块档仍门深度/延续两题。"""
+    """个股档证据门只强制催化硬度题，封板/形态/续板基础交模型；板块档仍门深度/延续两题。"""
     db, calls = env
     from backend.analysis.hotlist.theme_leader_ammo import apply_evidence_gate as real_gate
     monkeypatch.setattr(L, "apply_evidence_gate", real_gate)
@@ -1915,7 +2202,7 @@ def test_gate_narrowed_to_hardness_only(env, monkeypatch):
     assert d["gate"]["forcedKeys"] == ["leader_catalyst_hardness"]
     assert d["answers"]["auction_leader_seal_today"]["choice"] == "mid_45_65"
     assert d["answers"]["auction_process_shape"]["choice"] == "steady_strong"
-    assert d["answers"]["seal_deviation_basis"]["choice"] == "anchor_aligned"
+    assert d["answers"]["leader_carry_base"]["choice"] == "carry_strong"
     assert d["leaderCatalystHardness"] == "insufficient"
     sec = db[L.COLLECTION].docs[f"{DATE}:board:机器人"]
     assert set(sec["gate"]["forcedKeys"]) <= {"theme_speculation_depth", "theme_continuation"}
@@ -2106,3 +2393,263 @@ def _gate_db(codes):
         def __getitem__(self, name):
             return _C(codes)
     return _Db()
+
+
+# ── 撮合涨幅三类终值来源（单主链收口；2026-12-04 覆盖面：在册无试盘行 25 份、
+#    supplement_rows 14 份、runner 补源 16 份） ──────────────────────────────
+
+def test_matched_pcts_terminal_sources_end_to_end(env, monkeypatch):
+    """三类终值来源端到端：在册无试盘行取撮合档 rows（mbl_terminal）；补源行取
+    supplement_rows（tencent_open）；runner 窗内补源取 tencent_auction；
+    皆缺者段缺席。池档快照列任何情况不出场。"""
+    db, calls = env
+    monkeypatch.setattr(L, "_in_auction_window", lambda: True)
+    _push(db, stocks=[
+        {"code": "600120", "name": "浙江东方", "pct": 3.0, "board": "量子科技",
+         "boardRaw": "量子科技"},
+        {"code": "600198", "name": "大唐电信", "pct": 3.0, "board": "量子科技",
+         "boardRaw": "量子科技"},
+        {"code": "603135", "name": "中重科技", "pct": 3.0, "board": "机器人",
+         "boardRaw": "机器人"}])
+    db["kpl_daban_pool"].docs[DATE] = {
+        "_id": DATE, "bid_date": DATE,
+        "bid_items": [{"stock_id": "600120", "name": "浙江东方",
+                       "bidding_pct": 19.99, "bidding_amount": 5.0e7},
+                      {"stock_id": "600198", "name": "大唐电信",
+                       "bidding_pct": 19.99, "bidding_amount": 5.0e7}]}
+    db["kpl_auction_matched"].docs[DATE] = {
+        "_id": DATE, "rows": {"600120": {"pct": 4.92}},
+        "supplement_rows": {"600198": {"pct": 2.90}}}
+    monkeypatch.setattr(L, "get_auction_snapshot_tencent", lambda codes: {
+        "ok": True, "items": {"603135": {"source": "tencent_auction",
+                                         "bidding_pct": 3.00,
+                                         "bidding_amount": 11e6}},
+        "missing": []})
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"] and res["matchedReady"] is True
+    for code, src, pct in (("600120", "mbl_terminal", 4.92),
+                           ("600198", "tencent_open", 2.90),
+                           ("603135", "tencent_auction", 3.00)):
+        d = db[L.COLLECTION].docs[f"{DATE}:{code}"]
+        assert d["auctionPct"] == pct
+        assert d["corpusState"]["matchedPctSrc"] == src
+        assert f"竞价涨幅 +{pct:.2f}%" in d["narrative"]
+        assert "竞价涨幅 +19.99%" not in d["narrative"], "池档快照列不出场"
+    cs = db[L.COLLECTION].docs[f"{DATE}:600120"]["corpusState"]
+    assert cs["bidLanePct"] == 19.99 and cs["trialJJSource"] is None
+
+
+def test_run_without_matched_doc_live_rows_degrades(env):
+    """晨跑缺席分支全链回放（撮合终值档缺席、腾讯实时行在场=12-03 晨间形态）：
+    叙事零「竞价涨幅／撮合涨幅」段，matchedReady=False，matchedPctSrc/auctionPct
+    =None，trialJJSource=tencent_live 留痕，未就绪产出计入 degraded。"""
+    db, calls = env
+    _rows = {"603135": {"start_time": "09:15:00", "end_time": "09:25:05",
+                        "first_amount": 1e7, "last_amount": 2e7,
+                        "jj_percent": 3.0, "jj_amount": 6e7}}
+    _seed_series(db, _series_doc(DATE, _rows))
+    db["kpl_tencent_supplement_live"].docs[DATE] = {
+        "_id": DATE, "state": "ok", "snapshotAt": f"{DATE}T09:25:47+08:00",
+        "rows": {"603135": {"pct": 9.61, "price": 10.5}}}
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"] and res["matchedReady"] is False
+    assert res["degraded"] >= res["docs"] > 0, "未就绪产出计入 degraded"
+    leader = db[L.COLLECTION].docs[f"{DATE}:603135"]
+    sector = db[L.COLLECTION].docs[f"{DATE}:board:机器人"]
+    for doc in (leader, sector):
+        assert "竞价涨幅" not in doc["narrative"]
+        assert "撮合涨幅" not in doc["narrative"]
+    cs = leader["corpusState"]
+    assert cs["matchedPctSrc"] is None and cs["matchedReady"] is False
+    assert cs["trialJJSource"] == "tencent_live"
+    assert cs["trialState"]["open0925LiveN"] == 1, "非终值兜底行来源可辨"
+    assert leader["auctionPct"] is None
+    assert (leader.get("trialStrength") or {}).get("pct0925") is None
+    assert sector["corpusState"]["matchedReady"] is False
+
+
+def test_struct_anchor_doc_fields_no_matched(env):
+    """结构锚档落库（撮合档缺席日）：anchorState=no_matched_pct 降级态、
+    level None 不伪装档位、shapeRule insufficient；structFacts 完整判档载荷；
+    板块档字段一律 None；叙事整行缺席。"""
+    db, calls = env
+    L.run(DATE, confirm_budget=True)
+    doc = db[L.COLLECTION].docs[f"{DATE}:603135"]
+    assert doc["structAnchorState"] == "no_matched_pct"
+    assert doc["structAnchorLevel"] is None and doc["structAnchorRate"] is None
+    assert doc["structAnchorN"] is None and doc["structInPool"] is None
+    assert doc["structT1Active"] == 0 and doc["structFadeKnown"] is False
+    assert doc["shapeRule"] == "insufficient"
+    fa = doc["structFacts"]
+    assert isinstance(fa, dict) and fa["matchPct"] is None
+    assert fa["anchorState"] == "no_matched_pct"
+    assert "结构锚档" not in doc["narrative"]
+    sec = db[L.COLLECTION].docs[f"{DATE}:board:机器人"]
+    for k in ("structAnchorLevel", "structAnchorRate", "structAnchorN",
+              "structInPool", "structT1Active", "structFadeKnown", "shapeRule",
+              "structAnchorState", "structFacts"):
+        assert sec[k] is None, k
+
+
+def test_struct_anchor_level_l2_in_pool_low_active(env):
+    """撮合终值档在池（mbl_terminal）→ 锚档 ok：低开未回落+在池+零活跃=L2，
+    叙事出「结构锚档」行（ladder 之后、基础率之前由构建器行序保证）。"""
+    db, calls = env
+    _rows = {"603135": {"start_time": "09:15:00", "end_time": "09:25:05",
+                        "first_amount": 2_116_000.0, "last_amount": 2_116_000.0,
+                        "jj_percent": -2.36, "jj_amount": 3_310_000.0}}
+    _seed_series(db, _series_doc(DATE, _rows))
+    _seed_matched(db, DATE, _rows)
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"]
+    doc = db[L.COLLECTION].docs[f"{DATE}:603135"]
+    assert doc["structAnchorState"] == "ok" and doc["structAnchorLevel"] == 2
+    assert doc["structInPool"] is True and doc["shapeRule"] == "low_flat"
+    fa = doc["structFacts"]
+    assert fa["matchPct"] == -2.36 and fa["inPool"] is True
+    assert fa["trialSurvive"] is True and fa["t1Active"] == 0
+    assert "结构锚档：L2 低" in doc["narrative"]
+    assert "撮合时竞价榜内" in doc["narrative"]
+
+
+def test_struct_anchor_level_l1_out_of_pool(env, monkeypatch):
+    """榜外（runner 腾讯竞价补源终值 tencent_auction）+ 零活跃 → L1；
+    在池=False 与补源留痕入 structFacts。"""
+    db, calls = env
+    monkeypatch.setattr(L, "_in_auction_window", lambda: True)
+    _rows = {"603135": {"start_time": "09:15:00", "end_time": "09:25:05",
+                        "first_amount": 2_116_000.0, "last_amount": 2_116_000.0,
+                        "jj_percent": -2.36, "jj_amount": 3_310_000.0}}
+    _seed_series(db, _series_doc(DATE, _rows))
+    monkeypatch.setattr(L, "get_auction_snapshot_tencent", lambda codes: {
+        "ok": True, "items": {"603135": {"source": "tencent_auction",
+                                         "bidding_pct": -2.36,
+                                         "bidding_amount": 11e6}},
+        "missing": []})
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"]
+    doc = db[L.COLLECTION].docs[f"{DATE}:603135"]
+    assert doc["structAnchorState"] == "ok" and doc["structAnchorLevel"] == 1
+    assert doc["structInPool"] is False and doc["shapeRule"] == "low_flat"
+    fa = doc["structFacts"]
+    assert fa["matchPct"] == -2.36 and fa["inPool"] is False
+    assert fa["t1Active"] == 0
+    assert "结构锚档：L1 极低" in doc["narrative"]
+    assert "撮合时竞价榜外" in doc["narrative"], "L1=榜外，不在池标注"
+
+
+def test_struct_anchor_l5_with_high_matched(env):
+    """高开未回落（≥限制一半）→ L5；涨停委买额读数随竞价行载荷进 structFacts。"""
+    db, calls = env
+    _rows = {"603135": {"start_time": "09:15:00", "end_time": "09:25:05",
+                        "first_amount": 3e6, "last_amount": 3e6,
+                        "jj_percent": 9.2, "jj_amount": 3_310_000.0}}
+    _seed_series(db, _series_doc(DATE, _rows))
+    _seed_matched(db, DATE, _rows)
+    db["kpl_daban_pool"].docs[DATE] = {
+        "_id": DATE, "date": DATE, "bid_empty": False,
+        "bid_items": [{"stock_id": "603135", "name": "中重科技",
+                       "zt_buy_amount": 1.5e8}]}
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"]
+    doc = db[L.COLLECTION].docs[f"{DATE}:603135"]
+    assert doc["structAnchorLevel"] == 5 and doc["structAnchorRate"] == 0.789
+    assert doc["structAnchorN"] == 19 and doc["shapeRule"] == "steady_strong"
+    fa = doc["structFacts"]
+    assert fa["matchPct"] == 9.2 and fa["high"] is True
+    assert fa["ztBuyGe1Yi"] is True and fa["ztBuyLt01Yi"] is False
+    assert "结构锚档：L5 极高" in doc["narrative"]
+
+
+def test_struct_anchor_fields_follow_narrative_on_rerun(env, monkeypatch):
+    """结构锚档字段与封板审计同源于模型所见叙事里的锚档：冻结重跑复用晨间叙事 →
+    沿用晨间判档载荷（现算结果不入场）；非冻结重跑叙事重算 → 判档随叙事重算。"""
+    db, calls = env
+    _rows = {"603135": {"start_time": "09:15:00", "end_time": "09:25:05",
+                        "first_amount": 2_116_000.0, "last_amount": 2_116_000.0,
+                        "jj_percent": -2.36, "jj_amount": 3_310_000.0}}
+    _seed_series(db, _series_doc(DATE, _rows))
+    _seed_matched(db, DATE, _rows)
+    L.run(DATE, confirm_budget=True)
+    col = db[L.COLLECTION]
+    doc = col.docs[f"{DATE}:603135"]
+    assert doc["structAnchorLevel"] == 2
+    morning_facts = dict(doc["structFacts"])
+    morning_narrative = doc["narrative"]
+    _real = L.struct_anchor
+    # 现算若入场必与晨间判档不同（L5）
+    monkeypatch.setattr(L, "struct_anchor", lambda **kw: {**_real(**kw), "level": 5})
+    doc["computedAt"] = f"{DATE}T09:26:00.000"      # 晨间原件 → 冻结重跑
+    L.run(DATE, confirm_budget=True, force=True, codes={"603135"})
+    d2 = col.docs[f"{DATE}:603135"]
+    assert d2["corpusFrozen"] is True and d2["narrative"] == morning_narrative
+    assert d2["structAnchorLevel"] == 2 and d2["structFacts"] == morning_facts
+    # 非冻结重跑（盘后改写档）：叙事重算，判档随叙事取同一现算载荷
+    col.docs[f"{DATE}:603135"]["computedAt"] = f"{DATE}T15:00:00.000"
+    col.docs[f"{DATE}:603135"]["corpusFrozen"] = False
+    L.run(DATE, confirm_budget=True, force=True, codes={"603135"})
+    d3 = col.docs[f"{DATE}:603135"]
+    assert d3["corpusFrozen"] is False
+    assert d3["structAnchorLevel"] == 5 and d3["structFacts"]["level"] == 5
+    assert "结构锚档：L5 极高" in d3["narrative"]
+
+
+def test_label_doc_seal_anchor_audit_fields_and_rerun_recalc(env, monkeypatch):
+    """vA10 封板五档审计落库：sealAnchorGap/Prohibition/MoveSupported/
+    shapeRuleMismatch 随每次判答写入（板块档一律 None）；sealShapeMismatch 恒
+    None；冻结重跑判答变化 → 四字段随新判答、对晨间锚档重算（现算锚档不入场）。"""
+    db, calls = env
+    _rows = {"603135": {"start_time": "09:15:00", "end_time": "09:25:05",
+                        "first_amount": 2_116_000.0, "last_amount": 2_116_000.0,
+                        "jj_percent": -2.36, "jj_amount": 3_310_000.0}}
+    _seed_series(db, _series_doc(DATE, _rows))
+    _seed_matched(db, DATE, _rows)
+
+    def parse_pick(seal_choice, shape_choice):
+        def _p(env_, ms, expected_keys=None):
+            pick = {"auction_leader_seal_today": seal_choice,
+                    "auction_process_shape": shape_choice,
+                    "leader_carry_base": "carry_strong",
+                    "leader_catalyst_hardness": "hard_fact"}
+            return {"ok": True, "model": "fake", "usage": {},
+                    "answers": {k: {"choice": pick.get(k, "fermenting"),
+                                    "confidence": 0.7}
+                                for k in (expected_keys or ())}}
+        return _p
+
+    monkeypatch.setattr(L, "parse_jev_response", parse_pick("low_8_15", "low_flat"))
+    L.run(DATE, confirm_budget=True)
+    col = db[L.COLLECTION]
+    d = col.docs[f"{DATE}:603135"]
+    # 锚档 L2（低开未回落+在池+零活跃）；判答同档 → gap 0、无移档可言、无禁令
+    assert d["structAnchorLevel"] == 2 and d["shapeRule"] == "low_flat"
+    assert d["auctionSealToday"] == "low_8_15"
+    assert d["sealAnchorGap"] == 0
+    assert d["sealAnchorProhibition"] is False
+    assert d["sealMoveSupported"] is None
+    assert d["shapeRuleMismatch"] is False
+    assert d["sealShapeMismatch"] is None
+    sec = col.docs[f"{DATE}:board:机器人"]
+    for k in ("sealAnchorGap", "sealAnchorProhibition", "sealMoveSupported",
+              "shapeRuleMismatch", "sealShapeMismatch"):
+        assert sec[k] is None, k
+
+    # 冻结重跑（复用晨间叙事）：判答改为相对锚档上移一档（无清单证据）→ 四审计
+    # 字段对晨间锚档 L2 重算；现算载荷改为 L5 亦不入场（否则偏移为 −1）
+    morning_facts = dict(d["structFacts"])
+    _real = L.struct_anchor
+    monkeypatch.setattr(L, "struct_anchor", lambda **kw: {**_real(**kw), "level": 5})
+    d["computedAt"] = f"{DATE}T09:26:00.000"
+    import time as _t
+    _t.sleep(0.005)
+    monkeypatch.setattr(L, "parse_jev_response", parse_pick("mid_15_35", "low_flat"))
+    L.run(DATE, confirm_budget=True, force=True, codes={"603135"})
+    d2 = col.docs[f"{DATE}:603135"]
+    assert d2["corpusFrozen"] is True
+    assert d2["structAnchorLevel"] == 2 and d2["structFacts"] == morning_facts
+    assert d2["auctionSealToday"] == "mid_15_35"
+    assert d2["sealAnchorGap"] == 1
+    assert d2["sealAnchorProhibition"] is False
+    assert d2["sealMoveSupported"] is False, "无清单证据的移档判 False（不伪装已支撑）"
+    assert d2["shapeRuleMismatch"] is False
+    assert d2["sealShapeMismatch"] is None

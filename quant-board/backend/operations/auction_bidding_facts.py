@@ -33,8 +33,10 @@ raw 四存档（bid_items / kpl_morning_bidding_raw / kpl_bidding_series / kpl_m
 - socket pid8 流含**陈旧页**（同一推送周期内多页新鲜度不一；300857 终帧回放
   09:19:05 虚拟值 8086800/net0，公布值 101707289/27741379 被覆盖）→ bid_items
   终态与 series 末帧都可能是陈旧值。公布值选取 = mbl 完整公布帧（HTTP 全量新鲜）
-  优先 → MBL 冻结 → 留池持久证据（bid last_seen 严格晚于公布锚）+ series 公布后
+  优先 → MBL 冻结 → 留池持久证据（bid content_ts 严格晚于公布锚）+ series 公布后
   帧对拍（首个净额非零帧 / 首个脱离窗内虚拟态帧优先，陈旧回放页剔除）。
+  成员新鲜度基准 = content_ts（页最后一次非空回包时刻）；last_seen_ts 随空帧刷页
+  ts 虚高，仅作「最近见到」留痕；旧档无 content_ts → 不可判新鲜（不回退冒充）。
 - 恰在公布帧掉池的股票该帧仍携带早退值（002729 实证：09:25:13 末帧与 09:24:36
   逐值相同）→ 按掉池缺位处理（exit_at_pub_frame 留痕），正值证据除外。
 - 真 0 判定 = 公布完成后观测一致为 0（39 只 bid-only 留池股 577 帧净额恒 0 +
@@ -179,7 +181,8 @@ def _load_sources(db: Any, date: str) -> dict:
         out["frozen_at"] = _iso_epoch(doc.get("fetchedAt")) or _f(doc.get("time"))
     except Exception as exc:  # noqa: BLE001
         reasons.append(f"read_failed:{COLLECTION_MBL_RAW}:{type(exc).__name__}")
-    # ③ bid_items 终态 + last_seen_ts（socket pid8 成员时序；**终值可能是陈旧页**，
+    # ③ bid_items 终态 + content_ts（内容时刻，新鲜度判断基准）/ last_seen_ts
+    #    （最近见到留痕；socket pid8 成员时序；**终值可能是陈旧页**，
     #    公布值选取须与 series 公布后帧对拍，见模块头）
     try:
         doc = db[COLLECTION_POOL].find_one({"_id": date}, {"bid_items": 1, "bid_ts": 1}) or {}
@@ -345,6 +348,10 @@ def resolve_bidding_trio(db: Any, date: str, codes: Any = None) -> dict:
     for code in sorted(universe):
         bi = bid_items.get(code) or {}
         bid_ls = _f(bi.get("last_seen_ts"))
+        # content_ts=该成员内容的最后一次非空回包时刻（页级）；last_seen_ts 会因
+        # 空帧刷页 ts 而虚高，凡「撮合后新鲜/可作终值档」判断一律用 content_ts；
+        # 旧档缺该字段 = 不可判新鲜（不回退 last_seen_ts 冒充）
+        bid_cts = _f(bi.get("content_ts"))
         fr_pre = pre_last_fr.get(code)
         fr_any = any_last.get(code)
         ser = series_last.get(code)
@@ -357,25 +364,29 @@ def resolve_bidding_trio(db: Any, date: str, codes: Any = None) -> dict:
             or (_f(fz.get("circulated_value")) if fz else None)
         cap = cap_mbl if cap_mbl is not None else _f(bi.get("real_float"))
         if no_series_day:
-            facts[code] = _resolve_fallback_day(bi, bid_ls, fz, frozen_at, cap, ser_ts)
+            facts[code] = _resolve_fallback_day(bi, bid_ls, bid_cts, fz, frozen_at,
+                                                cap, ser_ts)
             continue
-        in_pool = (bid_ls is not None and _hmss(bid_ls) is not None
-                   and _hmss(bid_ls) >= _MATCH_HMSS)
+        in_pool = (bid_cts is not None and _hmss(bid_cts) is not None
+                   and _hmss(bid_cts) >= _MATCH_HMSS)
         # ── ① mbl 完整公布帧成员（HTTP 全量新鲜，权威；陈旧页免疫）──
         if pub_frame is not None and code in pub_frame["rows"]:
             raw = pub_frame["rows"][code]
             amt, tur, net = (_col(raw, _C_AMT), _col(raw, _C_TUR), _col(raw, _C_NET))
             rs = []
             b_amt = _f(bi.get("bidding_amount"))
-            if amt is not None and b_amt is not None and bid_ls is not None \
-                    and ts_pub_amt is not None and bid_ls > ts_pub_amt \
+            if amt is not None and b_amt is not None and bid_cts is not None \
+                    and ts_pub_amt is not None and bid_cts > ts_pub_amt \
                     and b_amt != amt:
                 rs.append("amount_mismatch_bid_frozen")   # fail-visible 披露取 mbl
             amt, tur, rescued = _postmatch_placeholder_rescue(
                 amt, tur, _col(raw, _C_COL10), cap, rs)
             facts[code] = _published_fact("mbl_postmatch", (amt, tur, net),
                                           pub_frame["hmss"],
-                                          cap, in_pool=in_pool or bid_ls is None,
+                                          # 无任何 bid 在场记录（bid_ls/bid_cts 皆缺）
+                                          # 才按在池宽判；有记录但不可判新鲜 → 不宽判
+                                          cap, in_pool=in_pool or (bid_ls is None
+                                                                   and bid_cts is None),
                                           reasons=rs,
                                           tur_src="derived_cap" if rescued else None)
             continue
@@ -395,8 +406,8 @@ def resolve_bidding_trio(db: Any, date: str, codes: Any = None) -> dict:
                                           cap, in_pool=True, reasons=rs,
                                           tur_src="derived_cap" if rescued else None)
             continue
-        # ── ③ 留池持久证据（bid last_seen 严格晚于额锚）+ series 公布后帧对拍 ──
-        if bid_ls is not None and ts_pub_amt is not None and bid_ls > ts_pub_amt:
+        # ── ③ 留池持久证据（bid content_ts 严格晚于额锚）+ series 公布后帧对拍 ──
+        if bid_cts is not None and ts_pub_amt is not None and bid_cts > ts_pub_amt:
             cand = _trio(bi.get("bidding_amount"), bi.get("bidding_turnover"),
                          bi.get("bidding_net"))
             pick = _pick_post_obs(obs, completion, pre_last.get(code))
@@ -415,7 +426,7 @@ def resolve_bidding_trio(db: Any, date: str, codes: Any = None) -> dict:
                 # 撮合前收敛=公布额（002123 案 512502），真 0 与陈旧回放不可值门
                 # 区分——留池持久+公布完成锚 = 公布态（状态门裁决），仅披露留痕
                 rs.append("pub_values_equal_virtual")
-            facts[code] = _published_fact("bid_frozen", cand, _hmss(bid_ls), cap,
+            facts[code] = _published_fact("bid_frozen", cand, _hmss(bid_cts), cap,
                                           in_pool=True, reasons=rs)
             continue
         # ── ④ 额公布帧成员但净额未到齐（live 09:25:13–09:26:20 过渡态）──
@@ -513,19 +524,20 @@ def _virtual_amount(code: str, fr_pre: dict | None, bi: dict, bid_ls: float | No
     return None, None, None
 
 
-def _resolve_fallback_day(bi: dict, bid_ls: float | None, fz: dict | None,
-                          frozen_at: float | None, cap: float | None,
-                          ser_ts: float | None) -> dict:
+def _resolve_fallback_day(bi: dict, bid_ls: float | None, bid_cts: float | None,
+                          fz: dict | None, frozen_at: float | None,
+                          cap: float | None, ser_ts: float | None) -> dict:
     """≤11-16 历史日（无 mbl_series 档）回退 + 状态门（计划 §3.1/§5）。
 
-    公布/留池证据 = bid last_seen≥09:25 或 MBL 冻结成员（fetchedAt 窗内）。
+    公布/留池证据 = bid content_ts≥09:25（无 content_ts 的旧档不可判新鲜，
+    不按 last_seen_ts 冒充）或 MBL 冻结成员（fetchedAt 窗内）。
     值门：净额/换手非 0 = 公布事实保留；==0 且留池证据 → 真 0 保留；
     ==0 且掉池证据 → None 缺位。额 >0 保留（深市虚拟/公布同语义观测），
     ==0 留池 → 真 0，==0 掉池 → None。换手缺公布 → 派生兜底。
     历史日无帧时序可剔陈旧页 → 降级口径披露（no_mbl_series_day）。
     """
-    in_pool = (bid_ls is not None and _hmss(bid_ls) is not None
-               and _hmss(bid_ls) >= _MATCH_HMSS) or fz is not None
+    in_pool = (bid_cts is not None and _hmss(bid_cts) is not None
+               and _hmss(bid_cts) >= _MATCH_HMSS) or fz is not None
     has_presence = bool(bi) or fz is not None or ser_ts is not None
     fact = _fact_skeleton()
     if not has_presence:
@@ -537,7 +549,9 @@ def _resolve_fallback_day(bi: dict, bid_ls: float | None, fz: dict | None,
         if fz is not None and _f(fz.get(pub_key)) is not None:
             return _f(fz.get(pub_key)), "mbl_frozen", _hmss(frozen_at)
         if bi and _f(bi.get(pub_key)) is not None:
-            return _f(bi.get(pub_key)), "bid_frozen", _hmss(bid_ls)
+            # 值时点披露：content_ts 在场=内容时刻；缺=回退最近见到时刻留痕
+            return _f(bi.get(pub_key)), "bid_frozen", \
+                _hmss(bid_cts) or _hmss(bid_ls)
         return None, None, None
 
     amt, a_src, a_ts = _pick("bidding_amount")
@@ -696,12 +710,16 @@ def rebuild_auction_bid_lines(db: Any, date: str, *,
     - 补源恢复链：runner 落库 corpusState.bidSupplementItem 后，重建宇宙注入
       该值——主股行与同板 peers 补源数值可全量重建；peers 桶内序=晨间人群序
       （冻结档 rows），冻结档缺席退回 find 序。
+    - 竞价涨幅单主链：matched_pcts_for_date（冻结试盘档 → 终值来源门控 → 映射）
+      一处取值，与晨跑同实现；映射缺席股该段缺席，池档快照列不回退。
     - 零 jev（§1.2-7）、零外呼：basis 离线不可恢复 → 竞昨比段原串保留
       （伪 0 剔除）；**禁止整篇 narrative 重生成**。
     - 单写者 = 本入口：update_one 字段级 $set（narrative/bidLine/bidLineState/
-      rebuiltAt/rebuildReason），不碰 answers/outcome*/gate（防 look-ahead 漂移）。
+      rebuiltAt/rebuildReason；首次改写另一次性写 narrativeMorning/bidLineMorning
+      =改写前叙事全文与竞价行——晨间原文=模型判答时所见，档已有 rebuiltAt 不再
+      写），不碰 answers/outcome*/gate（防 look-ahead 漂移）。
     返回重建报告 {docs_n, replaced_n, removed_n, no_change_n, fallback_n,
-    skipped_frozen_n, per_doc diff}。
+    skipped_frozen_n, per_doc diff（含 morningSaved=本次是否写入晨间两字段）}。
     """
     from backend.analysis.hotlist.auction_leader_ammo import auction_bid_line
     from backend.services.kpl_daban_archiver import load_day
@@ -722,11 +740,22 @@ def rebuild_auction_bid_lines(db: Any, date: str, *,
     leaders = [d for d in docs if d.get("docKind") == "leader"]
     # 补源恢复链：腾讯榜外补源数值（runner 落库 corpusState.bidSupplementItem）
     # 注入重建宇宙——日档+trio 看不到榜外股，不注入则补源主股行/peers 永远缺席
+    supp_items: dict[str, dict] = {}
     for d in docs:
         c6 = str(d.get("code") or "")[-6:]
         si = (d.get("corpusState") or {}).get("bidSupplementItem")
-        if c6 and isinstance(si, dict) and c6 not in bid:
-            bid[c6] = dict(si)
+        if c6 and isinstance(si, dict):
+            if c6 not in bid:
+                bid[c6] = dict(si)
+            if si.get("source") == "tencent_auction":
+                supp_items[c6] = dict(si)
+    # 竞价涨幅单主链（与晨跑同一取值实现 matched_pcts_for_date）：(c) 补源值从
+    # 档内 bidSupplementItem 恢复；映射值覆写、映射缺席置 None（该股段缺席，
+    # 池档快照列/投影竞价涨幅不再出场）
+    matched_pcts, _matched_srcs = matched_pcts_for_date(
+        db, date, bid_supplement_items=supp_items)
+    for c, it in bid.items():
+        it["bidding_pct"] = matched_pcts.get(str(c)[-6:])
     # peers 重建宇宙：同板 + 同源桶（trial 隔离，runner by_board/by_board_trial 同口径）；
     # 桶内序=晨间人群序（冻结档 rows），冻结档缺席退回 docs find 序
     frozen_rows = ((db["hotlist_jev_auction_leader_selections"].find_one({"date": date})
@@ -754,7 +783,8 @@ def rebuild_auction_bid_lines(db: Any, date: str, *,
         if doc.get("corpusFrozen") and not authorize_frozen_bypass:
             report["skipped_frozen_n"] += 1
             report["per_doc"].append({"_id": did, "docKind": kind,
-                                      "action": "skipped_frozen"})
+                                      "action": "skipped_frozen",
+                                      "morningSaved": False})
             continue
         if kind == "sector":
             members = doc.get("segmentRows") or []
@@ -782,7 +812,7 @@ def rebuild_auction_bid_lines(db: Any, date: str, *,
             report["fallback_n"] += 1
         new_line = auction_bid_line(entries)
         entry_diff = {"_id": did, "docKind": kind, "old": old_line, "new": new_line,
-                      "fallback": fallback}
+                      "fallback": fallback, "morningSaved": False}
         if old_line is None and new_line is None:
             report["no_change_n"] += 1
             entry_diff["action"] = "no_change"
@@ -832,10 +862,29 @@ def rebuild_auction_bid_lines(db: Any, date: str, *,
             report["per_doc"].append(entry_diff)
             continue
         state = _bid_line_state(census, facts, codes, trio["state"])
-        col.update_one({"_id": doc["_id"]}, {"$set": {
+        base_set = {
             "narrative": "\n".join(lines), "bidLine": new_line,
             "bidLineState": state, "rebuiltAt": now,
-            "rebuildReason": rebuild_reason or "auction_bidding_zero_trio_fix_20261119"}})
+            "rebuildReason": rebuild_reason or "auction_bidding_zero_trio_fix_20261119"}
+        morning_saved = False
+        if "rebuiltAt" not in doc:
+            # 首次改写：一次性留存改写前叙事全文与竞价行（模型判答时所见）；
+            # 筛选带 rebuiltAt 不在场表达「首次」，并发下已被抢先重建（matched=0）
+            # 则退回普通更新，晨间原件由抢先方留存
+            first_set = dict(base_set)
+            first_set["narrativeMorning"] = narrative
+            first_set["bidLineMorning"] = old_line
+            res = col.update_one(
+                {"_id": doc["_id"], "rebuiltAt": {"$exists": False}},
+                {"$set": first_set})
+            if getattr(res, "matched_count", 0):
+                morning_saved = True
+            else:
+                col.update_one({"_id": doc["_id"]}, {"$set": base_set})
+        else:
+            # 档已带重建留痕：档上叙事已非晨间原文，不冒充（两字段保持缺席）
+            col.update_one({"_id": doc["_id"]}, {"$set": base_set})
+        entry_diff["morningSaved"] = morning_saved
         report["per_doc"].append(entry_diff)
     return report
 
@@ -852,3 +901,89 @@ def _rebuild_item(item: dict | None, raw_item: dict | None, doc: dict,
     if ratio is not None:
         out["ratio_prev_vol"] = ratio
     return out
+
+
+AUCTION_MATCHED_COLLECTION = "kpl_auction_matched"
+
+
+def auction_matched_ready(db: Any, date: str) -> bool:
+    """撮合终值档就绪判据（单一实现）：当日 kpl_auction_matched.rows 非空。
+
+    晨跑槽就绪屏障（snapshot_collector.scheduler）与 run 结果/corpusState 的
+    matchedReady 共用本函数；读失败=未就绪（屏障顺延、产出降级披露，不阻断）。"""
+    try:
+        doc = db[AUCTION_MATCHED_COLLECTION].find_one({"_id": date}, {"rows": 1}) or {}
+        return bool(doc.get("rows"))
+    except Exception:  # noqa: BLE001 — 就绪不可判按未就绪处理（缺席披露）
+        return False
+
+
+def terminal_matched_pct_map(matched_rows: dict | None = None,
+                             matched_sup_rows: dict | None = None,
+                             bid_supplement_items: dict | None = None,
+                             trial_rows: dict | None = None,
+                             ) -> tuple[dict[str, float], dict[str, str]]:
+    """撮合涨幅终值映射唯一构造实现（晨跑与盘后重建共用），按优先级取首个命中：
+
+    (a) matched_rows（kpl_auction_matched.rows，MBL 撮合后冻结）→ src=mbl_terminal；
+    (b) matched_sup_rows（同档 supplement_rows，MBL 榜外股腾讯开盘补源）→
+        src=tencent_open；
+    (c) bid_supplement_items（runner 竞价窗腾讯补源 items，仅 source=tencent_auction
+        且 (a)(b) 均无该码时）→ src=tencent_auction；
+    试盘行终值来源值（jjSource ∈ MATCH_TERMINAL_SOURCES，经 terminal_match_view
+    门控）并入同映射补缺——非终值来源行（tencent_live/series_last/来源缺位）与
+    竞价池日档快照列（bid_lane）一律不进映射。
+    返回 (代码后 6 位→涨幅%, 代码后 6 位→来源)；映射缺席 = 竞价涨幅段缺席。"""
+    from backend.analysis.hotlist.auction_leader_ammo import matched_pcts_from_trial
+    pcts: dict[str, float] = {}
+    srcs: dict[str, str] = {}
+
+    def _put(code: Any, v: Any, src: str) -> None:
+        if not (isinstance(v, (int, float)) and not isinstance(v, bool)
+                and v == v and abs(v) != float("inf")):
+            return
+        c6 = str(code)[-6:]
+        if c6:
+            pcts.setdefault(c6, float(v))
+            srcs.setdefault(c6, src)
+
+    for c, r in (matched_rows or {}).items():
+        _put(c, (r or {}).get("pct"), "mbl_terminal")
+    for c, r in (matched_sup_rows or {}).items():
+        _put(c, (r or {}).get("pct"), "tencent_open")
+    for c, it in (bid_supplement_items or {}).items():
+        if isinstance(it, dict) and str(it.get("source") or "") == "tencent_auction":
+            _put(c, it.get("bidding_pct"), "tencent_auction")
+    # 试盘行段走同一映射单实现（终值视图 → jj_percent 映射）；来源取行留痕
+    from backend.analysis.hotlist.auction_leader_ammo import terminal_match_view
+    gated = terminal_match_view(trial_rows or {})
+    trial_src = {str(c)[-6:]: str(r["jjSource"]) for c, r in gated.items()
+                 if isinstance(r, dict) and r.get("jjSource")}
+    for c6, v in matched_pcts_from_trial(gated).items():
+        pcts.setdefault(c6, v)
+        srcs.setdefault(c6, trial_src.get(c6, ""))
+    return pcts, srcs
+
+
+def matched_pcts_for_date(db: Any, date: str,
+                          trial_rows: dict | None = None,
+                          bid_supplement_items: dict | None = None,
+                          ) -> tuple[dict[str, float], dict[str, str]]:
+    """当日撮合涨幅映射唯一取值实现（晨跑与盘后重建共用）：
+
+    读 kpl_auction_matched 终值档（rows + supplement_rows）+ runner 竞价窗补源
+    items + 试盘行（缺省=冻结试盘档读穿 auction_trial_derive.load_trial_rows，
+    晨跑已派生门控行时直传），经 terminal_matched_pct_map 按 (a)→(b)→(c)→
+    终值来源试盘行构造；读失败=映射缺席（段缺席披露，不阻断不回退快照列）。"""
+    try:
+        mdoc = db[AUCTION_MATCHED_COLLECTION].find_one(
+            {"_id": date}, {"rows": 1, "supplement_rows": 1}) or {}
+        matched_rows = mdoc.get("rows") or {}
+        matched_sup_rows = mdoc.get("supplement_rows") or {}
+    except Exception:  # noqa: BLE001 — 终值档读不可得=映射缺席（缺席披露）
+        matched_rows = matched_sup_rows = {}
+    if trial_rows is None:
+        from backend.operations.auction_trial_derive import load_trial_rows
+        trial_rows = load_trial_rows(db, date)[0]
+    return terminal_matched_pct_map(matched_rows, matched_sup_rows,
+                                    bid_supplement_items, trial_rows)

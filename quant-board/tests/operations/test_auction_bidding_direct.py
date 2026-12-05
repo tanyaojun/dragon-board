@@ -979,3 +979,69 @@ def test_run_auction_bidding_audit_once_partial_refetches(monkeypatch):
     out = S.run_auction_bidding_audit_once(today="2026-11-20")
     assert out["ok"] and out["state"] == "ok" and out["n_rows"] == 2
     assert db.docs["2026-11-20"]["state"] == "ok"   # 覆写为完好档
+
+
+# ── 闸门帧投影盘前虚拟态判别（纯函数 frame_is_premarket_virtual + 选帧接入）──
+
+
+def _virtual_row(code: str) -> list:
+    """成交额（17 列位 8）=0 的行（ts≥09:25 但数值未翻转的盘前虚拟态）。"""
+    r = _row(code)
+    return r[:8] + [0] + r[9:]
+
+
+def test_frame_is_premarket_virtual_pure():
+    """纯函数判别：全部条目成交额 0/缺列/不可判 → True；任一非零 → False。"""
+    assert M.frame_is_premarket_virtual([_virtual_row("603324")]) is True
+    assert M.frame_is_premarket_virtual([_row("603324")]) is False
+    # 混合帧：存在任一非零成交额即已翻转
+    assert M.frame_is_premarket_virtual(
+        [_virtual_row("603324"), _row("600519")]) is False
+    # 成交额列缺失（短行）/空帧/非列表 → 虚拟态
+    assert M.frame_is_premarket_virtual([_row("603324")[:8]]) is True
+    assert M.frame_is_premarket_virtual([]) is True
+    assert M.frame_is_premarket_virtual(None) is True
+    assert M.frame_is_premarket_virtual("junk") is True
+
+
+def test_project_matched_frame_virtual_postmatch_none():
+    """ts≥09:25 但成交额全 0（盘前虚拟态帧）→ None，不落终值档。"""
+    db = FakeFrameDb(frames=[_frame("2026-11-20T09:25:34+08:00",
+                                    rows=[_virtual_row("603324")])])
+    assert M.project_matched_from_mbl_frame(db, "2026-11-20") is None
+
+
+def test_project_matched_frame_mixed_amounts_projects():
+    """混合帧（存在任一非零成交额）照常投影。"""
+    db = FakeFrameDb(frames=[_frame("2026-11-20T09:25:34+08:00",
+                                    rows=[_virtual_row("603324"),
+                                          _row("600519")])])
+    res = M.project_matched_from_mbl_frame(db, "2026-11-20")
+    assert res is not None and res["state"] == "ok"
+    assert res["n_rows"] == 2
+
+
+def test_project_matched_frame_virtual_skipped_uses_real_frame():
+    """虚拟态帧不参与选帧：晚时刻虚拟帧不遮蔽早时刻真实帧。"""
+    db = FakeFrameDb(frames=[_frame("2026-11-20T09:25:34+08:00"),
+                             _frame("2026-11-20T09:25:40+08:00",
+                                    rows=[_virtual_row("603324")])])
+    res = M.project_matched_from_mbl_frame(db, "2026-11-20")
+    assert res["snapshotAt"] == "2026-11-20T09:25:34+08:00"
+
+
+def test_collect_matched_gate_all_virtual_falls_to_direct(monkeypatch):
+    """全部候选帧均盘前虚拟态 → 投影 None → 既有 raw 投影/直采兜底链
+    （不新增外呼面；此处 raw 缺档 → 直采 ≤MAX_PAGES×页签数，预算不变）。"""
+    calls = []
+
+    def fake_post(url, params):
+        calls.append(params)
+        return {"errcode": "0", "info": [_row("603324")], "day": "2026-11-20"}
+
+    monkeypatch.setattr(M, "_post", fake_post)
+    db = FakeFrameDb(frames=[_frame("2026-11-20T09:25:34+08:00",
+                                    rows=[_virtual_row("603324")])])
+    out = M.collect_auction_matched_gate(db, "2026-11-20")
+    assert len(calls) == len(M.MBL_TABS) and out["mode"] == "direct_fetch"
+    assert db.docs["2026-11-20"]["mode"] == "direct_fetch"
