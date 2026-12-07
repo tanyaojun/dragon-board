@@ -154,14 +154,19 @@ def test_collect_disabled_switch(monkeypatch):
 def test_collect_page_fail_backoff_then_failed(monkeypatch):
     db = _fake_db()
     sleeps = []
-    monkeypatch.setattr(C.time, "sleep", lambda s: sleeps.append(s))
+    # 记录窗只在 collect_once 同步窗口内：sleep 补丁打在全局 time 模块上，
+    # 窗口外进程其他线程的等待不计入断言面
+    win = {"on": False}
+    monkeypatch.setattr(C.time, "sleep", lambda s: win["on"] and sleeps.append(s))
     calls = {"n": 0}
 
     def fake_fetch(page, **kw):
         calls["n"] += 1
         return {"ok": False, "error": "ths_flash: HTTP 503"}
     monkeypatch.setattr(F, "fetch_flash_page", fake_fetch)
+    win["on"] = True
     out = C.collect_once(db=db, fetch_date=TODAY)
+    win["on"] = False
     assert out["ok"] is False and out["state"] == "failed"
     assert calls["n"] == 2 and sleeps == [C.RETRY_SLEEP_SECONDS], "退避重试一次即停（有限次）"
     assert S.get_meta(db, date=TODAY)["state"] == "failed", "失败落 meta 覆盖档（fail-visible）"
@@ -200,12 +205,17 @@ def test_collect_budget_admission_bounds_total_calls(monkeypatch):
     for _ in range(6):
         S.record_api_calls(db, TODAY, 1)          # 当日已用 6，预算 8
     sleeps = []
-    monkeypatch.setattr(C.time, "sleep", lambda s: sleeps.append(s))
+    # 记录窗只在 collect_once 同步窗口内：sleep 补丁打在全局 time 模块上，
+    # 窗口外进程其他线程的等待不计入断言面
+    win = {"on": False}
+    monkeypatch.setattr(C.time, "sleep", lambda s: win["on"] and sleeps.append(s))
 
     def fake_fetch(page, **kw):
         return {"ok": False, "error": "ths_flash: HTTP 503"}   # 页1 恒失败 → 触发重试
     monkeypatch.setattr(F, "fetch_flash_page", fake_fetch)
+    win["on"] = True
     out = C.collect_once(db=db, fetch_date=TODAY)
+    win["on"] = False
     assert out["ok"] is False and out["state"] == "failed"
     assert S.calls_recorded(db, TODAY) == 8, "首发+重试各计 1 次，达预算即停（不超耗）"
     assert sleeps == [C.RETRY_SLEEP_SECONDS]

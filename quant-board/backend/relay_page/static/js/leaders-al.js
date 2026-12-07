@@ -37,8 +37,6 @@ const AL_CHOICE_OPTIONS = [
       (AL_LEGACY_CHOICE_KEYS.includes(k) ? '（旧档）' : '')
     : AL_CHOICE_CN[k],
 ])
-// 结构锚档五级中文名（程序按撮合位/首帧回落/竞价榜内外/昨日活跃判定）
-const AL_ANCHOR_CN = { 1: '极低', 2: '低', 3: '中', 4: '高', 5: '极高' }
 const AL_HARD_CN = {
   hard_fact: '硬催化',
   sector_story: '板块叙事',
@@ -179,59 +177,6 @@ function alPctTxt(v) {
   if (v == null || !isFinite(n)) return '-'
   return (n > 0 ? '+' : '') + n.toFixed(2) + '%'
 }
-// 偏移文本：0/+N/−N（负号用 U+2212，与减号区分）；缺位→'—'
-function alGapTxt(g) {
-  if (g == null) return '—'
-  return g > 0 ? '+' + g : g < 0 ? '−' + Math.abs(g) : '0'
-}
-// 锚档缺席原因（结构化状态→业务措辞）
-function alAnchorAbsentTip(r) {
-  return r.structAnchorState === 'no_matched_pct' || r.matchedReady === false
-    ? '撮合终值缺席，无结构锚档'
-    : '该档无结构锚档（历史代际）'
-}
-// 锚档判档事实（程序直读，逐项业务措辞）
-function alAnchorTip(r) {
-  const f = r.structFacts
-  if (!f) return alAnchorAbsentTip(r)
-  const parts = []
-  parts.push(
-    f.high === true ? '撮合位不低于限制一半'
-      : f.high === false ? '撮合位低于限制一半'
-        : '撮合位不可判',
-  )
-  if (f.fadeKnown === false) parts.push('首帧缺席按未回落读')
-  else parts.push(f.faded === true ? '首帧→撮合回落≥3个百分点' : f.faded === false ? '首帧→撮合未回落' : '首帧→撮合不可判')
-  parts.push(f.inPool === true ? '撮合时竞价榜内' : f.inPool === false ? '撮合时竞价榜外' : '竞价榜内外不可判')
-  parts.push(f.t1Active != null ? '昨日活跃 ' + f.t1Active + '/4' : '昨日活跃不可判')
-  parts.push(
-    f.ztBuyGe1Yi === true ? '涨停委买额≥1亿'
-      : f.ztBuyLt01Yi === true ? '涨停委买额<0.1亿'
-        : f.ztBuyGe1Yi === false && f.ztBuyLt01Yi === false ? '涨停委买额介于两者之间'
-          : '涨停委买额缺席',
-  )
-  parts.push(
-    f.rankTopQ === true ? '板内撮合涨幅排位前1/4'
-      : f.rankBottomQ === true ? '板内撮合涨幅排位后1/4'
-        : f.rankTopQ === false && f.rankBottomQ === false ? '板内撮合涨幅排位居中'
-          : '板内撮合涨幅排位不可判',
-  )
-  return parts.join('；')
-}
-// 锚档格：L{级} {中文名} {同档历史封板率}
-function alAnchorCell(r) {
-  const lv = r.structAnchorLevel
-  if (lv == null) return '<span title="' + esc(alAnchorAbsentTip(r)) + '">—</span>'
-  const rateTxt =
-    r.structAnchorRate != null ? ' ' + Math.round(r.structAnchorRate * 1000) / 10 + '%' : ''
-  return (
-    '<span title="' +
-    esc(alAnchorTip(r)) +
-    '">' +
-    esc('L' + lv + ' ' + (AL_ANCHOR_CN[lv] || '') + rateTxt) +
-    '</span>'
-  )
-}
 // 档位审计 ⚠（只披露不覆盖档位）：历史代=档位×形态方向；结构锚档代=禁令/偏移两档/移档证据不足
 function alChoiceAudit(r) {
   const isAnchored = r.structAnchorLevel != null || r.questionSetVersion === 'vA10'
@@ -279,15 +224,6 @@ function alMatches(row, f) {
   if (f.carry && (row.leaderCarryBase || '') !== f.carry) return false
   if (f.outcome && alOutcomeKey(row) !== f.outcome) return false
   if (f.source && !(row.selectionSources || []).includes(f.source)) return false
-  if (f.anchor && (f.anchor === 'absent' ? row.structAnchorLevel != null : String(row.structAnchorLevel) !== f.anchor)) return false
-  if (f.gap) {
-    const g = row.sealAnchorGap
-    const hit =
-      f.gap === 'absent' ? g == null
-        : f.gap === 'ge2' ? g != null && Math.abs(g) >= 2
-          : g != null && g === Number(f.gap)
-    if (!hit) return false
-  }
   if (f.q) {
     const q = f.q.toLowerCase()
     const hay = String(row.code || '') + String(row.name || '') + String(row.board || '')
@@ -360,8 +296,6 @@ function alClear() {
     source: '',
     shape: '',
     carry: '',
-    anchor: '',
-    gap: '',
     openKey: null,
     page: 1,
     mode: STATE.alUi.mode,
@@ -526,21 +460,6 @@ function alRenderBar() {
     alSel('来源', 'source', sources.map((v) => [v, AL_SOURCE_CN[v] || v])) +
     alSel('档位', 'choice', AL_CHOICE_OPTIONS) +
     alSel('形态', 'shape', Object.entries(AL_SHAPE_CN)) +
-    alSel('锚档', 'anchor', [
-      ['1', 'L1 极低'],
-      ['2', 'L2 低'],
-      ['3', 'L3 中'],
-      ['4', 'L4 高'],
-      ['5', 'L5 极高'],
-      ['absent', '缺席'],
-    ]) +
-    alSel('偏移', 'gap', [
-      ['0', '0'],
-      ['1', '+1'],
-      ['-1', '−1'],
-      ['ge2', '|≥2|'],
-      ['absent', '缺席'],
-    ]) +
     alSel('续板基础', 'carry', Object.entries(AL_CARRY_CN)) +
     alSel('催化', 'hard', Object.entries(AL_HARD_CN)) +
     alSel('结局', 'outcome', [
@@ -599,11 +518,11 @@ function alRenderRows() {
     th('竞价涨幅', 'pct') +
     th('开盘涨幅', 'open') +
     th('封板概率', 'prob') +
-    '<th>来源</th><th>档位</th><th>形态</th><th>锚档</th><th>偏移</th><th>续板基础</th><th>催化</th>' +
+    '<th>来源</th><th>档位</th><th>形态</th><th>续板基础</th><th>催化</th>' +
     '<th>题材深度</th><th>延续性</th><th title="事件/新闻/题材证据与监管风险徽章（昨收盘数据；悬停看明细）">事件</th><th>结局</th></tr>' +
     (pg.rows.length
       ? pg.rows.map((r) => alRowHtml(r, f)).join('')
-      : '<tr><td class="empty" colspan="19">无匹配竞价龙头（调整区间或筛选条件）</td></tr>')
+      : '<tr><td class="empty" colspan="17">无匹配竞价龙头（调整区间或筛选条件）</td></tr>')
   const ph = $('alPagerHost')
   if (ph) ph.innerHTML = alPager(pg.page, pg.total)
   regEnsureDates(
@@ -788,10 +707,6 @@ function alRowHtml(r, f) {
     shapeCell +
     shapeWarn +
     '</td><td>' +
-    alAnchorCell(r) +
-    '</td><td class="num">' +
-    alGapTxt(r.sealAnchorGap) +
-    '</td><td>' +
     carryCell +
     '</td><td>' +
     hardCell +
@@ -805,7 +720,7 @@ function alRowHtml(r, f) {
     '</td><td>' +
     outcome +
     '</td></tr>' +
-    (open ? '<tr class="lg-detail"><td colspan="19">' + alDetailHtml(r) + '</td></tr>' : '')
+    (open ? '<tr class="lg-detail"><td colspan="17">' + alDetailHtml(r) + '</td></tr>' : '')
   )
 }
 function alOpenRow() {
