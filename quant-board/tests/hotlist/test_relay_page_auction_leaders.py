@@ -120,13 +120,39 @@ def test_choice_cn_and_midpoints(html):
     assert front["high_ge65"] == 0.75 and front["mid_45_65"] == 0.55
     assert front["low_25_45"] == 0.35 and front["verylow_lt25"] == 0.125
     assert "AL_MIDPOINTS" in _fn(html, "alProb")
-    # 档位筛选：选项=名称+区间且标签互不重名（现行五档与旧四档同名不同刻度，旧档带后缀）
-    assert "alSel('档位', 'choice', AL_CHOICE_OPTIONS)" in _fn(html, "alRenderBar")
+    # 档位筛选=复选下拉（AL_CHOICE_DD_KEYS 生成，不散落拼接）；旧档四键
+    # 已退出候选项（行内徽章/概率加权仍消费 AL_CHOICE_CN/RANGE/MIDPOINTS）
+    assert "AL_CHOICE_DD_KEYS" in _fn(html, "alChoiceDDHtml")
     labels = re.findall(r"AL_CHOICE_CN\['([a-z0-9_]+)'\] \+ ' ' \+ AL_CHOICE_RANGE", html)
-    assert not labels, "档位选项须经 AL_CHOICE_OPTIONS 生成，不得散落拼接"
-    opts = html[html.index("const AL_CHOICE_OPTIONS = ["):]
-    opts = opts[: opts.index("\n])\n") + 4]
-    assert "（旧档）" in opts and "...AL_LEGACY_CHOICE_KEYS" in opts
+    assert not labels, "档位选项须经 AL_CHOICE_DD_KEYS 生成，不得散落拼接"
+    assert "（旧档）" not in html and "AL_LEGACY_CHOICE_KEYS" not in html, "旧档候选/后缀已删"
+    dd = re.search(r"const AL_CHOICE_DD_KEYS = \[([^\]]*)\]", html)
+    assert dd, "AL_CHOICE_DD_KEYS 常量必须在场"
+    for k in ("high_ge65", "mid_45_65", "low_25_45", "verylow_lt25"):
+        assert f"'{k}'" not in dd.group(1), f"旧档键 {k} 不在候选项"
+
+
+def test_choice_filter_multiselect_dd(html):
+    """档位筛选改复选（复刻试盘页 atDD 交互）：不勾=全部并集；-- 档披露
+    无档位行；choice 为数组（alMatches/alClear/core 初始）；外部点击收起；
+    弹层打开态 bar 不整体重建（防轮询吞弹层）。"""
+    bar = _fn(html, "alRenderBar")
+    assert 'id="alChoiceDD"' in bar, "档位复选下拉占位在册"
+    assert "alSel('档位'" not in bar, "单选 select 退役"
+    assert "STATE.alUi.choiceDDOpen) return" in bar, "弹层打开态不重建 bar"
+    assert "alChoiceDDMount()" in bar, "渲染后挂载下拉"
+    dd = _fn(html, "alChoiceDDHtml")
+    assert "AL_CHOICE_DD_KEYS.concat(['--'])" in dd, "候选=现行五档+证据不足+无档位档"
+    assert "alChoiceCnt()" in dd and "cnt[k] || 0" in dd, "候选项带计数"
+    assert "已选 " in dd and "全部" in dd, "按钮态=已选 N/全部"
+    matches = _fn(html, "alMatches")
+    assert "Array.isArray(f.choice) && f.choice.length" in matches, "choice 数组语义"
+    assert "k === '--' ? !ck : k === ck" in matches, "-- 档=无档位行"
+    assert "choice: []," in _fn(html, "alClear") and "choiceDDOpen: false" in _fn(html, "alClear")
+    assert "alUi: { q: '', board: '', choice: [], choiceDDOpen: false" in html, "core 初始结构数组化"
+    assert "alChoiceDDOutsideBound" in html, "外部点击收起防重复绑定"
+    assert "alChoicePick" in dd and "alRenderRows()" in _fn(html, "alChoicePick"), "勾选即过滤"
+    assert "alRenderBoards()" in _fn(html, "alChoicePick"), "板块分布计数随档位过滤联动"
 
 
 def test_status_bar_routing_and_nits(html):
@@ -152,14 +178,34 @@ def test_dragon_source_removed_vA4(html):
 
 
 def test_auction_column_count(html):
-    """竞价表 17 列：colspan 同步 17，旧列数不残留（防列数漂移）。"""
+    """竞价表 18 列：colspan 同步 18，旧列数不残留（防列数漂移）。"""
     head = _fn(html, "alRenderRows")
     assert "th('领涨'" not in head
-    assert 'colspan="17"' in head
-    assert 'colspan="19"' not in head and 'colspan="18"' not in head and 'colspan="16"' not in head
+    assert 'colspan="18"' in head
+    assert 'colspan="19"' not in head and 'colspan="17"' not in head and 'colspan="16"' not in head
     row = _fn(html, "alRowHtml")
-    assert 'colspan="17"' in row
-    assert 'colspan="19"' not in row and 'colspan="18"' not in row and 'colspan="16"' not in row
+    assert 'colspan="18"' in row
+    assert 'colspan="19"' not in row and 'colspan="17"' not in row and 'colspan="16"' not in row
+
+
+def test_accept_column_replicates_trial(html):
+    """承接列：参照竞价试盘页承接度字段复刻（同口径同源同色档）——
+    排序键与显示值同源（alAcceptOf）、缺值 null 后置；色档三档复刻
+    （10-30 且成交额>2000万 红／全程在池至 09:25 撮合黄／其他黑）。"""
+    head = _fn(html, "alRenderRows")
+    assert "th('承接', 'accept')" in head
+    body = _fn(html, "alRowHtml")
+    assert "alAcceptOf(r)" in body, "承接格与排序键同源（alAcceptOf）"
+    assert "与竞价试盘页承接度同口径同源" in body, "tooltip 披露口径来源"
+    acc = _fn(html, "alAcceptOf")
+    assert "Number(r.jjAmount)" in acc and "Number(r.maxAmount)" in acc
+    assert "m <= 0" in acc, "峰值额≤0 无效（防除零）"
+    cls = _fn(html, "alAcceptCls")
+    assert "v >= 10 && v <= 30" in cls and "20000000" in cls
+    assert "'09:25:00'" in cls, "在池至撮合黄档（endTime=09:25:00）"
+    sort = _fn(html, "alSorted")
+    assert "accept: (r) => alAcceptOf(r)" in sort, "排序键与显示值同源"
+    assert "st.key === 'accept'" in sort, "承接缺值排序 null 后置"
 
 
 def test_shape_and_carry_columns_filters_and_seal_audit(html):
@@ -252,15 +298,17 @@ def test_anchor_row_cells_absent(html):
 def test_source_column_and_filter_multisource(html):
     """多源选股（2026-11-30 用户裁决）：「来源」列=selectionSources 徽章
     （首位=主来源）；「来源」筛选；手动名单待打标行（status=pending）入表并显
-    待打标徽章；AL_SOURCE_CN 与读口注册表徽章同文案。"""
+    待打标徽章；展示文案精简（播/机），读口注册表徽章保持原文案（叙事语料
+    「入选来源」行不变）。"""
     head = _fn(html, "alRenderRows")
     assert "<th>来源</th>" in head
     bar = _fn(html, "alRenderBar")
     assert "alSel('来源', 'source'" in bar
     row = _fn(html, "alRowHtml")
     assert "alSourceBadges" in row and "待打标" in row
-    assert "manual_pick: '手动'" in html and "auction_push: '直播'" in html
-    assert "preopen_opportunity: '机会'" in html
+    assert "manual_pick: '手动'" in html and "auction_push: '播'" in html
+    assert "preopen_opportunity: '机'" in html
+    assert "auction_push: '直播'" not in html and "preopen_opportunity: '机会'" not in html
     assert "auction_trial_strength: '试盘强度'" in html
     assert "f.source" in _fn(html, "alMatches")
     assert "source: ''" in _fn(html, "alClear")
@@ -277,6 +325,18 @@ def test_source_column_and_filter_multisource(html):
     assert bb < html.index('id="atPickBar"') < html.index('</div>', bb), \
         "提交条内嵌底部条，随视图切换整条显隐"
     assert "auction-leaders/picks" in _fn(html, "atLoad"), "勾选态回读名单读口"
+
+
+def test_source_badge_short_labels(html):
+    """来源徽章文案精简（直播→播、机会→机）：仅展示层映射（试盘页
+    AT_SRC_CN 芯片/筛选标签 + 龙头页 AL_SOURCE_CN），筛选值/后端芯片保持
+    注册表徽章原文案，叙事语料措辞不变。"""
+    assert "const AT_SRC_CN = { '直播': '播', '机会': '机' }" in html
+    assert "esc(AT_SRC_CN[b] || b)" in _fn(html, "atRender"), "试盘页芯片展示精简"
+    assert "AT_SRC_CN[v] || v" in _fn(html, "atRenderSrcFilter"), "来源筛选标签精简"
+    assert "播＝09:15 竞价看龙头直播推送" in html and "机＝盘前机会早知道文章" in html, "tooltip 用精简标签保语义"
+    # 筛选值保持原文案（注册表徽章）：排序/过滤逻辑不随展示文案漂移
+    assert "['直播', '手动', '机会', '--']" in _fn(html, "atRenderSrcFilter")
 
 
 def test_trial_pick_column_and_submit(html):

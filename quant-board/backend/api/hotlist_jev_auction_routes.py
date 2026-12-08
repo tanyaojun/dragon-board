@@ -378,6 +378,8 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
     except Exception as exc:  # noqa: BLE001 — 补行读失败不阻断 labels 清单
         nf["pendingRowsError"] = f"{type(exc).__name__}: {exc}"
     # 试盘同源字段逐行对齐（labels 行与 roster 行同构；trial 行缺席=None，前端显 '-'）
+    # 承接列原料（jj_amount/max_amount/end_time）：与竞价试盘页承接度同口径同源，
+    # 色档判定在前端：10-30 且成交额>2000万 红／在池至撮合（end_time=09:25:00）黄
     for r in rows:
         tr0 = (trial_by_date.get(str(r.get("tradingDate") or "")) or {}).get(
             str(r.get("code") or "")[-6:])
@@ -385,6 +387,9 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
         r["pct0925"] = (tr0 or {}).get("pct0925")
         r["open0925Src"] = (tr0 or {}).get("open0925Src")
         r["lbState"] = (tr0 or {}).get("state")
+        r["jjAmount"] = (tr0 or {}).get("jj_amount")
+        r["maxAmount"] = (tr0 or {}).get("max_amount")
+        r["endTime"] = (tr0 or {}).get("end_time")
     rows.sort(key=lambda r: (str(r.get("tradingDate") or ""), str(r.get("board") or ""),
                              str(r.get("code") or "")), reverse=False)
     rows.sort(key=lambda r: str(r.get("tradingDate") or ""), reverse=True)

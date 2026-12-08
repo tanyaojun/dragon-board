@@ -21,22 +21,8 @@ const AL_CHOICE_RANGE = {
   low_8_15: '8-15%',
   vlow_lt8: '<8%',
 }
-// 旧四档键（历史代际档的封板档位；与现行五档同名不同刻度）
-const AL_LEGACY_CHOICE_KEYS = ['high_ge65', 'mid_45_65', 'low_25_45', 'verylow_lt25']
-// 档位筛选项：名称+区间，现行五档在前；旧四档带「旧档」后缀区分同名档
-const AL_CHOICE_OPTIONS = [
-  'vhigh_ge65', 'high_35_65', 'mid_15_35', 'low_8_15', 'vlow_lt8',
-  ...AL_LEGACY_CHOICE_KEYS,
-  'insufficient',
-].map((k) => [
-  k,
-  AL_CHOICE_RANGE[k]
-    ? AL_CHOICE_CN[k] +
-      ' ' +
-      AL_CHOICE_RANGE[k] +
-      (AL_LEGACY_CHOICE_KEYS.includes(k) ? '（旧档）' : '')
-    : AL_CHOICE_CN[k],
-])
+// 旧档筛选项退役（旧四档键不再入选；行内徽章/概率加权仍消费 CN/RANGE/MIDPOINTS）
+const AL_CHOICE_DD_KEYS = ['vhigh_ge65', 'high_35_65', 'mid_15_35', 'low_8_15', 'vlow_lt8', 'insufficient']
 const AL_HARD_CN = {
   hard_fact: '硬催化',
   sector_story: '板块叙事',
@@ -111,10 +97,11 @@ const AL_CARRY_BADGE = {
 }
 const AL_MIDPOINTS = { vhigh_ge65: 0.789, high_35_65: 0.375, mid_15_35: 0.28, low_8_15: 0.095, vlow_lt8: 0.049, high_ge65: 0.75, mid_45_65: 0.55, low_25_45: 0.35, verylow_lt25: 0.125 }
 // 选股源徽章（多源选股：selectionSources 首位=主来源；历史档源殿后）
+// 展示文案精简（播/机）；读口注册表徽章保持原文案（语料不变）
 const AL_SOURCE_CN = {
   manual_pick: '手动',
-  auction_push: '直播',
-  preopen_opportunity: '机会',
+  auction_push: '播',
+  preopen_opportunity: '机',
   tomorrow_topic: '明',
   auction_trial_strength: '试盘强度',
   jiuyan_dragon_t1: '龙序',
@@ -162,6 +149,22 @@ function alRows() {
 }
 function alKey(r) {
   return (r.tradingDate || '') + ':' + (r.code || '')
+}
+// 承接＝竞价成交额÷峰值额×100%（与竞价试盘页承接度同口径同源：jjAmount/maxAmount）
+// 色档：10-30 且竞价成交额>2000万 红／全程在池至 09:25 撮合（endTime）黄／其他黑
+function alAcceptOf(r) {
+  const a = Number(r.jjAmount), m = Number(r.maxAmount)
+  if (!isFinite(a) || !isFinite(m) || m <= 0) return null
+  return a / m * 100
+}
+function alAcceptCls(v, r) {
+  if (v == null) return ''
+  if (v >= 10 && v <= 30 && isFinite(Number(r.jjAmount)) && Number(r.jjAmount) > 20000000) return 'kpl-up'
+  if (String(r.endTime || '') === '09:25:00') return 'at-accept-inpool'
+  return ''
+}
+function alAcceptTxt(v) {
+  return v == null ? '-' : kfmtNum(v) + '%'
 }
 function alProb(row) {
   const p = row.probabilities || {}
@@ -218,7 +221,10 @@ function alOutcomeKey(row) {
 }
 function alMatches(row, f) {
   if (f.board && (row.board || '未归属') !== f.board) return false
-  if (f.choice && (row.choice || '') !== f.choice) return false
+  if (Array.isArray(f.choice) && f.choice.length) {
+    const ck = row.choice || ''
+    if (!f.choice.some((k) => (k === '--' ? !ck : k === ck))) return false
+  }
   if (f.hard && (row.leaderCatalystHardness || '') !== f.hard) return false
   if (f.shape && (row.auctionProcessShape || '') !== f.shape) return false
   if (f.carry && (row.leaderCarryBase || '') !== f.carry) return false
@@ -244,11 +250,12 @@ function alSorted(list) {
     pct: (r) =>
       r.pct0915 != null ? r.pct0915 : r.realtimePct != null ? r.realtimePct : -999,
     open: (r) => (r.pct0925 != null ? r.pct0925 : r.auctionPct == null ? -999 : r.auctionPct),
+    accept: (r) => alAcceptOf(r),
     lb: (r) => r.lbState || '',
     prob: (r) => alProb(r).val,
   }
   if (!kv[st.key]) return list
-  const nullLast = st.key === 'prob'
+  const nullLast = st.key === 'prob' || st.key === 'accept'
   return list.slice().sort((a, b) => {
     const va = kv[st.key](a),
       vb = kv[st.key](b)
@@ -290,7 +297,8 @@ function alClear() {
   STATE.alUi = {
     q: '',
     board: '',
-    choice: '',
+    choice: [],
+    choiceDDOpen: false,
     outcome: '',
     hard: '',
     source: '',
@@ -434,11 +442,87 @@ function alSel(label, key, opts) {
     '</select>'
   )
 }
+// 档位多选下拉（复刻试盘页 atDD 交互：不勾=全部并集；弹层复选+计数；
+// 渲染签名跳过防轮询重建打断弹层）
+function alChoiceCnt() {
+  const cnt = {}
+  for (const r of alRows()) {
+    const k = r.choice || '--'
+    cnt[k] = (cnt[k] || 0) + 1
+  }
+  return cnt
+}
+function alChoiceDDHtml() {
+  const f = STATE.alUi
+  const sel = f.choice
+  const cnt = alChoiceCnt()
+  const items = AL_CHOICE_DD_KEYS.concat(['--'])
+    .map((k) => {
+      const label =
+        k === '--'
+          ? '--（无档位）'
+          : AL_CHOICE_CN[k] + ' ' + (AL_CHOICE_RANGE[k] || '')
+      return (
+        '<label class="at-dd-item"><input type="checkbox" ' +
+        (sel.includes(k) ? 'checked' : '') +
+        ' onchange="alChoicePick(\'' +
+        k +
+        '\', this.checked)">' +
+        esc(label) +
+        '<span class="at-dd-cnt kpl-uni">' +
+        (cnt[k] || 0) +
+        '</span></label>'
+      )
+    })
+    .join('')
+  const btn =
+    '<button type="button" class="at-dd-btn' +
+    (sel.length ? ' on' : '') +
+    '" onclick="alChoiceDDToggle(event)">档位' +
+    (sel.length ? ' · 已选 ' + sel.length : ' · 全部') +
+    ' ▾</button>'
+  return btn + '<div class="at-dd-menu' + (f.choiceDDOpen ? ' open' : '') + '">' + items + '</div>'
+}
+function alChoiceDDMount() {
+  const el = $('alChoiceDD')
+  if (!el) return
+  const html = alChoiceDDHtml()
+  if (el.dataset.h !== html) {
+    el.dataset.h = html
+    el.innerHTML = html
+  }
+}
+function alChoiceDDToggle(e) {
+  if (e) e.stopPropagation()
+  STATE.alUi.choiceDDOpen = !STATE.alUi.choiceDDOpen
+  alChoiceDDMount()
+}
+function alChoicePick(k, on) {
+  const s = new Set(STATE.alUi.choice)
+  if (on) s.add(k)
+  else s.delete(k)
+  STATE.alUi.choice = [...s]
+  STATE.alUi.page = 1
+  alChoiceDDMount() // 只重绘下拉（按钮态/计数），不整 bar 重建打断弹层
+  alRenderBoards() // 板块分布计数随档位过滤联动
+  alRenderRows()
+}
+if (!window.alChoiceDDOutsideBound) {
+  window.alChoiceDDOutsideBound = true
+  document.addEventListener('click', (e) => {
+    if (e.target.closest && e.target.closest('#alChoiceDD')) return
+    if (STATE.alUi.choiceDDOpen) {
+      STATE.alUi.choiceDDOpen = false
+      alChoiceDDMount()
+    }
+  })
+}
 function alRenderBar() {
   const bar = $('alFilterBar')
   if (!bar) return
   const ae = document.activeElement
   if (ae && bar.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'SELECT')) return
+  if (STATE.alUi.choiceDDOpen) return // 弹层打开态不整 bar 重建（防轮询吞弹层）
   const rows = alRows()
   if (!rows.length) {
     bar.innerHTML = ''
@@ -458,7 +542,7 @@ function alRenderBar() {
     '" oninput="alQ(this.value)">' +
     alSel('板块', 'board', boards) +
     alSel('来源', 'source', sources.map((v) => [v, AL_SOURCE_CN[v] || v])) +
-    alSel('档位', 'choice', AL_CHOICE_OPTIONS) +
+    '<span class="at-dd" id="alChoiceDD"></span>' +
     alSel('形态', 'shape', Object.entries(AL_SHAPE_CN)) +
     alSel('续板基础', 'carry', Object.entries(AL_CARRY_CN)) +
     alSel('催化', 'hard', Object.entries(AL_HARD_CN)) +
@@ -469,6 +553,7 @@ function alRenderBar() {
     ]) +
     '<button onclick="alClear()">清除筛选</button>' +
     '<span id="alPagerHost" style="margin-left:auto;display:inline-flex;align-items:center;gap:10px"></span>'
+  alChoiceDDMount()
 }
 
 function alRenderRows() {
@@ -517,12 +602,14 @@ function alRenderRows() {
     th('连板', 'lb') +
     th('竞价涨幅', 'pct') +
     th('开盘涨幅', 'open') +
+    th('承接', 'accept') +
     th('封板概率', 'prob') +
     '<th>来源</th><th>档位</th><th>形态</th><th>续板基础</th><th>催化</th>' +
+    '<th>档位</th><th>形态</th><th>续板基础</th><th>催化</th>' +
     '<th>题材深度</th><th>延续性</th><th title="事件/新闻/题材证据与监管风险徽章（昨收盘数据；悬停看明细）">事件</th><th>结局</th></tr>' +
     (pg.rows.length
       ? pg.rows.map((r) => alRowHtml(r, f)).join('')
-      : '<tr><td class="empty" colspan="17">无匹配竞价龙头（调整区间或筛选条件）</td></tr>')
+      : '<tr><td class="empty" colspan="18">无匹配竞价龙头（调整区间或筛选条件）</td></tr>')
   const ph = $('alPagerHost')
   if (ph) ph.innerHTML = alPager(pg.page, pg.total)
   regEnsureDates(
@@ -641,6 +728,12 @@ function alRowHtml(r, f) {
           ? '；来源：序列末帧观测'
           : ''
   const openTxt = alPctTxt(r.pct0925 != null ? r.pct0925 : r.auctionPct)
+  // 承接＝竞价成交额÷峰值额×100%（试盘行原料缺位显 -；可超 100%）
+  const accV = alAcceptOf(r)
+  const accTxt = alAcceptTxt(accV)
+  const accTip =
+    '承接＝竞价成交额÷峰值额×100%（与竞价试盘页承接度同口径同源；可超 100%）；' +
+    '无数据显 -。色档：10-30 且竞价成交额>2000万 红／全程在池至 09:25 撮合黄／其他黑。'
   const lbTxt = r.lbState || '-'
   const evid = evidenceCellHtml(r, (r.corpusState || {}).prevDate) // 监管徽章=T−1 收盘档
   const dkey = js(r.tradingDate || '')
@@ -695,6 +788,13 @@ function alRowHtml(r, f) {
     '）">' +
     openTxt +
     '</td>' +
+    '<td class="num ' +
+    alAcceptCls(accV, r) +
+    '" title="' +
+    esc(accTip) +
+    '">' +
+    accTxt +
+    '</td>' +
     '<td class="num" title="封板概率＝模型档位概率加权换算"><b>' +
     p.text +
     '</b></td>' +
@@ -720,7 +820,7 @@ function alRowHtml(r, f) {
     '</td><td>' +
     outcome +
     '</td></tr>' +
-    (open ? '<tr class="lg-detail"><td colspan="17">' + alDetailHtml(r) + '</td></tr>' : '')
+    (open ? '<tr class="lg-detail"><td colspan="18">' + alDetailHtml(r) + '</td></tr>' : '')
   )
 }
 function alOpenRow() {

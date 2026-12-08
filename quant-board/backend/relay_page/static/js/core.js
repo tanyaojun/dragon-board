@@ -81,7 +81,7 @@ const STATE = { series: [], day: null, slots: [], rawSlots: [], eod: null, label
   tlSort: { key: 'date', dir: -1 },
   tlNarr: {},           // code→{narrative,questionsRaw} 懒拉缓存（null=请求中）
   alData: { loading: false, error: null, doc: null, rows: [] },
-  alUi: { q: '', board: '', choice: '', outcome: '', hard: '', source: '', shape: '', carry: '',
+  alUi: { q: '', board: '', choice: [], choiceDDOpen: false, outcome: '', hard: '', source: '', shape: '', carry: '',
           openKey: null, page: 1, mode: 'detail', q1: '', q2: '' },
   alSort: { key: 'prob', dir: -1 },
   alNarr: {},
