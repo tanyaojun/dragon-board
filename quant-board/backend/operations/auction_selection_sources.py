@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""竞价龙头选股源注册表（手动/直播/机会/明天四源；多源选股预登记 2026-11-30 +
+"""竞价龙头选股源注册表（手动/直播/机会/明天/首板五源；多源选股预登记 2026-11-30 +
 明天炒什么源与 MBL 门禁预登记 2026-12-03）。
 
-新增第 4/5/6 源 = 新增一个 provider 函数 + 一条 ``register(SelectionSource(...))``
-登记，注册表之外零改动（人群并集/主来源/前端徽章自动随登记生效）。
+新增源 = 新增一个 provider 函数 + 一条 ``register(SelectionSource(...))``
+登记，注册表之外零改动（人群并集/主来源/试盘池门禁自动随登记生效；前端徽章
+需在两页映射表登记）。
 
 源合同：
 - ``id`` 全局唯一且与历史档 ``selectionSources`` 取值同语义（不可复用退役 id）；
@@ -25,6 +26,7 @@ picks 日档 `hotlist_jev_auction_leader_picks`（手动源人群）：``_id=dat
 """
 from __future__ import annotations
 
+import math
 import re
 import time
 from dataclasses import dataclass
@@ -38,11 +40,15 @@ SOURCE_MANUAL = "manual_pick"           # 手动（用户勾选，徽章「手�
 SOURCE_PUSH = "auction_push"            # 直播（KPL 09:15 竞价看龙头推送，徽章「直播」）
 SOURCE_OPPORTUNITY = "preopen_opportunity"  # 机会（盘前机会早知道，徽章「机会」）
 SOURCE_TOMORROW = "tomorrow_topic"      # 明天（KPL 热点话题「明天炒什么」，徽章「明」）
+SOURCE_FIRST_BOARD = "zt_first_board"  # 首板（韭研涨停分组未标身位股，徽章「首」）
 # 历史档源（不再产出新人群；锚桶/前端徽章/叙事桥读取用）
 SOURCE_TRIAL_STRENGTH = "auction_trial_strength"
 SOURCE_JIUYAN_DRAGON = "jiuyan_dragon_t1"
 
 PICKS_COLLECTION = "hotlist_jev_auction_leader_picks"
+COLLECTION_JIUYAN_ACTION = "jiuyan_action"
+# 韭研涨停分组的「新股」组：上市初期无涨跌幅限制，不是涨停板
+JIUYAN_FIELD_NEW_STOCK = "新股"
 
 
 @dataclass(frozen=True)
@@ -51,9 +57,9 @@ class SelectionSource:
     badge: str
     kind: str   # "auto" 晨跑自动并入 | "manual" 仅用户操作写入
     collect: Callable[[Any, str, dict, set | None], tuple[list[dict], dict]]
-    # MBL 池门禁：True = 入选股须当日 MBL 竞价池（kpl_mbl_series 帧 ∪ 09:26 冻结档）
-    # 入池过才投喂 jev（中途掉池不豁免）；手动源豁免。新源默认 False，开启需用户裁决
-    # （AGENTS 红线：每加一道门控须依据或裁决）。
+    # 试盘池门禁：True = 入选股须「进入过」当日试盘池（试盘冻结档派生行 ∪ 竞价
+    # 序列在库观测派生行）才投喂 jev（中途掉池不豁免）；手动源豁免。新源默认
+    # False，开启需用户裁决。
     mbl_gated: bool = False
 
 
@@ -323,6 +329,162 @@ def _collect_tomorrow(db: Any, date: str, ctx: dict,
     return rows, state
 
 
+def _text(v: Any) -> str | None:
+    """文本列：去首尾空白，空串 → None（缺席不伪造）。"""
+    return str(v or "").strip() or None
+
+
+def _finite_num(v: Any) -> float | None:
+    """数值列：有限数值原样，其余（空串/None/非数值）→ None（缺席不伪造 0）。"""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _collect_first_board(db: Any, date: str, ctx: dict,
+                         codes: set[str] | None) -> tuple[list[dict], dict]:
+    """首板源：T−1 韭研涨停分组内未标身位（num 空）的封板股（纯库读；回封复核读
+    本地通达信日线，本机无该股日线文件时按既有回退走线上行情）。
+
+    语料 = jiuyan_action {T−1}:final（收盘定格的涨停题材分组名单）。人群 =
+    分组内 num 为空（韭研首板口径：首板不标「N天M板」）且非「新股」分组，再过
+    触板二分（单一事实源 jiuyan_board_info：韭研 final 是盘中曾触板名单，含炸板）：
+    - 当日炸板未回封（炸板池命中且日线未证实尾盘回封）→ 剔除（zhabanExcludedN）；
+      炸板池命中但收盘回封 → 保留并标 resealed；
+    - num 空但前一日封板（韭研漏标连板）→ 剔除（unmarkedExcludedN）。
+    炸板池缺席 → 二分不可用，本源整批缺席（不投喂未剔除炸板的名单）。
+    检查不可用的结构化披露（人群不变）：unmarkedCheck = 漏标连板检查不可用的原因
+    （prev_day_unresolved / prev_jiuyan_final_missing / prev_ths_pool_missing）；
+    resealCheck = local_bars_stale（本地日线末棒早于 T−1，回封复核不可用，
+    炸板池命中股维持炸板判定）；degradedN = 档级降级条数（个股缺 action_info
+    时 num 落空，与真首板不可区分）。
+    boardHint = 首现分组名（同股多分组取首现，与板籍 T−1 涨停分组同口径）；
+    payload = {board, boards[], time(HH:MM:SS), price, fieldCount, resealed?}
+    （空列不出键）；行序 = 涨停时间升序（缺失垫后）。
+    """
+    from backend.operations.jev_label_jiuyan import (
+        SLOT_FINAL, bars_source_provenance, jiuyan_board_info)
+    prev_day = _prev_day_for_window(db, date, ctx)
+    state: dict = {"state": "absent", "prevDay": prev_day, "stockN": 0,
+                   "numMarkedN": 0, "firstBoardN": 0, "newStockSkippedN": 0,
+                   "infoMissingN": 0, "zhabanExcludedN": 0, "resealedKeptN": 0,
+                   "unmarkedExcludedN": 0, "degradedN": 0, "rowN": 0}
+    try:
+        doc = db[COLLECTION_JIUYAN_ACTION].find_one(
+            {"_id": f"{prev_day}:{SLOT_FINAL}"},
+            {"fields.name": 1, "fields.count": 1, "fields.stocks.code": 1,
+             "fields.stocks.name": 1, "fields.stocks.time": 1,
+             "fields.stocks.price": 1, "quality.degradedSources": 1})
+    except Exception as exc:  # noqa: BLE001 — 读失败留痕不阻断其余源
+        state.update({"state": f"read_failed:{type(exc).__name__}",
+                      "detail": str(exc)[:160]})
+        return [], state
+    if doc is None:
+        state["reason"] = "no_prev_jiuyan_final"
+        return [], state
+    state["degradedN"] = len(((doc.get("quality") or {}).get("degradedSources")) or [])
+    stocks: dict[str, dict] = {}
+    for f in doc.get("fields") or []:
+        fname = _text(f.get("name"))
+        fcount = _finite_num(f.get("count"))
+        for s in f.get("stocks") or []:
+            c6 = str(s.get("code") or "")[-6:]
+            if not (c6.isdigit() and fname):
+                continue
+            st = stocks.setdefault(c6, {"name": None, "time": None, "price": None,
+                                        "board": None, "fieldCount": None,
+                                        "boards": []})
+            if not st["boards"]:   # 首现分组：名称/涨停时间/价/分组随首现
+                st.update({"name": _text(s.get("name")),
+                           "time": _text(s.get("time")),
+                           "price": _finite_num(s.get("price")),
+                           "board": fname, "fieldCount": fcount})
+            if fname not in st["boards"]:
+                st["boards"].append(fname)
+    state["stockN"] = len(stocks)
+    if not stocks:
+        state["reason"] = "prev_jiuyan_final_empty"
+        return [], state
+    try:
+        info, bmeta = jiuyan_board_info(db, prev_day)
+    except Exception as exc:  # noqa: BLE001 — 二分读失败留痕不阻断其余源
+        state.update({"state": f"collect_failed:{type(exc).__name__}",
+                      "detail": str(exc)[:160]})
+        return [], state
+    ths_found = bool(bmeta.get("thsPoolFound"))
+    if bmeta.get("thsZhabanTotal") is not None:
+        state["thsZhabanN"] = bmeta["thsZhabanTotal"]
+    if bmeta.get("prevPoolFound") is False:
+        state["unmarkedCheck"] = "prev_day_unresolved"       # 前一交易日不可解析
+    elif bmeta.get("prevThsPoolFound") is False:
+        state["unmarkedCheck"] = "prev_ths_pool_missing"     # 前一日炸板池缺席
+    elif bmeta.get("prevJiuyanFinalFound") is False:
+        state["unmarkedCheck"] = "prev_jiuyan_final_missing"  # 前一日韭研名单缺席
+    keyed: list[tuple[tuple[str, str], dict]] = []
+    for c6, s in stocks.items():
+        i = info.get(c6)
+        if i is None:
+            state["infoMissingN"] += 1   # 名单与二分读不一致（档被重采覆写）：不可判不入人群
+            continue
+        if i.get("boards") is not None:
+            state["numMarkedN"] += 1
+            continue
+        state["firstBoardN"] += 1
+        if s["board"] == JIUYAN_FIELD_NEW_STOCK:
+            state["newStockSkippedN"] += 1
+            continue
+        if not ths_found:
+            continue
+        if i.get("zhaban"):
+            state["zhabanExcludedN"] += 1
+            continue
+        if i.get("boardUnmarked"):
+            state["unmarkedExcludedN"] += 1
+            continue
+        if i.get("zhabanResealed"):
+            state["resealedKeptN"] += 1
+        if codes is not None and c6 not in codes:
+            continue
+        payload: dict[str, Any] = {"board": s["board"], "boards": list(s["boards"]),
+                                   "time": s["time"], "price": s["price"],
+                                   "fieldCount": s["fieldCount"]}
+        if i.get("zhabanResealed"):
+            payload["resealed"] = True
+        payload = {k: v for k, v in payload.items() if v is not None}
+        keyed.append(((s["time"] or "99:99:99", c6),
+                      {"code": c6, "name": s["name"], "boardHint": s["board"],
+                       "payload": payload, "last_amount": None}))
+    keyed.sort(key=lambda kv: kv[0])
+    rows = [r for _k, r in keyed]
+    if state["zhabanExcludedN"]:
+        try:
+            last_bar = (bars_source_provenance() or {}).get("localLastBar")
+        except Exception:  # noqa: BLE001 — 溯源读失败不影响人群
+            last_bar = None
+        if last_bar is not None and last_bar < prev_day:
+            state["resealCheck"] = "local_bars_stale"   # 回封复核不可用，维持炸板判定
+    kept_n = (state["firstBoardN"] - state["newStockSkippedN"]
+              - state["zhabanExcludedN"] - state["unmarkedExcludedN"])
+    if rows:
+        state["state"] = "ok"
+    elif state["infoMissingN"] and not state["firstBoardN"]:
+        state["reason"] = "board_info_missing"   # 名单与二分读不一致，首板不可判
+    elif not state["firstBoardN"]:
+        state["reason"] = "no_first_board"
+    elif not ths_found:
+        state["reason"] = "ths_zhaban_pool_missing"
+    elif not kept_n:
+        state["reason"] = ("first_board_all_zhaban" if state["zhabanExcludedN"]
+                           and not state["unmarkedExcludedN"]
+                           else "first_board_all_excluded")
+    else:
+        state["reason"] = "no_rows_for_codes"
+    state["rowN"] = len(rows)
+    return rows, state
+
+
 def _stock_name_index(db: Any) -> tuple[dict[str, str], int, str]:
     """韭研股名字典 → {name: code6}（同名多码的名字剔除，返回歧义名数）。
 
@@ -425,7 +587,7 @@ def _prev_day_for_window(db: Any, date: str, ctx: dict) -> str:
         return str(pd[-1])
     try:
         from backend.analysis.hotlist.jev_driver_ammo import DEFAULT_DATASET_ID
-        from backend.operations.theme_leader_baseline import trading_dates_before
+        from backend.operations.jev_label_jiuyan import trading_dates_before
         prev = trading_dates_before(db, date, 1, DEFAULT_DATASET_ID)
         if prev:
             return str(prev[-1])
@@ -499,10 +661,12 @@ register(SelectionSource(id=SOURCE_OPPORTUNITY, badge="机会", kind="auto",
                          collect=_collect_opportunity, mbl_gated=True))
 register(SelectionSource(id=SOURCE_TOMORROW, badge="明", kind="auto",
                          collect=_collect_tomorrow, mbl_gated=True))
+register(SelectionSource(id=SOURCE_FIRST_BOARD, badge="首", kind="auto",
+                         collect=_collect_first_board, mbl_gated=True))
 
 
 def gated_source_ids() -> frozenset[str]:
-    """受 MBL 门禁的登记源（门禁实现统一读此，不硬编码源 id）。"""
+    """受试盘池门禁的登记源（门禁实现统一读此，不硬编码源 id）。"""
     return frozenset(s.id for s in _REGISTRY if s.mbl_gated)
 
 
@@ -592,7 +756,7 @@ def remove_picks(db: Any, date: str, codes: set[str]) -> dict:
 def source_chips(db: Any, date: str, codes: list[str] | set[str]) -> dict[str, list[str]]:
     """试盘页来源芯片：{code(6位): [badge 徽章文案按登记序]}（纯库读并集）。
 
-    注册表 auto 源逐源 collect 命中（直播/机会/明天）；手动 = picks 命中。
+    注册表 auto 源逐源 collect 命中（直播/机会/明天/首板）；手动 = picks 命中。
     仅徽章展示用，不参与人群计算。"""
     want = {str(c)[-6:] for c in codes or []}
     if not want:

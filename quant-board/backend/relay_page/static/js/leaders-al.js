@@ -103,6 +103,7 @@ const AL_SOURCE_CN = {
   auction_push: '播',
   preopen_opportunity: '机',
   tomorrow_topic: '明',
+  zt_first_board: '首',
   auction_trial_strength: '试盘强度',
   jiuyan_dragon_t1: '龙序',
 }
@@ -111,6 +112,7 @@ const AL_SOURCE_BADGE = {
   auction_push: 'b-blue',
   preopen_opportunity: 'b-amber',
   tomorrow_topic: 'b-teal',
+  zt_first_board: 'b-orange',
   auction_trial_strength: 'b-gray',
   jiuyan_dragon_t1: 'b-gray',
 }
@@ -153,7 +155,9 @@ function alKey(r) {
 // 承接＝竞价成交额÷峰值额×100%（与竞价试盘页承接度同口径同源：jjAmount/maxAmount）
 // 色档：10-30 且竞价成交额>2000万 红／全程在池至 09:25 撮合（endTime）黄／其他黑
 function alAcceptOf(r) {
-  const a = Number(r.jjAmount), m = Number(r.maxAmount)
+  // 原料缺位（null/空串）按缺失处理，不转 0
+  const a = r.jjAmount == null || r.jjAmount === '' ? NaN : Number(r.jjAmount)
+  const m = r.maxAmount == null || r.maxAmount === '' ? NaN : Number(r.maxAmount)
   if (!isFinite(a) || !isFinite(m) || m <= 0) return null
   return a / m * 100
 }
@@ -604,7 +608,7 @@ function alRenderRows() {
     th('开盘涨幅', 'open') +
     th('承接', 'accept') +
     th('封板概率', 'prob') +
-    '<th>来源</th><th>档位</th><th>形态</th><th>续板基础</th><th>催化</th>' +
+    '<th title="选股源命中（主来源在前；播＝09:15 竞价看龙头直播推送；手动＝已勾选；机＝盘前机会早知道文章；明＝KPL 热点话题「明天炒什么」；首＝昨日涨停首板）">来源</th>' +
     '<th>档位</th><th>形态</th><th>续板基础</th><th>催化</th>' +
     '<th>题材深度</th><th>延续性</th><th title="事件/新闻/题材证据与监管风险徽章（昨收盘数据；悬停看明细）">事件</th><th>结局</th></tr>' +
     (pg.rows.length

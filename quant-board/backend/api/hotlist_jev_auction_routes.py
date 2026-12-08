@@ -564,7 +564,7 @@ def _pick_today() -> str:
 
 @router.get("/auction-leaders/picks")
 def get_auction_leader_picks(date: str) -> dict[str, Any]:
-    """手动选股名单读口（试盘页勾选态供数）：picks + 来源芯片（手动/直播/机会
+    """手动选股名单读口（试盘页勾选态供数）：picks + 来源芯片（手动/直播/机会/明天/首板
     并集徽章，登记序，覆盖试盘宇宙+名单）。date=YYYY-MM-DD 必填（缺档 → 空名单
     不伪装；试盘读失败 → trialReadError 留痕，芯片如实缩水）。"""
     try:

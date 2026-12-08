@@ -647,7 +647,7 @@ function atRenderSrcFilter(){
   const vals = Object.keys(cnt).sort((a, b) => (order.indexOf(a) + 99) - (order.indexOf(b) + 99) || a.localeCompare(b, 'zh'));
   if (AT.srcSel.length) AT.srcSel = AT.srcSel.filter(v => vals.includes(v));   // 换日后已无该来源时剔除
   const opts = vals.map(v => ({v, label: v === '--' ? '--（无来源）' : (AT_SRC_CN[v] || v), cnt: cnt[v] || 0,
-                              title: '竞价龙头选股源命中（播＝09:15 竞价看龙头直播推送；手动＝已勾选；机＝盘前机会早知道文章）'}));
+                              title: '竞价龙头选股源命中（播＝09:15 竞价看龙头直播推送；手动＝已勾选；机＝盘前机会早知道文章；明＝KPL 热点话题「明天炒什么」；首＝昨日涨停首板）'}));
   atDDMount('src', 'atSrcDD', '来源', opts, AT.srcSel, false);
 }
 // 来源徽章显示精简映射：筛选值/后端芯片保持注册表徽章原文案（语料与读口不变），仅展示层缩短
@@ -958,7 +958,7 @@ function atRender(){
     + lbThSort('昨涨幅', 'prePctN', AT.stockSort, 'atStockSortBy')
     + lbThSort('流通值', 'floatN', AT.stockSort, 'atStockSortBy')
     + lbThSort('KPL题材', 'bk', AT.stockSort, 'atStockSortBy')
-    + '<th title="竞价龙头选股源命中（播＝09:15 竞价看龙头直播推送；手动＝已勾选；机＝盘前机会早知道文章）">来源</th>'
+    + '<th title="竞价龙头选股源命中（播＝09:15 竞价看龙头直播推送；手动＝已勾选；机＝盘前机会早知道文章；明＝KPL 热点话题「明天炒什么」；首＝昨日涨停首板）">来源</th>'
     + '</tr></thead><tbody>';
   const pickDiff = atPicksDiff();
   const pickBar = $('atPickBar');
@@ -974,7 +974,7 @@ function atRender(){
       : '名称无数据。';
     const picked = !!(AT.picks || {})[r.code6];
     const chips = (AT.sourceChips || {})[r.code6] || [];
-    const chipCls = { '手动': 'b-purple', '直播': 'b-blue', '机会': 'b-amber', '明': 'b-teal' };
+    const chipCls = { '手动': 'b-purple', '直播': 'b-blue', '机会': 'b-amber', '明': 'b-teal', '首': 'b-orange' };
     const chipHtml = chips.length
       ? chips.map(b => `<span class="badge ${chipCls[b] || 'b-gray'}">${esc(AT_SRC_CN[b] || b)}</span>`).join(' ')
       : '<span style="color:var(--muted2)">--</span>';

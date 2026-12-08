@@ -6,7 +6,7 @@
 - 池定义 = 当日试盘池「进入过」：kpl_auction_trial_frozen 试盘冻结档派生行
   ∪ 竞价序列在库观测派生行（derive_trial_rows_from_series 纯库读，冻结档
   未落库时覆盖 09:25 run 时点）；两源成员并集，进过即算。
-- 受门禁源（auction_selection_sources.gated_source_ids：直播/机会/明天）入选股
+- 受门禁源（auction_selection_sources.gated_source_ids：直播/机会/明天/首板）入选股
   不在池内 → 剔除不投喂（结构化披露 excluded）；含手动源 → 降为仅手动保留
   （droppedSources 披露）；手动源豁免。
 - 池不可得（冻结档缺席且序列观测为空）→ state="unverifiable"：受门禁源整批

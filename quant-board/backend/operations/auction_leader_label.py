@@ -1428,7 +1428,8 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     population_rows: list[dict] = []
     rows: list[dict] = []
     source_states: dict = {}
-    reg_ctx = {"trial_rows": trial_rows, "dry_run": dry_run}
+    reg_ctx = {"trial_rows": trial_rows, "dry_run": dry_run,
+               "prev_dates": prev_dates}
     if frozen_doc is not None:
         frozen_rows = [dict(r) for r in (frozen_doc.get("rows") or [])]
         selection = {**(frozen_doc.get("selection") or {}),
@@ -1617,7 +1618,7 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     except Exception as exc:  # noqa: BLE001 — 投影失败不阻断（raw 值照旧+留痕）
         lanes["bidTrioState"] = {"state": f"trio_failed:{type(exc).__name__}"}
     # ── 试盘池门禁（2026-12-04 二次裁决，覆盖 12-03 初版 MBL 池口径）：
-    # 直播/机会/明天源入选股须进入过当日试盘池（试盘冻结档 ∪ 序列在库观测
+    # 受门禁源（直播/机会/明天/首板）入选股须进入过当日试盘池（试盘冻结档 ∪ 序列在库观测
     # 派生行）才投喂；手动源豁免。冻结命中全日跑不重判（冻结档=门禁后快照）；
     # 现算人群统一过门。
     if frozen_doc is None:

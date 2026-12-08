@@ -108,6 +108,7 @@ def test_board_info_bisect_and_unmarked():
                   today_failed=["600004"], prev_failed=["600001"]), "2026-10-09")
     assert meta == {"jiuyanFinalFound": True, "prevPoolFound": True,
                     "thsPoolFound": True, "prevThsPoolFound": True, "thsZhabanTotal": 1,
+                    "prevJiuyanFinalFound": True,
                     "jiuyanSlot": "final", "middayFallbackUsed": False,
                     "sourceFetchedAt": "None"}
     assert "boardUnmarked" not in info["600001"]  # 昨日炸板股今日涨停=首板，不误标
@@ -167,8 +168,27 @@ def test_board_info_prev_ths_missing_keeps_today_bisect():
     }
     info, meta = jiuyan_board_info(cols, "2026-10-09")
     assert meta["thsPoolFound"] is True and meta["prevThsPoolFound"] is False
+    assert meta["prevJiuyanFinalFound"] is True
     assert info["600004"]["zhaban"] is True
     assert "boardUnmarked" not in info["600001"]  # prev_sealed 不可信 → 不标
+
+
+def test_board_info_prev_final_missing_flags_meta():
+    """仅前一交易日韭研 final 缺席（昨日轴与昨日炸板池在场）：昨日触板名单缺席 →
+    boardUnmarked 不可判；meta.prevJiuyanFinalFound=False 显式降级，今日二分照常。"""
+    today = [
+        {"code": "600001", "name": "X", "num": None, "time": "10:00:00"},
+        {"code": "600004", "name": "Y", "num": None, "time": "13:00:00"},
+    ]
+    cols = {
+        "jiuyan_action": FinalCol([_final("2026-10-09", [("大农业", today)])]),
+        "snapshot_frames": FramesCol([_pool_frame("2026-10-09", ["600004"]),
+                                      _pool_frame("2026-10-08", [])]),
+    }
+    info, meta = jiuyan_board_info(cols, "2026-10-09")
+    assert meta["prevJiuyanFinalFound"] is False and meta["prevThsPoolFound"] is True
+    assert info["600004"]["zhaban"] is True
+    assert "boardUnmarked" not in info["600001"]
 
 
 def test_board_info_final_missing():

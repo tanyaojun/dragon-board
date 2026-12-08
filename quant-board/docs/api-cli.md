@@ -732,7 +732,7 @@ error, days, logPath, artifactPath, logTail}`。产物先写临时文件、成�
 
 ### 竞价龙头手动选股 API（2026-11-30 多源选股）
 
-选股源注册表（手动/直播/机会三源共存；新增源=登记一个 provider）见
+选股源注册表（手动/直播/机会/明天/首板多源共存；新增源=登记一个 provider）见
 `docs/hotlist-jev/auction-leader-multi-source-selection-preregistration-20261130.md`。
 
 - `POST /api/hotlist-jev/auction-leaders/pick` `{date, codes[]}`：手动选股入打标链。
@@ -742,7 +742,7 @@ error, days, logPath, artifactPath, logTail}`。产物先写临时文件、成�
 - `POST /api/hotlist-jev/auction-leaders/unpick` `{date, codes[]}`：剔除名单
   （已落 label 档不删——审计独立，`labeledKept` 披露）。
 - `GET /api/hotlist-jev/auction-leaders/picks?date=YYYY-MM-DD`（必填，缺档 →
-  空名单）：`{ok, date, picks, sourceChips}`——名单 + 来源芯片（手动/直播/机会
+  空名单）：`{ok, date, picks, sourceChips}`——名单 + 来源芯片（手动/直播/机会/明天/首板
   并集徽章，登记序）；试盘读失败 → `trialReadError` 留痕。
 - `GET /api/hotlist-jev/auction-leaders`：行源 = labels ∪ 冻结人群档（缺档行
   `labelMissing`）∪ picks（`status=pending`）；顶层 `sourceMeta`=注册表徽章/排序。

@@ -7,7 +7,10 @@
 """
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
 
 import pytest
 
@@ -301,7 +304,7 @@ def test_source_column_and_filter_multisource(html):
     待打标徽章；展示文案精简（播/机），读口注册表徽章保持原文案（叙事语料
     「入选来源」行不变）。"""
     head = _fn(html, "alRenderRows")
-    assert "<th>来源</th>" in head
+    assert ">来源</th>" in head   # 表头带图例 tooltip（五源图例，与试盘页同文）
     bar = _fn(html, "alRenderBar")
     assert "alSel('来源', 'source'" in bar
     row = _fn(html, "alRowHtml")
@@ -548,6 +551,81 @@ def test_tomorrow_topic_badge_and_excluded_rows(html, relay_page_source):
         "b-teal 徽章色类在样式表定义"
     trial = _fn(html, "atRender")
     assert "'明': 'b-teal'" in trial, "试盘页来源芯片配色查表含明天源"
+
+
+def test_first_board_badge(html, relay_page_source):
+    """第5源「涨停首板」（徽章「首」）：龙头页徽章/配色查表入册；试盘页芯片配色
+    查表含「首」；色类 b-orange 在样式表定义（专属色，不与本页档位红/绿语义串扰）；
+    来源列 tooltip 标注语义。筛选选项随行 selectionSources 动态生成，无需登记。"""
+    assert "zt_first_board: '首'" in html
+    assert "zt_first_board: 'b-orange'" in html
+    assert "'首': 'b-orange'" in _fn(html, "atRender"), "试盘页来源芯片配色查表含首板源"
+    assert ".b-orange{background:#ffedd5;color:#c2410c}" in relay_page_source, \
+        "b-orange 徽章色类在样式表定义"
+    assert "首＝昨日涨停首板" in html, "来源列 tooltip 标注首板源语义"
+    # 两页「来源」表头共用一份五源图例（手动/直播/机会/明天/首板）：龙头页表头 1 处 +
+    # 试盘页筛选标签与表头 2 处，图例正文逐字同文（龙头页仅多「主来源在前」前缀）
+    legends = re.findall(r"选股源命中（([^）]*)）", html)
+    assert len(legends) == 3, "龙头页来源表头 + 试盘页筛选/表头共三处图例"
+    assert len({x.replace("主来源在前；", "") for x in legends}) == 1, "三处图例逐字同文"
+    for key in ("手动＝已勾选；", "09:15 竞价看龙头直播推送；", "盘前机会早知道文章；",
+                "明天炒什么」；", "首＝昨日涨停首板"):
+        assert key in legends[0], f"图例含 {key}"
+    assert '<th>来源</th>' not in _fn(html, "alRenderRows"), "龙头页来源表头须带图例 tooltip"
+
+
+def test_accept_column_missing_amount_semantics(html, tmp_path):
+    """承接列缺值语义（Node 实跑 alAcceptOf/alAcceptCls/alAcceptTxt/alSorted，非只断言字样）：
+    竞价成交额或峰值额缺位（null/undefined/空串/非数值、峰值额≤0）→ 承接为 null，显示 '-'、
+    不带色档、排序恒末尾且不随方向翻转（不得被 JS 的 Number(null)===0 铸成 0%）；真零值
+    显示 0.00%；红/黄档边界与试盘页承接度同阈值。"""
+    if shutil.which("node") is None:
+        pytest.skip("node 不可用")
+    src = "\n".join([
+        _fn(html, "kfmtNum"), _fn(html, "alAcceptOf"), _fn(html, "alAcceptCls"),
+        _fn(html, "alAcceptTxt"), _fn(html, "alSorted"),
+        "const STATE = { alSort: { key: 'accept', dir: -1 } };",
+        "const alProb = () => ({ val: null });",
+        "const tag = (r) => { const v = alAcceptOf(r); return [v, alAcceptTxt(v), alAcceptCls(v, r)]; };",
+        "const miss = [ { jjAmount: null, maxAmount: 9e6 }, { jjAmount: undefined, maxAmount: 9e6 },",
+        "  { jjAmount: '', maxAmount: 9e6 }, { jjAmount: 5e7, maxAmount: null },",
+        "  { jjAmount: 5e7, maxAmount: 0 }, { jjAmount: 5e7, maxAmount: -1 },",
+        "  { jjAmount: 5e7, maxAmount: 'abc' }, { maxAmount: 9e6 } ].map(tag);",
+        "const zero = tag({ jjAmount: 0, maxAmount: 1.2e7 });",
+        "const hi = [alAcceptOf({ jjAmount: 5e7, maxAmount: 1.2e7 }),",
+        "  alAcceptCls(416.67, { jjAmount: 5e7, endTime: '09:25:00' }),",
+        "  alAcceptCls(416.67, { jjAmount: 5e7, endTime: '09:24:51' })];",
+        "const cls = [ alAcceptCls(20, { jjAmount: 3e7, endTime: '09:24:51' }),",
+        "  alAcceptCls(20, { jjAmount: 2e7, endTime: '09:25:00' }),",
+        "  alAcceptCls(20, { jjAmount: 2e7, endTime: '09:24:51' }),",
+        "  alAcceptCls(9.99, { jjAmount: 3e7, endTime: '09:24:51' }),",
+        "  alAcceptCls(30.01, { jjAmount: 3e7, endTime: '09:24:51' }) ];",
+        "const rows = [ { n: 'null', jjAmount: null, maxAmount: 9e6 },",
+        "  { n: '50', jjAmount: 5e8, maxAmount: 1e9 }, { n: '10', jjAmount: 1e8, maxAmount: 1e9 },",
+        "  { n: 'zero', jjAmount: 0, maxAmount: 1e9 } ];",
+        "const desc = alSorted(rows).map((r) => r.n);",
+        "STATE.alSort.dir = 1;",
+        "const asc = alSorted(rows).map((r) => r.n);",
+        "console.log(JSON.stringify({ miss, zero, hi, cls, desc, asc }));",
+    ])
+    script = tmp_path / "al_accept_probe.js"
+    script.write_text(src, encoding="utf-8")
+    cp = subprocess.run(["node", str(script)], capture_output=True, text=True,
+                        encoding="utf-8", errors="replace", timeout=30)
+    assert cp.returncode == 0, f"node 执行失败：{cp.stderr}"
+    got = json.loads(cp.stdout.strip())
+    # 缺位八例：承接 null、显示 '-'、无色档（不得显示 0.00%）
+    assert got["miss"] == [[None, "-", ""]] * 8, got["miss"]
+    # 真零值：0.00% 可显示（与缺失区分）
+    assert got["zero"] == [0, "0.00%", ""]
+    # 承接可超 100%；黄档只看试盘结束是否 09:25:00
+    assert round(got["hi"][0], 2) == 416.67
+    assert got["hi"][1] == "at-accept-inpool" and got["hi"][2] == ""
+    # 红档边界：10-30 且成交额>2000万（2000 万不含）；黄档优先级在红档之后
+    assert got["cls"] == ["kpl-up", "at-accept-inpool", "", "", ""]
+    # 排序：缺值恒末尾，不随方向翻转
+    assert got["desc"] == ["50", "10", "zero", "null"]
+    assert got["asc"] == ["zero", "10", "50", "null"]
 
 
 def test_morning_narrative_block_in_detail(html):

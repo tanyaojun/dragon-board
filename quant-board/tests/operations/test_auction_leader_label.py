@@ -180,6 +180,24 @@ def env(monkeypatch):
     return db, calls
 
 
+def test_run_passes_prev_dates_to_registry_ctx(env, monkeypatch):
+    """注册表上下文透传 run 已算好的交易日历（prev_dates）：受门禁源免重复日历查询，
+    非默认 dataset 下与 run 的前一交易日同轴（不各自再查）。"""
+    db, _calls = env
+    seen = {}
+
+    def _collect(db_, date, ctx=None, codes=None):
+        seen["prev_dates"] = (ctx or {}).get("prev_dates")
+        return [], {"manual_pick": {"state": "skipped_manual_only"}}
+
+    monkeypatch.setattr(L, "trading_dates_before",
+                        lambda db_, d, n, dataset_id=None: ["2026-11-11", "2026-11-12"])
+    monkeypatch.setattr(L, "collect_population", _collect)
+    res = L.run(DATE, confirm_budget=True)
+    assert res["ok"]
+    assert seen["prev_dates"] == ["2026-11-11", "2026-11-12"]
+
+
 def test_dry_run_zero_calls(env):
     db, calls = env
     res = L.run(DATE, dry_run=True)

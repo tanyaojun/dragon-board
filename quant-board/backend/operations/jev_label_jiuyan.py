@@ -458,8 +458,9 @@ def jiuyan_board_info(db, date: str,
     - boardUnmarked=True：num 空且昨日在「昨日涨停池」（昨日触板-昨日炸板）→ 真漏标连板；
       昨日炸板股今日涨停=首板，不得误标（10-09 金健米业/东亚药业教训）；
     - 同 code 多板块取首现；boards=_jiuyan_board_count(num「N天M板」的 M)，None=宁缺毋猜。
-    meta = {jiuyanFinalFound, prevPoolFound, thsPoolFound, prevThsPoolFound}：
-    任一池缺失时二分不可用（boardUnmarked/zhaban 缺席），调用方必须结构化降级。
+    meta = {jiuyanFinalFound, prevPoolFound, thsPoolFound, prevThsPoolFound,
+    prevJiuyanFinalFound}：任一池/名单缺失时二分不可用（boardUnmarked/zhaban 缺席），
+    调用方必须结构化降级。
 
     allow_midday_fallback（2026-10-21 用户报障：盘中涨停复盘无封板时间/原因/领涨）：
     final 缺失时回退读 `{date}:midday` 午盘名单（12:30 投喂槽）——盘中涨停复盘页的
@@ -489,6 +490,7 @@ def jiuyan_board_info(db, date: str,
     failed_today, ths_found = _ths_failed_items(db, date)
     prev_dates = trading_dates_before(db, date, 1)
     prev_sealed: set[str] = set()
+    prev_final_found = False
     prev_ths_found: bool | None = None
     if prev_dates:
         prev_doc = db["jiuyan_action"].find_one(
@@ -496,6 +498,7 @@ def jiuyan_board_info(db, date: str,
         prev_touch = {str(s.get("code") or "")[-6:]
                       for field in (prev_doc or {}).get("fields") or []
                       for s in field.get("stocks") or [] if s.get("code")}
+        prev_final_found = bool(prev_touch)
         prev_failed, prev_ths_found = _ths_failed_codes(db, prev_dates[-1])
         # 昨日炸板池缺失 → prev_sealed 不可信，置空（宁漏标不误标，meta 显式降级）
         prev_sealed = (prev_touch - prev_failed) if prev_ths_found else set()
@@ -528,6 +531,8 @@ def jiuyan_board_info(db, date: str,
                 out[code] = info
     meta = {"jiuyanFinalFound": final_found, "prevPoolFound": bool(prev_dates),
             "thsPoolFound": ths_found, "prevThsPoolFound": prev_ths_found,
+            # 前一交易日韭研 final 在场（False → 昨日触板名单缺席，boardUnmarked 不可判）
+            "prevJiuyanFinalFound": prev_final_found,
             # 取数槽位（2026-10-21）：middayFallbackUsed=True = final 缺失、午盘名单兜底
             # （盘中涨停复盘口径注记，调用方必须透传展示，不冒充收盘）；jiuyanSlot=实际槽位
             "jiuyanSlot": slot_used, "middayFallbackUsed": midday_fallback_used,

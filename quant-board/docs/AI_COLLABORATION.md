@@ -474,6 +474,24 @@ v3 + 审计 `2026-09-30-emotion-score-audit.md` + 校准 `2026-09-30-emotion-sco
   `2026-12-04a`（明天行+口径桥明天炒什么题材轨，题面 hash 不动）。合同唯一来源：预登记
   `docs/hotlist-jev/auction-leader-tomorrow-topic-mbl-gate-preregistration-20261203.md`
   + kpl-socket README §十七。
+- **竞价龙头第 5 源「涨停首板」（2026-12-08 用户裁决，韭研口径）**：人群 = 前一交易日
+  `jiuyan_action:final` 涨停分组内 `num` 为空的股（韭研首板不标「N天M板」；全库无名为
+  「首板」的分组），**排除当日炸板未回封**——韭研 final 是盘中曾触板名单，`num` 空含炸板，
+  触板二分复用单一事实源 `jiuyan_board_info`（THS 15:00 炸板池 + TDX 日线回封复核；炸板池
+  命中但收盘回封者保留并标 `resealed`）；另剔「新股」分组与 `num` 空但前一日封板的漏标连板。
+  炸板池缺席 → 二分不可用，整源不投喂（`ths_zhaban_pool_missing`）。`zt_first_board`（徽章
+  「首」，登记序第 5）纯库读零采集（回封复核读本地通达信日线，缺该股文件时按既有回退
+  走线上），`mbl_gated=True` 同明天源受试盘池门禁；检查不可用均有结构化披露
+  （漏标连板检查三态 `unmarkedCheck`、回封复核末棒滞后 `resealCheck`、档级降级 `degradedN`）；线索 =
+  首现涨停分组名（板籍与证据层同口径）。与 KPL 涨停池「首板」分组核对不一致（韭研含炸板、
+  KPL 含反包首板、韭研名单普涨日覆盖不全），按裁决不用 KPL 池。不新增叙事行（涨停事实已由
+  封板质量/涨停原因/梯队行覆盖，AMMO 与题面 hash 不动），「入选来源」行与主来源锚行自动带
+  「首」。前端徽章专属色类 `b-orange`；龙头页「来源」列表头图例与试盘页表头/筛选 tooltip
+  用同一份五源图例。规模回放：常态日门禁后净增 +7~33 只，前一日普涨日
+  +59——开火前须 `--dry-run` 看人群。同轮修复 `_prev_day_for_window` 库算路径导入错误
+  （原一直退回历日 T−1，周一取周日）：首板源周一取周五档，明天源周一消费窗恢复自周五起。
+  合同唯一来源：预登记
+  `docs/hotlist-jev/auction-leader-first-board-source-preregistration-20261208.md`。
 - **竞价龙头晨跑时延三轮收口（2026-12-04）**：12-04 选股→打标完成 09:29:35（用户仅剩
   ~25s）。生产库逐段解剖四根因：①`run_jiuyan_loop` 固定 60s 轮询吞掉 09:25:20 槽的秒
   偏移（迟到 14–53s）②`day_leader_rows` TDX 日线逐股串行建连（25–48s）③竞昨比原料

@@ -140,3 +140,19 @@ def test_gate_manual_exempt_and_unverifiable_drops_all_gated():
 def test_gate_reads_registry_gated_ids():
     assert G.gated_source_ids() == ASS.gated_source_ids()
     assert ASS.SOURCE_MANUAL not in G.gated_source_ids()
+
+
+def test_gate_first_board_source_gated_like_other_auto_sources():
+    """首板源同明天源受试盘池门禁：池外单源行剔除不投喂；池内保留；与手动同股时
+    降为仅手动（被剔来源披露）。"""
+    assert ASS.SOURCE_FIRST_BOARD in G.gated_source_ids()
+    pool = {"codes": {"600001"}, "frozenPresent": True, "derivedRowN": 1,
+            "state": "ok", "reasons": []}
+    rows = [_row("600001", [ASS.SOURCE_FIRST_BOARD]),
+            _row("600012", [ASS.SOURCE_FIRST_BOARD], name="乙股"),
+            _row("600013", [ASS.SOURCE_FIRST_BOARD, "manual_pick"], name="丙股")]
+    kept, excluded, meta = G.apply_trial_gate(rows, pool)
+    assert [r["code"] for r in kept] == ["600001", "600013"]
+    assert kept[1]["selectionSources"] == ["manual_pick"]
+    assert kept[1]["droppedSources"] == [ASS.SOURCE_FIRST_BOARD]
+    assert [e["code"] for e in excluded] == ["600012"] and meta["excludedN"] == 1
