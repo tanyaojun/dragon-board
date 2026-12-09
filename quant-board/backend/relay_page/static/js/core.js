@@ -81,8 +81,11 @@ const STATE = { series: [], day: null, slots: [], rawSlots: [], eod: null, label
   tlSort: { key: 'date', dir: -1 },
   tlNarr: {},           // code→{narrative,questionsRaw} 懒拉缓存（null=请求中）
   alData: { loading: false, error: null, doc: null, rows: [] },
-  alUi: { q: '', board: '', choice: [], choiceDDOpen: false, outcome: '', hard: '', source: '', shape: '', carry: '',
-          openKey: null, page: 1, mode: 'detail', q1: '', q2: '' },
+  alUi: { q: '', openKey: null, page: 1, mode: 'detail', q1: '', q2: '',
+          board: [], boardDDOpen: false, source: [], sourceDDOpen: false,
+          choice: [], choiceDDOpen: false, evid: [], evidDDOpen: false,
+          shape: [], shapeDDOpen: false, carry: [], carryDDOpen: false,
+          hard: [], hardDDOpen: false, outcome: [], outcomeDDOpen: false },
   alSort: { key: 'prob', dir: -1 },
   alNarr: {},
   alSeries: {},   // [date]→{loading}|{doc}|{error} 缓存
@@ -137,6 +140,7 @@ function stkIniRepaint(){
   else if (STATE.view === 'kpltrial') atRender();
   else if (STATE.view === 'kplfk') fkRender();
   else if (STATE.view === 'kpllive') kplLiveRender();
+  else if (STATE.view === 'relay' && STATE.relayView === 'auction') alRenderRows();
 }
 // 个股行搜索统一出口：名称/代码包含外，拉丁字母词命中拼音首字母（含子串）
 function kplStockHit(name, code, q){

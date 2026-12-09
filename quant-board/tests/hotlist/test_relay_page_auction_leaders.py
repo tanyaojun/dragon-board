@@ -14,6 +14,8 @@ import subprocess
 
 import pytest
 
+from tests.hotlist._relay_source import _RELAY as RELAY_DIR
+
 @pytest.fixture(scope="module")
 def html(relay_html: str, relay_js: str) -> str:
     return relay_html + "\n" + relay_js
@@ -125,7 +127,7 @@ def test_choice_cn_and_midpoints(html):
     assert "AL_MIDPOINTS" in _fn(html, "alProb")
     # 档位筛选=复选下拉（AL_CHOICE_DD_KEYS 生成，不散落拼接）；旧档四键
     # 已退出候选项（行内徽章/概率加权仍消费 AL_CHOICE_CN/RANGE/MIDPOINTS）
-    assert "AL_CHOICE_DD_KEYS" in _fn(html, "alChoiceDDHtml")
+    assert "AL_CHOICE_DD_KEYS.concat(['--'])" in html, "候选须经 AL_CHOICE_DD_KEYS 生成"
     labels = re.findall(r"AL_CHOICE_CN\['([a-z0-9_]+)'\] \+ ' ' \+ AL_CHOICE_RANGE", html)
     assert not labels, "档位选项须经 AL_CHOICE_DD_KEYS 生成，不得散落拼接"
     assert "（旧档）" not in html and "AL_LEGACY_CHOICE_KEYS" not in html, "旧档候选/后缀已删"
@@ -136,26 +138,93 @@ def test_choice_cn_and_midpoints(html):
 
 
 def test_choice_filter_multiselect_dd(html):
-    """档位筛选改复选（复刻试盘页 atDD 交互）：不勾=全部并集；-- 档披露
-    无档位行；choice 为数组（alMatches/alClear/core 初始）；外部点击收起；
+    """档位筛选改复选（复刻试盘页 atDD 交互，表驱动 alDD* 组件）：不勾=全部并集；
+    -- 档披露无档位行；choice 为数组（alMatches/alClear/core 初始）；外部点击收起；
     弹层打开态 bar 不整体重建（防轮询吞弹层）。"""
     bar = _fn(html, "alRenderBar")
-    assert 'id="alChoiceDD"' in bar, "档位复选下拉占位在册"
-    assert "alSel('档位'" not in bar, "单选 select 退役"
-    assert "STATE.alUi.choiceDDOpen) return" in bar, "弹层打开态不重建 bar"
-    assert "alChoiceDDMount()" in bar, "渲染后挂载下拉"
-    dd = _fn(html, "alChoiceDDHtml")
-    assert "AL_CHOICE_DD_KEYS.concat(['--'])" in dd, "候选=现行五档+证据不足+无档位档"
-    assert "alChoiceCnt()" in dd and "cnt[k] || 0" in dd, "候选项带计数"
+    assert "AL_DD[key].box" in bar, "档位复选下拉占位在册（表驱动拼接）"
+    assert "alSel(" not in bar, "单选 select 全部退役（含档位）"
+    assert "STATE.alUi[key + 'DDOpen']) return" in bar, "任一弹层打开态不重建 bar"
+    assert "alDDMount(key)" in bar, "渲染后逐下拉挂载"
+    dd = _fn(html, "alDDHtml")
+    assert "AL_CHOICE_DD_KEYS.concat(['--'])" in html, "候选=现行五档+证据不足+无档位档"
+    assert "cfg.cnt()" in dd and "cnt[o.k] || 0" in dd, "候选项带计数"
     assert "已选 " in dd and "全部" in dd, "按钮态=已选 N/全部"
     matches = _fn(html, "alMatches")
-    assert "Array.isArray(f.choice) && f.choice.length" in matches, "choice 数组语义"
+    assert "alPickOn(f.choice)" in matches, "choice 数组并集语义"
     assert "k === '--' ? !ck : k === ck" in matches, "-- 档=无档位行"
-    assert "choice: []," in _fn(html, "alClear") and "choiceDDOpen: false" in _fn(html, "alClear")
-    assert "alUi: { q: '', board: '', choice: [], choiceDDOpen: false" in html, "core 初始结构数组化"
-    assert "alChoiceDDOutsideBound" in html, "外部点击收起防重复绑定"
-    assert "alChoicePick" in dd and "alRenderRows()" in _fn(html, "alChoicePick"), "勾选即过滤"
-    assert "alRenderBoards()" in _fn(html, "alChoicePick"), "板块分布计数随档位过滤联动"
+    clear_fn = _fn(html, "alClear")
+    assert "Object.keys(AL_DD)" in clear_fn and "u[key] = []" in clear_fn, "alClear 泛化数组化（choice/evid 全覆盖）"
+    assert "board: [], boardDDOpen: false, source: [], sourceDDOpen: false" in html, "core 初始结构数组化（8 键复选）"
+    assert "alDDOutsideBound" in html, "外部点击收起防重复绑定"
+    assert "alDDPick" in dd and "alRenderRows()" in _fn(html, "alDDPick"), "勾选即过滤"
+    assert "alRenderBoards()" in _fn(html, "alDDPick"), "板块分布计数随过滤联动"
+
+
+def test_event_column_filter_multiselect_dd(html):
+    """事件列筛选复选下拉（与事件列 evidenceCellHtml 展示分支同源）：候选=
+    事件/新闻/题材/无证据/证据缺料五态；键集=三证据在场性 + 归属/缺料分支；
+    并集语义；监管徽章为异步档不纳入筛选。"""
+    keys = _fn(html, "alEvidKeys")
+    assert ("evidenceEventTitles" in keys and "evidenceNewsTitles" in keys
+            and "evidenceKwordTags" in keys), "事件键与事件列徽章同源（三证据字段）"
+    assert "r.evidenceIndustry || r.evidenceBoardResolved" in keys, "已归属无证据=无证据档"
+    assert "evidenceMissingReason" in keys, "未归属带缺料原因=证据缺料档"
+    assert ("const AL_EVID_CN = { evt: '有事件', news: '有新闻', tag: '有题材', "
+            "none: '无证据', missing: '证据缺料' }") in html, "五态候选在册"
+    assert "box: 'alEvidDD'" in html and "label: '事件'" in html, "事件复选下拉表驱动注册"
+    assert "cnt: alEvidCnt" in html and "for (const k of alEvidKeys(r)) cnt[k]" in html, "事件候选计数按键集展开"
+    matches = _fn(html, "alMatches")
+    assert "alPickOn(f.evid)" in matches and "alEvidKeys(row).includes(k)" in matches, "evid 并集语义"
+    assert "alEvidKeys(row)" in matches, "筛选与展示同键集"
+    clear_fn = _fn(html, "alClear")
+    assert "Object.keys(AL_DD)" in clear_fn and "u[key + 'DDOpen'] = false" in clear_fn, "alClear 泛化含 evid"
+    assert "evid: [], evidDDOpen: false" in html, "core 初始 evid 结构在册"
+
+
+def test_filter_bar_all_multiselect_dd(html):
+    """筛选条 8 维全部复选下拉（板块/来源/档位/事件/形态/续板基础/催化/结局）：
+    AL_DD 表驱动注册；alMatches 各键并集语义（不勾=全部）；alClear/core 初始
+    数组化；板块分布 chip 点击=复选 toggle（可多板块同高亮）；alSel/alSet 单选
+    实现退役。"""
+    expect = [
+        ('board', 'alBoardDD', '板块'),
+        ('source', 'alSourceDD', '来源'),
+        ('choice', 'alChoiceDD', '档位'),
+        ('evid', 'alEvidDD', '事件'),
+        ('shape', 'alShapeDD', '形态'),
+        ('carry', 'alCarryDD', '续板基础'),
+        ('hard', 'alHardDD', '催化'),
+        ('outcome', 'alOutcomeDD', '结局'),
+    ]
+    for key, box, label in expect:
+        assert f"{key}: {{\n    box: '{box}'," in html, f"{label}下拉在 AL_DD 注册"
+        assert f"label: '{label}'" in html, f"{label}按钮标签在册"
+    matches = _fn(html, "alMatches")
+    for key in ("board", "source", "shape", "carry", "hard", "outcome"):
+        assert f"alPickOn(f.{key})" in matches, f"{key} 复选并集语义"
+    assert "alPickOn(f.choice)" in matches and "alPickOn(f.evid)" in matches
+    clear_fn = _fn(html, "alClear")
+    assert "Object.keys(AL_DD)" in clear_fn and "u[key] = []" in clear_fn, "alClear 泛化数组化"
+    assert "alSel(" not in html and "alSet(" not in html, "单选实现（alSel/alSet）退役"
+    boards_fn = _fn(html, "alRenderBoards")
+    assert "{ board: [] }" in boards_fn, "板块分布池不受板块筛选影响"
+    assert "(f.board || []).includes(kv[0])" in boards_fn, "chip 高亮=复选成员判定"
+
+
+def test_search_pinyin_initials(html):
+    """搜索框拼音首字母：名称/代码/首字母走 kplStockHit 统一出口（单一源
+    /api/stocks/initials，映射缺席退回名称/代码，不伪装命中）；板块保持包含
+    匹配（不接首字母——单一源为名称映射，前端不自算第二拼音源）；首字母映射
+    就绪后重绘竞价龙头行。"""
+    matches = _fn(html, "alMatches")
+    assert "kplStockHit(row.name, row.code, q)" in matches, "首字母统一出口在册"
+    assert "String(row.board || '').toLowerCase().includes(q)" in matches, "板块包含匹配保留"
+    core_src = open(RELAY_DIR.joinpath("static", "js", "core.js"), encoding="utf-8").read()
+    assert "function kplStockHit" in core_src, "统一出口定义于 core"
+    assert "relayView === 'auction'" in _fn(core_src, "stkIniRepaint"), "首字母映射就绪后重绘竞价龙头行"
+    assert "名称（拼音首字母）" in _fn(html, "alRenderBar"), "搜索框占位披露首字母能力（限名称）"
+    assert "kplStockHit(row.name, row.code, q) && !String(row.board || '').toLowerCase().includes(q)" in matches, "板块不接首字母（仅包含匹配）"
 
 
 def test_status_bar_routing_and_nits(html):
@@ -217,7 +286,7 @@ def test_shape_and_carry_columns_filters_and_seal_audit(html):
     head = _fn(html, "alRenderRows")
     assert "<th>形态</th>" in head and "<th>续板基础</th>" in head
     bar = _fn(html, "alRenderBar")
-    assert "alSel('形态', 'shape'" in bar and "alSel('续板基础', 'carry'" in bar
+    assert "box: 'alShapeDD'" in html and "box: 'alCarryDD'" in html, "形态/续板基础复选下拉注册"
     row = _fn(html, "alRowHtml")
     assert "AL_SHAPE_CN[r.auctionProcessShape]" in row
     assert "AL_CARRY_CN[r.leaderCarryBase]" in row
@@ -228,7 +297,7 @@ def test_shape_and_carry_columns_filters_and_seal_audit(html):
     assert "auction_process_shape: r.auctionProcessShapeConfidence" in html
     assert "leader_carry_base: r.leaderCarryBaseConfidence" in html
     assert "f.shape" in _fn(html, "alMatches") and "f.carry" in _fn(html, "alMatches")
-    assert "shape: ''" in _fn(html, "alClear") and "carry: ''" in _fn(html, "alClear")
+    assert "Object.keys(AL_DD)" in _fn(html, "alClear"), "alClear 泛化含 shape/carry"
     assert "sealDeviationBasis" not in row and "sealDeviation" not in bar
 
 
@@ -266,8 +335,7 @@ def test_anchor_gap_columns_filters_absent(html):
     assert "AL_ANCHOR_CN" not in html
     head = _fn(html, "alRenderRows")
     assert "<th>形态</th>" in head and "<th>续板基础</th>" in head
-    bar = _fn(html, "alRenderBar")
-    assert "alSel('形态', 'shape'" in bar and "alSel('续板基础', 'carry'" in bar
+    assert "alSel('形态'" not in html and "alSel('续板基础'" not in html, "形态/续板基础已入复选下拉"
 
 
 def test_anchor_audit_rules_and_row_badges(html):
@@ -306,7 +374,7 @@ def test_source_column_and_filter_multisource(html):
     head = _fn(html, "alRenderRows")
     assert ">来源</th>" in head   # 表头带图例 tooltip（五源图例，与试盘页同文）
     bar = _fn(html, "alRenderBar")
-    assert "alSel('来源', 'source'" in bar
+    assert "box: 'alSourceDD'" in html, "来源复选下拉注册"
     row = _fn(html, "alRowHtml")
     assert "alSourceBadges" in row and "待打标" in row
     assert "manual_pick: '手动'" in html and "auction_push: '播'" in html
@@ -314,11 +382,11 @@ def test_source_column_and_filter_multisource(html):
     assert "auction_push: '直播'" not in html and "preopen_opportunity: '机会'" not in html
     assert "auction_trial_strength: '试盘强度'" in html
     assert "f.source" in _fn(html, "alMatches")
-    assert "source: ''" in _fn(html, "alClear")
+    assert "Object.keys(AL_DD)" in _fn(html, "alClear"), "alClear 泛化含 source"
     rows_fn = _fn(html, "alRows")
     assert "r.status === 'pending'" in rows_fn, "手动待打标行必须入表"
     # 初始态与视图切换守卫（core.js alUi / atSetView 冻结列与提交条显隐）
-    assert "hard: '', source: ''" in html, "alUi 初始结构含 source 键"
+    assert "source: [], sourceDDOpen: false" in html, "alUi 初始结构含 source 键（复选数组化）"
     assert "frzPin($('atStockTable'), [0, 1, 2])" in _fn(html, "atSetView")
     sv = _fn(html, "atSetView")
     assert "$('atBottomBar')" in sv, "底部条绑定在册"

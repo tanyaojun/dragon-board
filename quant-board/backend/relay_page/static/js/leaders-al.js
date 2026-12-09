@@ -223,21 +223,26 @@ function alOutcomeKey(row) {
   if (row.outcomeSealedToday === null || row.outcomeSealedToday === undefined) return 'pending'
   return row.outcomeSealedToday ? 'sealed' : 'broken'
 }
+function alPickOn(sel) {
+  return Array.isArray(sel) && sel.length > 0
+}
 function alMatches(row, f) {
-  if (f.board && (row.board || '未归属') !== f.board) return false
-  if (Array.isArray(f.choice) && f.choice.length) {
+  // 复选下拉统一并集语义：不勾=全部；命中任一勾选值即保留
+  if (alPickOn(f.board) && !f.board.includes(row.board || '未归属')) return false
+  if (alPickOn(f.source) && !(row.selectionSources || []).some((s) => f.source.includes(s))) return false
+  if (alPickOn(f.choice)) {
     const ck = row.choice || ''
     if (!f.choice.some((k) => (k === '--' ? !ck : k === ck))) return false
   }
-  if (f.hard && (row.leaderCatalystHardness || '') !== f.hard) return false
-  if (f.shape && (row.auctionProcessShape || '') !== f.shape) return false
-  if (f.carry && (row.leaderCarryBase || '') !== f.carry) return false
-  if (f.outcome && alOutcomeKey(row) !== f.outcome) return false
-  if (f.source && !(row.selectionSources || []).includes(f.source)) return false
+  if (alPickOn(f.evid) && !f.evid.some((k) => alEvidKeys(row).includes(k))) return false
+  if (alPickOn(f.shape) && !f.shape.includes(row.auctionProcessShape || '')) return false
+  if (alPickOn(f.carry) && !f.carry.includes(row.leaderCarryBase || '')) return false
+  if (alPickOn(f.hard) && !f.hard.includes(row.leaderCatalystHardness || '')) return false
+  if (alPickOn(f.outcome) && !f.outcome.includes(alOutcomeKey(row))) return false
   if (f.q) {
     const q = f.q.toLowerCase()
-    const hay = String(row.code || '') + String(row.name || '') + String(row.board || '')
-    if (!hay.toLowerCase().includes(q)) return false
+    // 名称/代码/拼音首字母走 kplStockHit 统一出口（首字母映射缺席退回名称/代码）；板块仅包含匹配
+    if (!kplStockHit(row.name, row.code, q) && !String(row.board || '').toLowerCase().includes(q)) return false
   }
   return true
 }
@@ -273,13 +278,11 @@ function alSorted(list) {
     return (va < vb ? -1 : va > vb ? 1 : 0) * st.dir
   })
 }
-function alSet(key, value) {
-  STATE.alUi[key] = value
-  if (key !== 'page') STATE.alUi.page = 1
-  alRefresh()
-}
 function alBoard(name) {
-  STATE.alUi.board = STATE.alUi.board === name ? '' : name
+  const sel = STATE.alUi.board
+  const i = sel.indexOf(name)
+  if (i >= 0) sel.splice(i, 1)
+  else sel.push(name)
   STATE.alUi.page = 1
   alRefresh()
 }
@@ -298,22 +301,12 @@ function alSortBy(key) {
   alRefresh()
 }
 function alClear() {
-  STATE.alUi = {
-    q: '',
-    board: '',
-    choice: [],
-    choiceDDOpen: false,
-    outcome: '',
-    hard: '',
-    source: '',
-    shape: '',
-    carry: '',
-    openKey: null,
-    page: 1,
-    mode: STATE.alUi.mode,
-    q1: '',
-    q2: '',
+  const u = { q: '', openKey: null, page: 1, mode: STATE.alUi.mode, q1: '', q2: '' }
+  for (const key of Object.keys(AL_DD)) {
+    u[key] = []
+    u[key + 'DDOpen'] = false
   }
+  STATE.alUi = u
   alRefresh()
 }
 function alQ(v) {
@@ -395,7 +388,7 @@ function alRenderBoards() {
   const el = $('alBoardRow')
   if (!el) return
   const f = STATE.alUi
-  const pool = alRows().filter((r) => alMatches(r, Object.assign({}, f, { board: '' })))
+  const pool = alRows().filter((r) => alMatches(r, Object.assign({}, f, { board: [] })))
   const dist = {}
   for (const r of pool) {
     const b = r.board || '未归属'
@@ -410,7 +403,7 @@ function alRenderBoards() {
       .map(
         (kv) =>
           '<span class="chip' +
-          (f.board === kv[0] ? ' on' : '') +
+          ((f.board || []).includes(kv[0]) ? ' on' : '') +
           '" title="点击筛选该板块" onclick="alBoard(' +
           JSON.stringify(kv[0]).replace(/"/g, '&quot;') +
           ')">' +
@@ -422,32 +415,6 @@ function alRenderBoards() {
       .join('') +
     (rest > 0 ? '<span class="chip plain">其他 ' + rest + ' 类</span>' : '')
 }
-function alSel(label, key, opts) {
-  const cur = STATE.alUi[key]
-  const list = [['', label + ' · 全部']].concat(opts)
-  return (
-    '<select title="' +
-    esc(label) +
-    '筛选" onchange="alSet(\'' +
-    key +
-    '\', this.value)">' +
-    list
-      .map(
-        (kv) =>
-          '<option value="' +
-          esc(kv[0]) +
-          '"' +
-          (cur === kv[0] ? ' selected' : '') +
-          '>' +
-          esc(kv[1]) +
-          '</option>',
-      )
-      .join('') +
-    '</select>'
-  )
-}
-// 档位多选下拉（复刻试盘页 atDD 交互：不勾=全部并集；弹层复选+计数；
-// 渲染签名跳过防轮询重建打断弹层）
 function alChoiceCnt() {
   const cnt = {}
   for (const r of alRows()) {
@@ -456,68 +423,183 @@ function alChoiceCnt() {
   }
   return cnt
 }
-function alChoiceDDHtml() {
-  const f = STATE.alUi
-  const sel = f.choice
-  const cnt = alChoiceCnt()
-  const items = AL_CHOICE_DD_KEYS.concat(['--'])
-    .map((k) => {
-      const label =
-        k === '--'
-          ? '--（无档位）'
-          : AL_CHOICE_CN[k] + ' ' + (AL_CHOICE_RANGE[k] || '')
-      return (
-        '<label class="at-dd-item"><input type="checkbox" ' +
-        (sel.includes(k) ? 'checked' : '') +
-        ' onchange="alChoicePick(\'' +
-        k +
-        '\', this.checked)">' +
-        esc(label) +
-        '<span class="at-dd-cnt kpl-uni">' +
-        (cnt[k] || 0) +
-        '</span></label>'
-      )
-    })
+// 事件筛选键集（与事件列 evidenceCellHtml 展示分支同源：三证据在场性 +
+// 已归属无证据 / 未归属带缺料原因；监管徽章为异步档不纳入筛选）
+const AL_EVID_CN = { evt: '有事件', news: '有新闻', tag: '有题材', none: '无证据', missing: '证据缺料' }
+function alEvidKeys(r) {
+  const keys = []
+  if ((r.evidenceEventTitles || []).length) keys.push('evt')
+  if ((r.evidenceNewsTitles || []).length) keys.push('news')
+  if ((r.evidenceKwordTags || []).length) keys.push('tag')
+  if (!keys.length) {
+    keys.push(r.evidenceIndustry || r.evidenceBoardResolved || !r.evidenceMissingReason ? 'none' : 'missing')
+  }
+  return keys
+}
+function alEvidCnt() {
+  const cnt = {}
+  for (const r of alRows()) for (const k of alEvidKeys(r)) cnt[k] = (cnt[k] || 0) + 1
+  return cnt
+}
+// 复选下拉表驱动（不勾=全部并集；候选带计数；渲染签名跳过防轮询重建打断弹层）
+const alMapOpts = (m) => Object.entries(m).map(([k, cn]) => ({ k, label: cn }))
+function alValCnt(key) {
+  return () => {
+    const cnt = {}
+    for (const r of alRows()) {
+      const v = r[key]
+      if (v != null && v !== '') cnt[v] = (cnt[v] || 0) + 1
+    }
+    return cnt
+  }
+}
+function alBoardCnt() {
+  const cnt = {}
+  for (const r of alRows()) {
+    const b = r.board || '未归属'
+    cnt[b] = (cnt[b] || 0) + 1
+  }
+  return cnt
+}
+function alSourceCnt() {
+  const cnt = {}
+  for (const r of alRows()) for (const s of r.selectionSources || []) cnt[s] = (cnt[s] || 0) + 1
+  return cnt
+}
+function alOutcomeCnt() {
+  const cnt = {}
+  for (const r of alRows()) {
+    const k = alOutcomeKey(r)
+    cnt[k] = (cnt[k] || 0) + 1
+  }
+  return cnt
+}
+const AL_DD = {
+  board: {
+    box: 'alBoardDD',
+    label: '板块',
+    cnt: alBoardCnt,
+    opts: () =>
+      Array.from(new Set(alRows().map((r) => r.board || '未归属')))
+        .sort((a, b) => a.localeCompare(b))
+        .map((v) => ({ k: v, label: v })),
+  },
+  source: {
+    box: 'alSourceDD',
+    label: '来源',
+    cnt: alSourceCnt,
+    opts: () =>
+      Array.from(new Set(alRows().flatMap((r) => r.selectionSources || []).filter(Boolean)))
+        .sort()
+        .map((v) => ({ k: v, label: AL_SOURCE_CN[v] || v })),
+  },
+  choice: {
+    box: 'alChoiceDD',
+    label: '档位',
+    cnt: alChoiceCnt,
+    opts: () =>
+      AL_CHOICE_DD_KEYS.concat(['--']).map((k) => ({
+        k,
+        label: k === '--' ? '--（无档位）' : AL_CHOICE_CN[k] + ' ' + (AL_CHOICE_RANGE[k] || ''),
+      })),
+  },
+  evid: {
+    box: 'alEvidDD',
+    label: '事件',
+    cnt: alEvidCnt,
+    opts: () => alMapOpts(AL_EVID_CN),
+  },
+  shape: {
+    box: 'alShapeDD',
+    label: '形态',
+    cnt: alValCnt('auctionProcessShape'),
+    opts: () => alMapOpts(AL_SHAPE_CN),
+  },
+  carry: {
+    box: 'alCarryDD',
+    label: '续板基础',
+    cnt: alValCnt('leaderCarryBase'),
+    opts: () => alMapOpts(AL_CARRY_CN),
+  },
+  hard: {
+    box: 'alHardDD',
+    label: '催化',
+    cnt: alValCnt('leaderCatalystHardness'),
+    opts: () => alMapOpts(AL_HARD_CN),
+  },
+  outcome: {
+    box: 'alOutcomeDD',
+    label: '结局',
+    cnt: alOutcomeCnt,
+    opts: () => alMapOpts({ sealed: '当日封板', broken: '未封', pending: '待结算' }),
+  },
+}
+function alDDHtml(key) {
+  const cfg = AL_DD[key]
+  const sel = STATE.alUi[key]
+  const cnt = cfg.cnt()
+  const items = cfg
+    .opts()
+    .map((o) => (
+      '<label class="at-dd-item"><input type="checkbox" ' +
+      (sel.includes(o.k) ? 'checked' : '') +
+      ' onchange="alDDPick(\'' +
+      key +
+      '\',\'' +
+      o.k +
+      '\', this.checked)">' +
+      esc(o.label) +
+      '<span class="at-dd-cnt kpl-uni">' +
+      (cnt[o.k] || 0) +
+      '</span></label>'
+    ))
     .join('')
+  const open = STATE.alUi[key + 'DDOpen']
   const btn =
     '<button type="button" class="at-dd-btn' +
     (sel.length ? ' on' : '') +
-    '" onclick="alChoiceDDToggle(event)">档位' +
+    '" onclick="alDDToggle(\'' +
+    key +
+    '\',event)">' +
+    cfg.label +
     (sel.length ? ' · 已选 ' + sel.length : ' · 全部') +
     ' ▾</button>'
-  return btn + '<div class="at-dd-menu' + (f.choiceDDOpen ? ' open' : '') + '">' + items + '</div>'
+  return btn + '<div class="at-dd-menu' + (open ? ' open' : '') + '">' + items + '</div>'
 }
-function alChoiceDDMount() {
-  const el = $('alChoiceDD')
+function alDDMount(key) {
+  const el = $(AL_DD[key].box)
   if (!el) return
-  const html = alChoiceDDHtml()
+  const html = alDDHtml(key)
   if (el.dataset.h !== html) {
     el.dataset.h = html
     el.innerHTML = html
   }
 }
-function alChoiceDDToggle(e) {
+function alDDToggle(key, e) {
   if (e) e.stopPropagation()
-  STATE.alUi.choiceDDOpen = !STATE.alUi.choiceDDOpen
-  alChoiceDDMount()
+  STATE.alUi[key + 'DDOpen'] = !STATE.alUi[key + 'DDOpen']
+  alDDMount(key)
 }
-function alChoicePick(k, on) {
-  const s = new Set(STATE.alUi.choice)
+function alDDPick(key, k, on) {
+  const s = new Set(STATE.alUi[key])
   if (on) s.add(k)
   else s.delete(k)
-  STATE.alUi.choice = [...s]
+  STATE.alUi[key] = [...s]
   STATE.alUi.page = 1
-  alChoiceDDMount() // 只重绘下拉（按钮态/计数），不整 bar 重建打断弹层
-  alRenderBoards() // 板块分布计数随档位过滤联动
+  alDDMount(key) // 只重绘下拉（按钮态/计数），不整 bar 重建打断弹层
+  alRenderBoards() // 板块分布计数随过滤联动
   alRenderRows()
 }
-if (!window.alChoiceDDOutsideBound) {
-  window.alChoiceDDOutsideBound = true
+if (!window.alDDOutsideBound) {
+  window.alDDOutsideBound = true
   document.addEventListener('click', (e) => {
-    if (e.target.closest && e.target.closest('#alChoiceDD')) return
-    if (STATE.alUi.choiceDDOpen) {
-      STATE.alUi.choiceDDOpen = false
-      alChoiceDDMount()
+    const boxes = Object.values(AL_DD).map((c) => '#' + c.box).join(',')
+    if (e.target.closest && e.target.closest(boxes)) return
+    for (const key of Object.keys(AL_DD)) {
+      if (STATE.alUi[key + 'DDOpen']) {
+        STATE.alUi[key + 'DDOpen'] = false
+        alDDMount(key)
+      }
     }
   })
 }
@@ -526,38 +608,22 @@ function alRenderBar() {
   if (!bar) return
   const ae = document.activeElement
   if (ae && bar.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'SELECT')) return
-  if (STATE.alUi.choiceDDOpen) return // 弹层打开态不整 bar 重建（防轮询吞弹层）
+  for (const key of Object.keys(AL_DD)) if (STATE.alUi[key + 'DDOpen']) return // 任一弹层打开态不整 bar 重建（防轮询吞弹层）
   const rows = alRows()
   if (!rows.length) {
     bar.innerHTML = ''
     return
   }
-  const boards = Array.from(new Set(rows.map((r) => r.board || '未归属')))
-    .sort((a, b) => a.localeCompare(b))
-    .map((v) => [v, v])
-  const sources = Array.from(
-    new Set(
-      rows.flatMap((r) => r.selectionSources || []).filter(Boolean),
-    ),
-  ).sort()
   bar.innerHTML =
-    '<input class="lf-q" placeholder="搜代码 / 名称 / 板块…" value="' +
+    '<input class="lf-q" placeholder="搜代码 / 名称（拼音首字母） / 板块…" value="' +
     esc(STATE.alUi.q) +
     '" oninput="alQ(this.value)">' +
-    alSel('板块', 'board', boards) +
-    alSel('来源', 'source', sources.map((v) => [v, AL_SOURCE_CN[v] || v])) +
-    '<span class="at-dd" id="alChoiceDD"></span>' +
-    alSel('形态', 'shape', Object.entries(AL_SHAPE_CN)) +
-    alSel('续板基础', 'carry', Object.entries(AL_CARRY_CN)) +
-    alSel('催化', 'hard', Object.entries(AL_HARD_CN)) +
-    alSel('结局', 'outcome', [
-      ['sealed', '当日封板'],
-      ['broken', '未封'],
-      ['pending', '待结算'],
-    ]) +
+    Object.keys(AL_DD)
+      .map((key) => '<span class="at-dd" id="' + AL_DD[key].box + '"></span>')
+      .join('') +
     '<button onclick="alClear()">清除筛选</button>' +
     '<span id="alPagerHost" style="margin-left:auto;display:inline-flex;align-items:center;gap:10px"></span>'
-  alChoiceDDMount()
+  for (const key of Object.keys(AL_DD)) alDDMount(key)
 }
 
 function alRenderRows() {
