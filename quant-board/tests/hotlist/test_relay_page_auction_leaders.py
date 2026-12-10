@@ -39,8 +39,9 @@ def _fn(html: str, name: str) -> str:
 def test_subview_section_and_tab(html):
     assert '<div class="rv" id="rv-auction">' in html
     assert "['auction', '竞价龙头', '⚡']" in html
-    for el in ("alBoardRow", "alFilterBar", "alTable"):
+    for el in ("alBoardRow", "alFilterBar", "alTable", "alPagerHost"):
         assert f'id="{el}"' in html
+    assert '<div class="al-pager-float" id="alPagerHost"></div>' in html, "分页浮层容器固定右下角（rv-auction 内随视图显隐）"
     # 2026-11-13 用户裁决：报错/缺档信息不打页内横幅，收底部状态栏
     assert 'id="alBanner"' not in html and 'id="tlBanner"' not in html
     # （多行格式化容忍：调用参数换行后子串匹配按去空白比对）
@@ -143,6 +144,7 @@ def test_choice_filter_multiselect_dd(html):
     弹层打开态 bar 不整体重建（防轮询吞弹层）。"""
     bar = _fn(html, "alRenderBar")
     assert "AL_DD[key].box" in bar, "档位复选下拉占位在册（表驱动拼接）"
+    assert "alPagerHost" not in bar, "分页不在筛选条内（已移至右下角浮层）"
     assert "alSel(" not in bar, "单选 select 全部退役（含档位）"
     assert "STATE.alUi[key + 'DDOpen']) return" in bar, "任一弹层打开态不重建 bar"
     assert "alDDMount(key)" in bar, "渲染后逐下拉挂载"

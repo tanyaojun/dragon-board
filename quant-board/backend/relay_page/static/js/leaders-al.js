@@ -645,8 +645,7 @@ function alRenderBar() {
     Object.keys(AL_DD)
       .map((key) => '<span class="at-dd" id="' + AL_DD[key].box + '"></span>')
       .join('') +
-    '<button onclick="alClear()">清除筛选</button>' +
-    '<span id="alPagerHost" style="margin-left:auto;display:inline-flex;align-items:center;gap:10px"></span>'
+    '<button onclick="alClear()">清除筛选</button>'
   for (const key of Object.keys(AL_DD)) alDDMount(key)
 }
 

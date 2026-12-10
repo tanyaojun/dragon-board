@@ -143,13 +143,18 @@
   .lf-bar input[type=date]{width:116px;padding:6px 8px;font-size:12px}  /* 区间日期控件收窄（原生默认宽右侧留白） */
   .lf-bar .sep{font-size:12px;color:var(--muted2)}  /* 区间分隔符勿用 .cnt（margin-left:auto 吞空白） */
   .lf-bar .cnt{font-size:12px;color:var(--muted);margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap}
-  .lf-bar .pager{margin-left:auto;display:flex;gap:6px;align-items:center;white-space:nowrap}
-  .lf-bar .pager button{border:1px solid var(--border2);border-radius:8px;background:#fff;color:var(--text);
+  .lf-bar .pager,.al-pager-float .pager{margin-left:auto;display:flex;gap:6px;align-items:center;white-space:nowrap}
+  .lf-bar .pager button,.al-pager-float .pager button{border:1px solid var(--border2);border-radius:8px;background:#fff;color:var(--text);
                         padding:4px 9px;font-size:12px;cursor:pointer}
-  .lf-bar .pager button:hover:not([disabled]){border-color:var(--blue);color:var(--blue)}
-  .lf-bar .pager button[disabled]{opacity:.45;cursor:default}
-  .lf-bar .pager .cnt{margin-left:0}
-  .lf-bar .pager select{max-width:110px}
+  .lf-bar .pager button:hover:not([disabled]),.al-pager-float .pager button:hover:not([disabled]){border-color:var(--blue);color:var(--blue)}
+  .lf-bar .pager button[disabled],.al-pager-float .pager button[disabled]{opacity:.45;cursor:default}
+  .lf-bar .pager .cnt,.al-pager-float .pager .cnt{margin-left:0}
+  .lf-bar .pager select,.al-pager-float .pager select{max-width:110px}
+  /* 竞价龙头分页浮层：固定视口右下角（翻页不随长列表滚动；避开底部状态栏 #sbBar） */
+  .al-pager-float{position:fixed;right:14px;bottom:36px;z-index:9000;background:#fff;
+    border:1px solid var(--border2);border-radius:10px;padding:6px 10px;
+    box-shadow:0 4px 16px rgba(15,23,42,.10);display:flex;align-items:center}
+  .al-pager-float .pager{margin-left:0}
   .board-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:2px 0 12px}
   .board-row .k{font-size:12px;color:var(--muted2);flex:none}
   /* 连板指数分带/相位可视化 */
