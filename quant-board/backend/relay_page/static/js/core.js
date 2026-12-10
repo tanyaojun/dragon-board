@@ -85,7 +85,8 @@ const STATE = { series: [], day: null, slots: [], rawSlots: [], eod: null, label
           board: [], boardDDOpen: false, source: [], sourceDDOpen: false,
           choice: [], choiceDDOpen: false, evid: [], evidDDOpen: false,
           shape: [], shapeDDOpen: false, carry: [], carryDDOpen: false,
-          hard: [], hardDDOpen: false, outcome: [], outcomeDDOpen: false },
+          hard: [], hardDDOpen: false, outcome: [], outcomeDDOpen: false,
+          openVs: [], openVsDDOpen: false },
   alSort: { key: 'prob', dir: -1 },
   alNarr: {},
   alSeries: {},   // [date]→{loading}|{doc}|{error} 缓存

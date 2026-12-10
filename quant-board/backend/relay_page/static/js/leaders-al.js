@@ -239,6 +239,7 @@ function alMatches(row, f) {
   if (alPickOn(f.carry) && !f.carry.includes(row.leaderCarryBase || '')) return false
   if (alPickOn(f.hard) && !f.hard.includes(row.leaderCatalystHardness || '')) return false
   if (alPickOn(f.outcome) && !f.outcome.includes(alOutcomeKey(row))) return false
+  if (alPickOn(f.openVs) && !f.openVs.includes(alOpenVsKey(row))) return false
   if (f.q) {
     const q = f.q.toLowerCase()
     // 名称/代码/拼音首字母走 kplStockHit 统一出口（首字母映射缺席退回名称/代码）；板块仅包含匹配
@@ -474,6 +475,23 @@ function alOutcomeCnt() {
   }
   return cnt
 }
+// 开盘涨幅×竞价涨幅相对关系三态（与两列显示同源：竞价=pct0915→realtimePct、
+// 开盘=pct0925→auctionPct 回退）；相等=两位小数显示口径同值；任一侧缺值不归任何档
+const AL_OPEN_VS_CN = { lt: '<竞价涨幅', eq: '=竞价涨幅', gt: '>竞价涨幅' }
+function alOpenVsKey(r) {
+  const o = r.pct0925 != null ? r.pct0925 : r.auctionPct
+  const a = r.pct0915 != null ? r.pct0915 : r.realtimePct
+  if (o == null || a == null) return ''
+  return o.toFixed(2) === a.toFixed(2) ? 'eq' : o > a ? 'gt' : 'lt'
+}
+function alOpenVsCnt() {
+  const cnt = {}
+  for (const r of alRows()) {
+    const k = alOpenVsKey(r)
+    if (k) cnt[k] = (cnt[k] || 0) + 1
+  }
+  return cnt
+}
 const AL_DD = {
   board: {
     box: 'alBoardDD',
@@ -532,6 +550,12 @@ const AL_DD = {
     label: '结局',
     cnt: alOutcomeCnt,
     opts: () => alMapOpts({ sealed: '当日封板', broken: '未封', pending: '待结算' }),
+  },
+  openVs: {
+    box: 'alOpenVsDD',
+    label: '开盘涨幅',
+    cnt: alOpenVsCnt,
+    opts: () => alMapOpts(AL_OPEN_VS_CN),
   },
 }
 function alDDHtml(key) {

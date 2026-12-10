@@ -183,7 +183,8 @@ def test_event_column_filter_multiselect_dd(html):
 
 
 def test_filter_bar_all_multiselect_dd(html):
-    """筛选条 8 维全部复选下拉（板块/来源/档位/事件/形态/续板基础/催化/结局）：
+    """筛选条 9 维全部复选下拉（板块/来源/档位/事件/形态/续板基础/催化/结局/
+    开盘涨幅）：
     AL_DD 表驱动注册；alMatches 各键并集语义（不勾=全部）；alClear/core 初始
     数组化；板块分布 chip 点击=复选 toggle（可多板块同高亮）；alSel/alSet 单选
     实现退役。"""
@@ -196,6 +197,7 @@ def test_filter_bar_all_multiselect_dd(html):
         ('carry', 'alCarryDD', '续板基础'),
         ('hard', 'alHardDD', '催化'),
         ('outcome', 'alOutcomeDD', '结局'),
+        ('openVs', 'alOpenVsDD', '开盘涨幅'),
     ]
     for key, box, label in expect:
         assert f"{key}: {{\n    box: '{box}'," in html, f"{label}下拉在 AL_DD 注册"
@@ -204,6 +206,7 @@ def test_filter_bar_all_multiselect_dd(html):
     for key in ("board", "source", "shape", "carry", "hard", "outcome"):
         assert f"alPickOn(f.{key})" in matches, f"{key} 复选并集语义"
     assert "alPickOn(f.choice)" in matches and "alPickOn(f.evid)" in matches
+    assert "alPickOn(f.openVs)" in matches
     clear_fn = _fn(html, "alClear")
     assert "Object.keys(AL_DD)" in clear_fn and "u[key] = []" in clear_fn, "alClear 泛化数组化"
     assert "alSel(" not in html and "alSet(" not in html, "单选实现（alSel/alSet）退役"
@@ -225,6 +228,23 @@ def test_search_pinyin_initials(html):
     assert "relayView === 'auction'" in _fn(core_src, "stkIniRepaint"), "首字母映射就绪后重绘竞价龙头行"
     assert "名称（拼音首字母）" in _fn(html, "alRenderBar"), "搜索框占位披露首字母能力（限名称）"
     assert "kplStockHit(row.name, row.code, q) && !String(row.board || '').toLowerCase().includes(q)" in matches, "板块不接首字母（仅包含匹配）"
+
+
+def test_open_vs_pct_filter_multiselect_dd(html):
+    """开盘涨幅下拉三态（<竞价涨幅/=竞价涨幅/>竞价涨幅）：键与两列显示同源
+    （竞价=pct0915→realtimePct、开盘=pct0925→auctionPct 回退）；相等=两位小数
+    显示口径同值；任一侧缺值不归任何档（勾选任意档均排除缺值行）；复选并集。"""
+    key_fn = _fn(html, "alOpenVsKey")
+    assert "r.pct0925 != null ? r.pct0925 : r.auctionPct" in key_fn, "开盘取值与开盘列同源"
+    assert "r.pct0915 != null ? r.pct0915 : r.realtimePct" in key_fn, "竞价取值与竞价列同源"
+    assert "toFixed(2) === a.toFixed(2)" in key_fn, "相等=两位小数显示口径"
+    assert "'eq' : o > a ? 'gt' : 'lt'" in key_fn, "三态划分"
+    assert ("const AL_OPEN_VS_CN = { lt: '<竞价涨幅', eq: '=竞价涨幅', "
+            "gt: '>竞价涨幅' }") in html, "三态候选在册"
+    assert "if (k) cnt[k] = (cnt[k] || 0) + 1" in _fn(html, "alOpenVsCnt"), "缺值不计入候选计数"
+    matches = _fn(html, "alMatches")
+    assert "alPickOn(f.openVs) && !f.openVs.includes(alOpenVsKey(row))" in matches, "缺值键不在候选即排除"
+    assert "openVs: [], openVsDDOpen: false" in html, "core 初始 openVs 结构在册"
 
 
 def test_status_bar_routing_and_nits(html):
