@@ -105,8 +105,8 @@ def run_jiuyan_preflight(today: str) -> dict[str, Any]:
     """盘后链预检（2026-11-04 用户裁决）：韭研远端名单数 vs 落库 final 一致性。
 
     背景：韭研异动解析盘后持续补名单，15:35 采集版可能不完整（当日实测 44 只、
-    晚间 136；THS 独立口径涨停 116+炸板 32）——名单不完整不得打标（不完整投喂
-    会烧 token 且下游叙事/归因全部基于残名单）。
+    晚间 136；THS 独立口径涨停 116+炸板 32）——名单不完整不得进入下游消费
+    （残名单会污染读口板籍/连板/高度口径），链拦停待人工。
 
     规则：**非交易日直接跳过**（2026-11-07 事故：周六预检仍探针+重采，把韭研「最近
     交易日」(11-06) 名单落到 11-07 名下产生 42 只残档；韭研端点非交易日返回最近
@@ -199,7 +199,7 @@ def run_jiuyan_preflight(today: str) -> dict[str, Any]:
                 "remoteCountsAll": remote, "storedCountsAll": stored,
                 "repairs": repairs,
                 "error": {"code": "jiuyan_preflight_inconsistent",
-                          "message": f"补齐 {_JIUYAN_PREFLIGHT_MAX_REPAIRS} 次后远端={remote} 落库={stored} 仍不一致，名单不完整不得打标，链拦停待人工"}}
+                          "message": f"补齐 {_JIUYAN_PREFLIGHT_MAX_REPAIRS} 次后远端={remote} 落库={stored} 仍不一致，名单不完整不得进入下游消费，链拦停待人工"}}
     except Exception as exc:  # noqa: BLE001 — 预检自身异常不拦链（不可校验 ≠ 不一致，fail-visible）
         return {"ok": True, "date": today, "checked": False, "repairs": repairs,
                 "warning": {"code": "jiuyan_preflight_error",
@@ -1127,68 +1127,10 @@ def run_theme_corpus_collect_once(today: str | None = None, *,
     return {"ok": ok_all, "date": today, "collectors": results}
 
 
-def _run_jiuyan_label_step(today: str, dry_run: bool = False) -> dict[str, Any]:
-    """个股驱动打标日增量（advisory 步，2026-10-03 用户裁决挂链）。
-
-    - 门控与相位哨兵同源（当日 jiuyan final + 15:00 盘面帧）；
-    - 子进程=jev_label_jiuyan --start/--end 当日（幂等：已 ok 标签自动跳过，用户裁决挂链）；
-    - 2026-11-03 用户裁决：午盘只采名单不投喂不打标，本步=当日唯一投喂口；
-      「单日每股只投喂一次」幂等判据保留，供历史 midday 档回填与手动重跑兼容。
-    - 2026-11-13 用户裁决：final 投喂收窄为各板块龙一/二/三（dragon_rows 单源 top=3），
-      跟风股不投喂（没参考价值且烧 token；≈21 万 tokens/交易日为收窄前全量历史口径）。
-    - **advisory 语义**：失败/跳过不翻转 after-market 整体 ok（证据链积累，非生产数据链）。
-    """
-    if dry_run:
-        return {"ok": True, "skipped": True, "reason": "dry_run"}
-    try:
-        db = repository_factory.get_runtime_mongodb_database()
-        should, reason = _should_run_phase_band(db, today)  # 同一原料门控
-    except Exception as exc:  # noqa: BLE001
-        should, reason = False, f"gate error: {exc}"
-    if not should:
-        return {"ok": True, "skipped": True, "reason": reason}
-    try:
-        cmd = [sys.executable, "-m", "backend.operations.jev_label_jiuyan",
-               "--start", today, "--end", today,
-               # 批次C I13：预算护栏常态确认——本步挂链本身经 2026-10-03 用户裁决批准
-               # （≈21万 tokens/日为收窄前全量历史口径；收窄后仅投喂板块龙一/二/三，2026-11-13 裁决）
-               "--confirm-budget"]
-        # F2 门控（融合总纲）：个股相位分线附带打标默认关，环境变量 JIUYAN_STOCK_PHASE_ENABLED=1
-        # 且用户明确批准 token 成本后才可开启（≈3-5 万 tokens/日合并口径；开启前零额外调用）
-        if os.environ.get("JIUYAN_STOCK_PHASE_ENABLED") == "1":
-            cmd += ["--with-stock-phase"]
-        proc = subprocess.run(
-            cmd,
-            cwd=str(Path(__file__).resolve().parents[2]),
-            capture_output=True, text=True, timeout=_PULSE_TIMEOUT_SECONDS,
-        )
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "error": {"code": "jiuyan_label_timeout", "message": f"timeout {_PULSE_TIMEOUT_SECONDS}s"}}
-    if proc.returncode != 0:
-        return {"ok": False, "error": {"code": "jiuyan_label_failed", "message": (proc.stderr or proc.stdout or "")[-400:]}}
-    labeled = None
-    degraded = None
-    verify_error: str | None = None
-    try:
-        db = repository_factory.get_runtime_mongodb_database()
-        docs = list(db["hotlist_jev_driver_labels"].find(
-            {"tradingDate": today, "origin": {"$ne": "phase_band_daily"}}, {"status": 1}))
-        labeled = sum(1 for d in docs if d.get("status") == "ok")
-        # 2026-10-05 批次A I5：降级面结构化回传，不再只留在子进程 stdout（fail-visible）
-        degraded = len(docs) - labeled
-    except Exception as exc:  # noqa: BLE001 — advisory 步不翻转整体状态
-        verify_error = f"verify_failed: {exc}"
-    result: dict[str, Any] = {"ok": True, "date": today,
-                              "labeledToday": labeled, "degradedToday": degraded}
-    if verify_error:
-        result["verifyError"] = verify_error
-    return result
-
-
 def _run_relay_index_step(today: str, dry_run: bool = False) -> dict[str, Any]:
     """连板情绪指数日判定（advisory 步，2026-10-12 用户裁决挂链）。
 
-    - 门控与 jiuyanLabel 同源（当日 jiuyan final + 15:00 盘面帧）；
+    - 门控与 phasePulse 同源 _should_run_phase_band（当日 jiuyan final + 15:00 盘面帧）；
     - 子进程=jev_relay_index --relay-day 当日（幂等：当日 RELAY 文档已 ok 自动跳过，七题一 call ≈5.5k tokens/日）；
     - **advisory 语义**：失败/跳过不翻转 after-market 整体 ok（叙事证据链，非生产数据链）。
     """
@@ -1250,7 +1192,7 @@ def _run_sector_nodes_step(today: str, dry_run: bool = False) -> dict[str, Any]:
 
     - 纯本地确定性判定（analysis/hotlist/sector_nodes 判据表，零 token）；
     - 门控与 relayIndex 同源（当日韭研 final + 15:00 盘面帧，_should_run_phase_band）；
-    - v5.1 链序（2026-11-09 三链合一）：提前到 phasePulse/jiuyanLabel 之前——龙一只算
+    - v5.1 链序（2026-11-09 三链合一）：提前到 phasePulse 之前——龙一只算
       一次落一次库，题材龙头打标/梯队表/下游 advisory 全部消费本档（昨日节点仍读昨日
       文档成链，升序回填天然满足）；
     - **advisory 语义**：失败/跳过不翻转 after-market 整体 ok。
@@ -1291,7 +1233,7 @@ def _run_leader_wzs_step(today: str, dry_run: bool = False) -> dict[str, Any]:
     """龙头弱转强单日落库（advisory 步，P2 Q6:A 挂链，预登记 v5 P1）。
 
     - 纯本地确定性（观察池+①②事件流，零 token，hotlist_jev_leader_wzs）；
-    - 链序在 jiuyanLabel 之后（当日 final + THS 池已落）；
+    - 链序在收盘名单采集落库后（当日 final + THS 池已齐）；
     - **advisory 语义**：失败/跳过不翻转 after-market 整体 ok；回填脚本可随时
       幂等补齐（--refresh）。"""
     if dry_run:
@@ -1911,7 +1853,7 @@ def run_after_market_once(
     settings = get_settings()
     if settings.storage_backend == "mongodb":
         # 盘后链预检（2026-11-04 用户裁决）：jiuyan 名单数与落库一致才往下跑；不一致先
-        # 幂等重采补齐，补齐仍失败 → 拦停（stoppedAt=jiuyanPreflight），不烧不完整投喂。
+        # 补齐仍不一致 → 拦停（stoppedAt=jiuyanPreflight），保证当日下载的涨停名单完整。
         # pytest 环境跳过（§1.2-7 测试禁真调用：预检会真调 auth/浏览器铸造；
         # run_jiuyan_preflight 自身单测走全 monkeypatch，不受此守卫影响）。
         if not dry_run and not os.environ.get("PYTEST_CURRENT_TEST"):
@@ -1963,7 +1905,6 @@ def run_after_market_once(
         # 盘面脉拍（M3 advisory 步）：EOD 刷新后数据齐，子进程隔离跑当月至今相位快照；
         # 失败/跳过只记结果不翻转整体 ok，也不参与 stopped_at（研究证据链，非生产数据链）
         pulse_result = _run_phase_pulse_step(today, dry_run=dry_run)
-        jiuyan_label_result = _run_jiuyan_label_step(today, dry_run=dry_run)
         # 链序硬约束：zhabanLabel 必须先于 relayIndex——relay 叙事「今日炸板面」段消费
         # 当日炸板归因打标（hotlist_jev_zhaban_labels status=ok），反序则当日归因永远赶不上
         # 叙事组装（2026-10-14/10-15 实证：relay 16:18-16:27 出数、归因 16:20-16:36 才落库，
@@ -1996,13 +1937,12 @@ def run_after_market_once(
         return _result(
             ok=hotlist_ok and backup_ok and archive_ok,
             started_at=started_at,
-            steps=["hotlistSentiment", "mongodbBackup", "snapshotArchiveR2", "sectorNodes", "phasePulse", "jiuyanLabel", "zhabanLabel", "marketCycle", "relayIndex", "marketCycleRef", "leaderWzs", "themeCycle", "relayBand", "phaseBand", "deepValley", "peakRevalidate", "jevDailyLine", "calibDriftMonitor", "amountVsSameRecord", "industryAliasBridge", "jiuyanRootBridge"],
+            steps=["hotlistSentiment", "mongodbBackup", "snapshotArchiveR2", "sectorNodes", "phasePulse", "zhabanLabel", "marketCycle", "relayIndex", "marketCycleRef", "leaderWzs", "themeCycle", "relayBand", "phaseBand", "deepValley", "peakRevalidate", "jevDailyLine", "calibDriftMonitor", "amountVsSameRecord", "industryAliasBridge", "jiuyanRootBridge"],
             results={
                 "hotlistSentiment": hotlist_result,
                 "mongodbBackup": backup_result,
                 "snapshotArchiveR2": archive_result,
                 "phasePulse": pulse_result,
-                "jiuyanLabel": jiuyan_label_result,
                 "zhabanLabel": zhaban_label_result,
                 "relayIndex": relay_index_result,
                 "sectorNodes": sector_nodes_result,

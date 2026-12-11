@@ -85,7 +85,7 @@ def test_after_market_job_in_mongodb_mode_runs_hotlist_sentiment_only(monkeypatc
     # 叙事只能写「未覆盖（0/N，归因证据缺失）」）。
     # v8 解环（Option A，2026-11-12）：marketCycle 确定性步在 relayIndex 之前（relay v8 叙事
     # 需当日 market_cycle 语料），marketCycleRef 在 relayIndex 之后补刷并列参照。
-    assert result["steps"] == ["hotlistSentiment", "mongodbBackup", "snapshotArchiveR2", "sectorNodes", "phasePulse", "jiuyanLabel", "zhabanLabel", "marketCycle", "relayIndex", "marketCycleRef", "leaderWzs", "themeCycle", "relayBand", "phaseBand", "deepValley", "peakRevalidate", "jevDailyLine", "calibDriftMonitor", "amountVsSameRecord", "industryAliasBridge", "jiuyanRootBridge"]   # 末尾两 advisory 步：名称桥/粗桶对照层日终补齐（2026-11-14）
+    assert result["steps"] == ["hotlistSentiment", "mongodbBackup", "snapshotArchiveR2", "sectorNodes", "phasePulse", "zhabanLabel", "marketCycle", "relayIndex", "marketCycleRef", "leaderWzs", "themeCycle", "relayBand", "phaseBand", "deepValley", "peakRevalidate", "jevDailyLine", "calibDriftMonitor", "amountVsSameRecord", "industryAliasBridge", "jiuyanRootBridge"]   # 末尾两 advisory 步：名称桥/粗桶对照层日终补齐（2026-11-14）
     assert result["results"]["amountVsSameRecord"]["skipped"] is True  # dry_run 短路
     assert result["results"]["jevDailyLine"]["skipped"] is True  # dry_run 短路
     assert "jevVoteRecheck" not in result["results"]  # 2026-10-15 用户裁决摘除（浪费 token）
@@ -144,7 +144,7 @@ def test_after_market_job_in_mongodb_mode_surfaces_hotlist_sentiment_failure(mon
 
 
 _ADVISORY_STEP_STUBS = (
-    "_run_sector_nodes_step", "_run_phase_pulse_step", "_run_jiuyan_label_step",
+    "_run_sector_nodes_step", "_run_phase_pulse_step",
     "_run_zhaban_label_step", "_run_market_cycle_step", "_run_relay_index_step",
     "_run_market_cycle_reference_step", "_run_leader_wzs_step", "_run_theme_cycle_step",
     "_run_relay_band_step", "_run_phase_band_step", "_run_deep_valley_step",
@@ -722,182 +722,6 @@ def test_phase_band_failure_does_not_flip_chain(monkeypatch: Any) -> None:
     assert calls == ["hotlist", "backup", "archiveR2", "pulse", "phaseBand"]
 
 
-def test_jiuyan_label_gate_skips_without_material(monkeypatch: Any) -> None:
-    """无韭研 final → 个股打标跳过，子进程不启动。"""
-    from backend.operations import schedule
-
-    class FakeCollection:
-        def find_one(self, _query, _projection=None):
-            return None
-
-    class FakeDb:
-        def __getitem__(self, name):
-            return FakeCollection()
-
-    monkeypatch.setattr(
-        "backend.operations.schedule.repository_factory.get_runtime_mongodb_database",
-        lambda: FakeDb(),
-    )
-    ran: list[str] = []
-    monkeypatch.setattr(schedule.subprocess, "run", lambda *a, **k: ran.append("subprocess"))
-
-    result = schedule._run_jiuyan_label_step("2026-10-11")
-
-    assert result["ok"] is True and result["skipped"] is True
-    assert "no jiuyan final" in result["reason"]
-    assert ran == []
-
-
-def test_jiuyan_label_step_runs_subprocess_and_counts(monkeypatch: Any) -> None:
-    """原料齐 → 子进程跑当日个股打标，回读当日 ok 标签数。"""
-    from backend.operations import schedule
-
-    class FakeCol:
-        def __init__(self, name):
-            self.name = name
-
-        def find(self, _query, _projection=None):
-            # 批次A：验证查询改拉 status 字段统计 ok/降级面（degradedToday）
-            return [{"_id": "1", "status": "ok"}, {"_id": "2", "status": "ok"}]
-
-        def find_one(self, _query, _projection=None):
-            return {"_id": "x"}
-
-    class FakeDb:
-        def __getitem__(self, name):
-            return FakeCol(name)
-
-    monkeypatch.setattr(
-        "backend.operations.schedule.repository_factory.get_runtime_mongodb_database",
-        lambda: FakeDb(),
-    )
-    captured: dict = {}
-
-    def fake_run(cmd, **kwargs):
-        captured["cmd"] = cmd
-        return type("Proc", (), {"returncode": 0, "stderr": "", "stdout": ""})()
-
-    monkeypatch.setattr(schedule.subprocess, "run", fake_run)
-
-    result = schedule._run_jiuyan_label_step("2026-10-12")
-
-    assert result["ok"] is True and result["labeledToday"] == 2
-    assert result["degradedToday"] == 0  # 批次A I5：降级面结构化回传
-    assert "backend.operations.jev_label_jiuyan" in " ".join(captured["cmd"])
-    assert "--start" in captured["cmd"] and "2026-10-12" in captured["cmd"]
-
-
-def test_jiuyan_stock_phase_gate_default_off(monkeypatch: Any) -> None:
-    """F2 成本防火墙（review P1-E）：JIUYAN_STOCK_PHASE_ENABLED 未设 → 命令不含 --with-stock-phase（零额外 token）。"""
-    from backend.operations import schedule
-
-    class FakeCol:
-        def find(self, _query, _projection=None):
-            return [{"_id": "1"}]
-
-        def find_one(self, _query, _projection=None):
-            return {"_id": "x"}
-
-    class FakeDb:
-        def __getitem__(self, name):
-            return FakeCol()
-
-    monkeypatch.setattr(
-        "backend.operations.schedule.repository_factory.get_runtime_mongodb_database",
-        lambda: FakeDb(),
-    )
-    captured: dict = {}
-
-    def fake_run(cmd, **kwargs):
-        captured["cmd"] = cmd
-        return type("Proc", (), {"returncode": 0, "stderr": "", "stdout": ""})()
-
-    monkeypatch.setattr(schedule.subprocess, "run", fake_run)
-    monkeypatch.delenv("JIUYAN_STOCK_PHASE_ENABLED", raising=False)
-
-    result = schedule._run_jiuyan_label_step("2026-10-12")
-    assert result["ok"] is True
-    assert "--with-stock-phase" not in captured["cmd"]
-
-
-def test_jiuyan_stock_phase_gate_enabled_adds_flag(monkeypatch: Any) -> None:
-    """JIUYAN_STOCK_PHASE_ENABLED=1（用户批准成本后）→ 命令带 --with-stock-phase。"""
-    from backend.operations import schedule
-
-    class FakeCol:
-        def find(self, _query, _projection=None):
-            return [{"_id": "1"}]
-
-        def find_one(self, _query, _projection=None):
-            return {"_id": "x"}
-
-    class FakeDb:
-        def __getitem__(self, name):
-            return FakeCol()
-
-    monkeypatch.setattr(
-        "backend.operations.schedule.repository_factory.get_runtime_mongodb_database",
-        lambda: FakeDb(),
-    )
-    captured: dict = {}
-
-    def fake_run(cmd, **kwargs):
-        captured["cmd"] = cmd
-        return type("Proc", (), {"returncode": 0, "stderr": "", "stdout": ""})()
-
-    monkeypatch.setattr(schedule.subprocess, "run", fake_run)
-    monkeypatch.setenv("JIUYAN_STOCK_PHASE_ENABLED", "1")
-
-    result = schedule._run_jiuyan_label_step("2026-10-12")
-    assert result["ok"] is True
-    assert "--with-stock-phase" in captured["cmd"]
-
-
-def test_jiuyan_label_failure_does_not_flip_chain(monkeypatch: Any) -> None:
-    """advisory 语义：个股打标失败只进 results，不翻转整体 ok。"""
-    calls: list[str] = []
-    monkeypatch.setattr(
-        "backend.operations.schedule.get_settings",
-        lambda: type("Settings", (), {"storage_backend": "mongodb", "archive_auto_dataset_id": "dragonboard_live", "archive_auto_snapshot_types": "half_hour"})(),
-    )
-    monkeypatch.setattr(
-        "backend.operations.schedule.repository_factory.get_runtime_mongodb_database",
-        lambda: "mongo-db",
-    )
-    monkeypatch.setattr(
-        "backend.operations.schedule.run_hotlist_sentiment_for_latest_day",
-        lambda db, dataset_id, snapshot_type, dry_run=False: calls.append("hotlist") or {"ok": True, "written": 1},
-    )
-    monkeypatch.setattr(
-        "backend.operations.schedule.run_mongodb_backup_once",
-        lambda *, dry_run=False, now=None: calls.append("backup") or {"ok": True, "skipped": True, "reason": "dry_run"},
-    )
-    monkeypatch.setattr(
-        "backend.operations.schedule.run_mongodb_snapshot_archive_once",
-        lambda *, dry_run=False: calls.append("archiveR2") or {"ok": True, "dryRun": True, "snapshotTypes": {}},
-    )
-    monkeypatch.setattr(
-        "backend.operations.schedule._run_phase_pulse_step",
-        lambda today, dry_run=False: calls.append("pulse") or {"ok": True, "month": "2026-10"},
-    )
-    monkeypatch.setattr(
-        "backend.operations.schedule._run_jiuyan_label_step",
-        lambda today, dry_run=False: calls.append("jiuyanLabel") or {"ok": False, "error": {"code": "jiuyan_label_failed", "message": "boom"}},
-    )
-    monkeypatch.setattr(
-        "backend.operations.schedule._run_phase_band_step",
-        lambda today, dry_run=False: calls.append("phaseBand") or {"ok": True, "phaseBand": "cold_lt40"},
-    )
-
-    from backend.operations.schedule import run_after_market_once
-
-    result = run_after_market_once(dry_run=True)
-
-    assert result["ok"] is True
-    assert result["results"]["jiuyanLabel"]["ok"] is False
-    assert calls == ["hotlist", "backup", "archiveR2", "pulse", "jiuyanLabel", "phaseBand"]
-
-
 def test_deep_valley_gate_skips_without_eod(monkeypatch: Any) -> None:
     """无 EOD 文档 → C9 复验跳过，子进程不启动。"""
     from backend.operations import schedule
@@ -998,10 +822,6 @@ def test_deep_valley_failure_does_not_flip_chain(monkeypatch: Any) -> None:
         lambda today, dry_run=False: calls.append("pulse") or {"ok": True, "month": "2026-10"},
     )
     monkeypatch.setattr(
-        "backend.operations.schedule._run_jiuyan_label_step",
-        lambda today, dry_run=False: calls.append("jiuyanLabel") or {"ok": True, "labeledToday": 0},
-    )
-    monkeypatch.setattr(
         "backend.operations.schedule._run_phase_band_step",
         lambda today, dry_run=False: calls.append("phaseBand") or {"ok": True, "phaseBand": "cold_lt40"},
     )
@@ -1021,7 +841,7 @@ def test_deep_valley_failure_does_not_flip_chain(monkeypatch: Any) -> None:
     assert result["ok"] is True
     assert result["results"]["deepValley"]["ok"] is False
     assert result["results"]["peakRevalidate"]["ok"] is True  # advisory：deepValley 失败不翻转 C10 步
-    assert calls == ["hotlist", "backup", "archiveR2", "pulse", "jiuyanLabel", "phaseBand", "deepValley", "peakRevalidate"]
+    assert calls == ["hotlist", "backup", "archiveR2", "pulse", "phaseBand", "deepValley", "peakRevalidate"]
 
 
 # ── jevVoteRecheck 自动步已摘除（2026-10-15 用户裁决「v4 挂自动调度可以删掉了，浪费 token」）──

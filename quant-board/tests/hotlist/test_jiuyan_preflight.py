@@ -2,7 +2,7 @@
 """盘后链预检测试（2026-11-04 用户裁决）：jiuyan 远端名单数 vs 落库一致性。
 
 背景：韭研异动解析盘后持续补名单，15:35 采集版可能不完整（当日实测 44 只、
-晚间 136）——名单不完整不得打标。17:00 链首 run_jiuyan_preflight：
+晚间 136）——名单不完整不得进入下游消费。17:00 链首 run_jiuyan_preflight：
 远端探针（count-pc，零 jev token）对账落库 counts.all；不一致先幂等重采补齐，
 补齐仍失败 → ok=False（链 stoppedAt=jiuyanPreflight 拦停）。
 

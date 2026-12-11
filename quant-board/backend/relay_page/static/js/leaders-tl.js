@@ -259,7 +259,6 @@ function eodRerun(key){
     });
 }
 
-// 真实 jev 调用（≈2K tokens/股）POST /limitup-labels/rerun 单股
 const rerunErrHead = r => {
   if (!r) return 'unknown';
   const v = r.errorCode || r.reason || r.detail || r.status || 'unknown';
@@ -270,35 +269,6 @@ const rerunErrBody = r => {
   const v = r.errorDetail || r.error || '';
   return (v && typeof v === 'object') ? JSON.stringify(v) : String(v);
 };
-
-function labRerun(key){
-  if (STATE.rerunBusy) return;
-  const e = (STATE.labelEntries || []).find(x => x.key === key);
-  const d = e && e.doc;
-  if (!d) return;
-  const rerunDate = d.tradingDate || String(d._id || '').split(':')[0] || '';
-  if (!rerunDate) { STATE.rerunMsg = { key: key, ok: false, text: '重跑未发起：行文档缺归属交易日（tradingDate/_id 均不可得）' }; renderLabels(); return; }
-  const ok = window.confirm(`重跑 ${rerunDate} ${d.name || d.code || ''} 驱动打标？\n\n将真实调用 jev 模型（约 2K tokens）重新判定该股并覆盖存档（沿用${d.labelSlot === 'midday' ? '午盘' : '收盘'}槽位）。`);
-  if (!ok) return;
-  STATE.rerunBusy = key;
-  STATE.rerunMsg = null;
-  renderLabels();
-  jpost('/api/hotlist-jev/limitup-labels/rerun', { date: rerunDate,
-    code: String(d.code || '').slice(-6), datasetId: d.datasetId || undefined })
-    .then(r => {
-      STATE.rerunBusy = null;
-      STATE.rerunMsg = { key: key, ok: !!(r && r.ok), text: (r && r.ok)
-        ? `重跑成功：${(r.doc && (r.doc.name || r.doc.code)) || d.code} · 驱动 ${DRIVER_CN[((r.doc || {}).label)] || ((r.doc || {}).label) || '-'} · 新鲜度 ${FRESH_CN[((r.doc || {}).freshness)] || ((r.doc || {}).freshness) || '-'} · 深度 ${CAT_DEPTH_CN[((r.doc || {}).catalystDepth)] || ((r.doc || {}).catalystDepth) || '-'} · ${(r.doc && r.doc.labelSlot) || '-'} 槽`
-        : `重跑未成功（${rerunErrHead(r)}）：${rerunErrBody(r)}` };
-      return loadAll();
-    })
-    .catch(err => {
-      STATE.rerunBusy = null;
-      STATE.rerunMsg = { key: key, ok: false,
-        text: '重跑请求失败：' + (err && err.message ? err.message : err) };
-      renderLabels();
-    });
-}
 
 // 行源=顶部日期单日（/theme-leaders?date=），与顶部日期控件联动
 const TL_CHOICE_CN = { high_ge65: '高', mid_45_65: '中', low_25_45: '低',

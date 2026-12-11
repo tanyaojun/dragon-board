@@ -24,7 +24,7 @@
 | 认证链（登录+铸造） | `backend/operations/jiuyan_auth.py`（2026-10-05） | resolve_auth 编排 / playwright 匿名页铸 token / 账号密码登录换 SESSION / Redis 双缓存 |
 | 存储层 | `backend/operations/jiuyan_store.py` | `jiuyan_action` 集合读写（date:kind 键控，幂等 upsert）+ token/session Redis 缓存 |
 | 回填 CLI | `backend/operations/jiuyan_backfill.py` | `--month YYYY-MM`，3-5s 间隔，分批铸 token |
-| 调度支线 | `backend/snapshot_collector/scheduler.py` | 交易日 12:05（midday）/ 15:35（final）各一次，每日 ≤2 次 |
+| 调度支线 | `backend/snapshot_collector/scheduler.py` | 交易日 15:35（final）一次，每日 ≤1 次（midday 午盘采集已拆除，2026-12-10 用户裁决） |
 | 读口 | `backend/api/hotlist_jev_routes.py` | `GET /api/hotlist-jev/jiuyan-action?date=` |
 | 前端 | jev 第 7 页签最小卡 | 按日折叠、板块分组、解析全文 |
 
@@ -56,7 +56,7 @@ fail-visible：缺源记 degradedSources，不伪造 0。**不写入 theme_stock
 
 ## 4. 采集时点与回填
 
-- 交易日 **12:05（midday）+ 15:35（final）** 各一次，每日 ≤2 次；非交易日跳过（trading calendar）。
+- 交易日 **15:35（final）** 一次，每日 ≤1 次；非交易日跳过（trading calendar）；midday 午盘采集已拆除（2026-12-10 用户裁决，历史 midday 档已归档 drop，见 jiuyan-label-chain-removal-20261210.md）。
 - 回填：`jiuyan_backfill.py --month 2026-09`（**2026-10-05 起 --token 可选：缺省走 `jiuyan_auth.resolve_auth` 自动认证链**；--token/--timestamp 手动路径保留），逐请求 2-5s 间隔；fail-visible 中止后 --skip-existing 续跑。
 
 ## 5. 第一版边界（先落库后接线）

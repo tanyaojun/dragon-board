@@ -633,11 +633,14 @@ MongoDB 模式下，该入口只执行日终热榜情绪落库：
 
 迁移前 SQLite 模式仍保留旧 `backup-snapshot-day -> archive-auto-once -> push-archive-backup -> prune-backup` 编排；MongoDB 模式不得触碰旧 archive/prune 链路。
 
-MongoDB 模式盘后链（`scripts/register_after_market_task.ps1` 注册，每日 16:00）在三个生产步
+MongoDB 模式盘后链（`scripts/register_after_market_task.ps1` 注册，每日 17:00，链首预检
+`jiuyanPreflight` 对账韭研 final 下载完整性）在三个生产步
 （`hotlistSentiment` / `mongodbBackup` / `snapshotArchiveR2`，任一失败置 `stoppedAt`）之后跑一串
-**advisory 步**（失败/跳过只进 `results`，不翻转整体 ok、不参与 `stoppedAt`）：`phasePulse`、
-`jiuyanLabel`、`zhabanLabel`、`relayIndex`、`relayBand`、`phaseBand`、`deepValley`、
-`peakRevalidate`、`jevDailyLine`、`calibDriftMonitor`、`amountVsSameRecord`、`voteWinrateLedger`。
+**advisory 步**（失败/跳过只进 `results`，不翻转整体 ok、不参与 `stoppedAt`）：`sectorNodes`、
+`phasePulse`、`zhabanLabel`、`marketCycle`、`relayIndex`、`marketCycleRef`、`leaderWzs`、
+`themeCycle`、`relayBand`、`phaseBand`、`deepValley`、
+`peakRevalidate`、`jevDailyLine`、`calibDriftMonitor`、`amountVsSameRecord`、
+`industryAliasBridge`、`jiuyanRootBridge`。
 其中 `relayBand`（2026-10-19）重算分带实测表（零模型调用，门控=产物 `window.end` < 最新 ok 判定日
 才跑；失败保留旧表并撤掉半成品）。
 

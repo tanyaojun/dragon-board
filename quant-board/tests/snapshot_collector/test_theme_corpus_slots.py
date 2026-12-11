@@ -29,11 +29,11 @@ def test_theme_corpus_slots_config():
 
 def test_theme_corpus_state_keys_isolated_from_jiuyan():
     """state key = f"theme:{kind}"，kind 必须带 theme: 前缀——与韭研裸 kind
-    （preopen/midday/final）不同命名空间，否则同日状态互踩（误跳跑/双跑）。"""
+    （final；midday 已拆除）不同命名空间，否则同日状态互踩（误跳跑/双跑）。"""
     from backend.snapshot_collector import scheduler
     import inspect
     src = inspect.getsource(scheduler)
     assert 'f"theme:{theme_kind}"' in src, "题材采集 state key 必须是 theme:{kind}（与韭研隔离）"
     kinds = {kind for _, kind, _ in _THEME_CORPUS_ATTEMPTS}
-    jiuyan_kinds = {"preopen", "midday", "final"}  # 韭研 _JIUYAN_ATTEMPTS 的裸 kind
+    jiuyan_kinds = {"final"}  # 韭研 _JIUYAN_ATTEMPTS 的裸 kind（midday 已拆除）
     assert all(f"theme:{k}" != j for k in kinds for j in jiuyan_kinds)

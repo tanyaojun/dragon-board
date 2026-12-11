@@ -63,8 +63,8 @@ def get_limitup_labels(date: str, with_raw: int = 0) -> Any:
         # 2026-10-10 增补：个股高度/封板时间/板块 + 漏标连板标记
         # （join 抽 jev_label_jiuyan.jiuyan_board_info，与 _jiuyan_ladder 同口径；
         #   失败/降级置结构化旗标，不阻断主读口，前端据旗标注记高度口径状态）
-        # 2026-10-21 用户报障修复：盘中只有 {date}:midday 午盘名单（12:05 采集落库；
-        # 原 12:30 投喂槽已于 2026-11-03 移除，名单仍供读口兑底），
+        # 历史口径：盘中仅有 {date}:midday 午盘名单时（原 12:05 采集已拆除，存量档已归档
+        # drop、仅手动回填可再现；午盘兑底路径保留），
         # final 缺失导致封板时间/原因/高度/领涨四列恒空 → 开启午盘兑底，
         # 并以 boardJoinSlot=midday 显式注记口径（不冒充收盘，§4.0）
         try:
@@ -640,82 +640,3 @@ def post_theme_leader_rerun(payload: ThemeLeaderRerunPayload) -> dict[str, Any]:
         },
     }
 
-
-# ── 涨停复盘个股驱动打标「单股复跑」（2026-10-21 用户需求，日志详情卡【重跑】） ──
-# 范式对齐 /theme-leaders/rerun（F6：computedAt 未刷新=未真重判，显式报错不冒充成功）。
-class LimitupLabelRerunPayload(BaseModel):
-    """单只个股-日驱动打标重跑（真实调用 jev ≈2K tokens/次）。"""
-    date: str
-    code: str
-    datasetId: str | None = None
-
-
-@router.post("/limitup-labels/rerun")
-def post_limitup_label_rerun(payload: LimitupLabelRerunPayload) -> dict[str, Any]:
-    """单股**重跑**驱动打标（涨停复盘行展开日志详情卡【重跑】按钮）：
-
-    - 复用生产打标入口 ``jev_label_jiuyan.run``（``force=True`` + ``only_codes`` 单股过滤，
-      不带 only_codes 会整日重烧 ≈21 万 tokens）；
-    - 槽位沿用旧档 ``labelSlot``（midday 档沿午盘口径重判；伪午盘/名单缺失显式报错）；
-    - 旧档带 phaseBand（五题合并代际）→ ``with_stock_phase=True`` 同 call 重建，相位不丢；
-    - ``force=True`` 覆盖幂等；失败照常落 degraded 或不覆盖（computedAt 未刷新 → not_rerun）。
-    """
-    if not ((os.environ.get("JEV_TYPESAFE_KEY") or "").strip()
-            or (os.environ.get("JEV_CF_TOKEN") or "").strip()):
-        return {"ok": False, "errorCode": "missing_token",
-                "error": "JEV_TYPESAFE_KEY / JEV_CF_TOKEN not configured"}
-    date = (payload.date or "").strip()
-    code = (payload.code or "").strip()[-6:]
-    if not date or not code:
-        return {"ok": False, "errorCode": "bad_payload", "error": "date and code required"}
-    try:
-        db = repository_factory.get_runtime_mongodb_database()
-    except Exception as exc:
-        return {"ok": False, "degraded": True, "reason": f"mongodb_unavailable: {exc}"}
-    try:
-        from backend.analysis.hotlist.jev_driver_ammo import DEFAULT_DATASET_ID
-        from backend.operations.jev_label_jiuyan import (
-            DEFAULT_ACCOUNT_ID, SLOT_MIDDAY, midday_source_state, run)
-
-        col = db["hotlist_jev_driver_labels"]
-        before = col.find_one({"_id": f"{date}:{code}"})
-        if before is None:
-            return {"ok": False, "errorCode": "not_found",
-                    "error": f"{date}:{code} 无驱动打标存档（该 code 不在当日名单）"}
-        slot = before.get("labelSlot") if before.get("labelSlot") in ("final", "midday") else "final"
-        if slot == SLOT_MIDDAY:
-            state = midday_source_state(db, date)
-            if not state["ok"]:
-                return {"ok": False, "errorCode": "midday_not_feedable",
-                        "error": f"午盘名单不可投喂（{state['reason']}）：{state['detail']}"
-                                 f"；该档不可按午盘口径重判，走收盘链投喂"}
-        before_at = before.get("computedAt")
-        tok = os.environ.get("JEV_CF_TOKEN") or ""
-        acc = os.environ.get("JEV_CF_ACCOUNT", DEFAULT_ACCOUNT_ID)
-        run(date, date, False, tok, acc, workers=1,
-            with_stock_phase=bool(before.get("phaseBand")),
-            dataset_id=payload.datasetId or DEFAULT_DATASET_ID,
-            confirm_budget=True, force=True, only_codes={code}, slot=slot)
-        doc = col.find_one({"_id": f"{date}:{code}"})
-    except Exception as exc:
-        return {"ok": False, "degraded": True, "reason": f"limitup_label_rerun_failed: {exc}"}
-    if doc is None or doc.get("computedAt") == before_at:
-        return {"ok": False, "errorCode": "not_rerun",
-                "error": f"{date}:{code} computedAt 未刷新（入口跳过或两次 jev 调用均失败，未真重判）"}
-    return {
-        "ok": True,
-        "doc": {
-            "tradingDate": doc.get("tradingDate"), "code": doc.get("code"),
-            "name": doc.get("name"), "labelSlot": doc.get("labelSlot"),
-            "status": doc.get("status"), "label": doc.get("label"),
-            # 2026-10-22 用户报障修复：返回档补 freshness/depth/buySide（此前复跑后详情卡
-            # 横幅只回显驱动标签，新鲜度/深度/买盘变化不可见，用户误判复跑未生效）
-            "catalystDepth": doc.get("catalystDepth"),
-            "freshness": doc.get("freshness"),
-            "buySideLogic": doc.get("buySideLogic"),
-            "questionSetVersion": doc.get("questionSetVersion"),
-            "errorCode": doc.get("errorCode"), "errorDetail": doc.get("errorDetail"),
-            "model": doc.get("model"), "usage": doc.get("usage"),
-            "latencyMs": doc.get("latencyMs"), "computedAt": doc.get("computedAt"),
-        },
-    }

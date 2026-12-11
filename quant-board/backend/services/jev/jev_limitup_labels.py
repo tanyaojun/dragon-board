@@ -76,9 +76,7 @@ def collect_limitup_labels(db: Any, date: str, with_raw: bool = False) -> dict[s
             item = {
                 "code": d.get("code"),
                 "name": d.get("name"),
-                # 归属交易日（2026-10-22 报障修复）：个股复跑（POST /limitup-labels/rerun）
-                # 以行内 tradingDate 组 payload，此前缺此字段 → 前端发 undefined → 后端 422，
-                # 详情卡重跑按钮永远失败（banner 显示 [object Object]）
+                # 归属交易日：读口行内 tradingDate=入参 date（单一事实源，不取存档字段防陈旧）
                 "tradingDate": date,
                 "label": d.get("label"),
                 "labelProbabilities": d.get("driverProbabilities"),
@@ -90,7 +88,7 @@ def collect_limitup_labels(db: Any, date: str, with_raw: bool = False) -> dict[s
                 "board": ctx.get("board"),
                 "inHotlist": bool(ctx.get("inHotlist")),
                 "rank": rank,
-                # 投喂槽位（2026-10-20）：midday=午盘名单口径（12:30 调度投喂已于 2026-11-03 移除，存量档保留）/final=收盘投喂（当日唯一自动投喂口）；
+                # 投喂槽位口径：midday=午盘名单口径（存量档已归档 drop，仅手动回填可再现）/final=收盘名单口径（投喂打标链已拆除，无自动投喂）；
                 # 旧档无此字段 → None（前端不伪造槽位，也不当收盘档冒充）
                 "labelSlot": d.get("labelSlot"),
                 "jiuyanFetchedAt": d.get("jiuyanFetchedAt"),

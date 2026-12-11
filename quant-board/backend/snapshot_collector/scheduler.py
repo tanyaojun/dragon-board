@@ -68,8 +68,8 @@ class SnapshotCollectorScheduler:
         # timer can skip already-persisted slots without a round-trip to Mongo.
         self._completed_today: set[str] = set()
         self._completed_date: str | None = None
-        # 韭研公社异动支线（交易日 12:05 midday / 15:35 final，每日各 ≤1 次；
-        # 2026-11-03 用户裁决：午盘只采名单，不投喂不打标，盘后链全量投喂；
+        # 韭研公社异动支线（交易日 15:35 final，每日 ≤1 次；
+        # 2026-12-10 用户裁决：midday 午盘采集已拆除，只保留收盘后采集；
         # 2026-11-04 用户裁决：15:35 版可能不完整（韭研盘后补名单），完整性由
         # 17:00 盘后链预检 run_jiuyan_preflight 保障：远端探针 vs 落库，不一致先补齐）
         self._jiuyan_task: asyncio.Task[None] | None = None
@@ -535,12 +535,12 @@ snapshot_collector_scheduler = SnapshotCollectorScheduler()
 
 
 
-# ── 韭研公社异动每日采集（交易日 12:05 midday / 15:35 final，每日各 ≤1 次） ──────────
+# ── 韭研公社异动每日采集（交易日 15:35 final，每日 ≤1 次） ──────────
 
 _JIUYAN_ATTEMPTS = (
-    (datetime.time(12, 5), "midday"),
     # 15:35 版可能不完整（韭研盘后补名单，2026-11-04 实测 44 只/晚间 136）：
     # 完整性由 17:00 盘后链预检 run_jiuyan_preflight 保障（探针对账，不一致先补齐）。
+    # midday 午盘采集已拆除（2026-12-10 用户裁决：drop 午盘数据集，只保留收盘后采集）。
     (datetime.time(15, 35), "final"),
 )
 
@@ -927,11 +927,12 @@ async def run_jiuyan_attempt(date: str, kind: str) -> dict:
 
 
 async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
-    """交易日 12:05 采 midday、15:35 采 final（每日各 ≤1 次）；authFailed 自愈重试一次
+    """交易日 15:35 采 final（每日 ≤1 次）；authFailed 自愈重试一次
     （清缓存重新解析，可触发浏览器铸造/登录，见 jiuyan_auth），仍失败如实记状态。
 
-    2026-11-03 用户裁决：午盘只采名单（落 `jiuyan_action` 供盘中读口），不投喂不打标；
-    投喂打标统一在 17:00 盘后链 `jiuyanLabel` 步全量执行（单日每股一次幂等保留）。
+    2026-11-03 用户裁决：不投喂不打标。
+    2026-12-10 用户裁决：jiuyan 只下载涨停数据，jev 投喂打标链已拆除，采集链无下游打标步；
+    midday 午盘采集同步拆除（午盘数据集已 drop），只保留 15:35 收盘后采集。
 
     与主采集循环互不阻塞（collect 走 asyncio.to_thread）。轮询间隔 ≤60s：分钟粒度槽
     按分钟边界对齐，秒偏移槽（竞价龙头 09:25:20 / 终值闸门 09:25:35）按时点对齐。

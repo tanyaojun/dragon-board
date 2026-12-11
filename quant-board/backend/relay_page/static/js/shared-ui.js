@@ -135,18 +135,14 @@ function detailHtml(e, view){
   // 重跑入口 busy 全局禁用防并发
   const rerunKind = view === 'relay' ? 'relay'
     : view === 'slot' ? (e.kind === 'slot' ? 'slot' : (e.kind === 'eod' ? 'eod' : null))
-    : view === 'lab' ? 'lab'
     : null;
   const busy = !!rerunKind && STATE.rerunBusy === e.key;
   const rerunCall = rerunKind === 'relay' ? `relayRerun('${js(e.key)}')`
-    : rerunKind === 'slot' ? `slotRerun('${js(e.key)}')`
-    : rerunKind === 'lab' ? `labRerun('${js(e.key)}')` : `eodRerun('${js(e.key)}')`;
+    : rerunKind === 'slot' ? `slotRerun('${js(e.key)}')` : `eodRerun('${js(e.key)}')`;
   const rerunHint = rerunKind === 'relay'
     ? 'AI 重新判定该日情绪（结果缺失或异常时重试）'
     : rerunKind === 'slot'
     ? 'AI 重新判定该槽位（结果缺失或异常时重试）'
-    : rerunKind === 'lab'
-    ? 'AI 重新判定该股驱动四题'
     : 'AI 重新判定当日收盘情绪（结果缺失或异常时重试）';
   const rerunBtn = rerunKind
     ? `<button class="rerun"${busy ? ' disabled' : ''} title="${rerunHint}"

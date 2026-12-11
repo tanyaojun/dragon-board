@@ -20,7 +20,8 @@ from backend.market_proxy.redis_client import get_hotlist_redis_client
 
 COLLECTION_ACTION = "jiuyan_action"
 # 午盘名单「真午盘」时点窗（HH:MM，唯一来源：`jev_label_jiuyan.midday_source_state` 与本层共用）。
-# 真实午盘采集 = 12:05 尝试，实测落库 12:05~12:10；窗口放宽到 11:00~13:30 容忍重试/补采。
+# 午盘档历史口径：原 12:05 定时采集已拆除（2026-12-10，存量档已归档 drop，仅手动回填可再现）；
+# 本窗现仅用于判定手动回填产生的 midday 档是否「真午盘」，窗口 11:00~13:30。
 MIDDAY_NOON_WINDOW = ("11:00", "13:30")
 LATER_OBSERVATION_LIMIT = 5
 TOKEN_REDIS_KEY = "jiuyan:minted-token"
