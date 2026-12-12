@@ -332,3 +332,27 @@ def _akshare_offline_stub(monkeypatch):
                  "stock_zh_a_hist_tx", "stock_zh_a_daily"):
         setattr(fake, name, _offline)
     monkeypatch.setitem(sys.modules, "akshare", fake)
+
+
+@pytest.fixture(autouse=True)
+def _forbid_real_kpl_http_calls(monkeypatch):
+    """硬护栏（AGENTS §1.2-7 延伸，2026-12-12 评审 P1）：测试禁真连 KPL App 接口
+    （longhuvip.com）。_post_form 换 httpx 传输后 urllib 护栏不再覆盖该层，漏
+    mock 的测试在此显式失败，而非静默真连。注入 MockTransport 的测试放行（假
+    传输无外呼）；TestClient（ASGITransport，testserver 域）不在黑名单域。"""
+    try:
+        import httpx as _httpx
+    except ImportError:   # httpx 缺席时无该传输面可拦
+        return
+    real_send = _httpx.Client.send
+
+    def _guarded_send(self, request, **kwargs):
+        if not isinstance(getattr(self, "_transport", None), _httpx.MockTransport) \
+                and "longhuvip.com" in str(request.url):
+            raise AssertionError(
+                "测试禁止真连 KPL 接口（AGENTS §1.2-7）：必须 monkeypatch _post_form"
+                f" 或注入 MockTransport。url={str(request.url)[:120]}")
+        return real_send(self, request, **kwargs)
+
+    monkeypatch.setattr(_httpx.Client, "send", _guarded_send)
+    yield

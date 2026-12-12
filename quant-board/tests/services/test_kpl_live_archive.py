@@ -101,3 +101,41 @@ def test_archive_morning_live_push_ok_missing_failed():
     st4 = A.archive_morning_live(db3, DATE, fetcher=lambda st=100: {"ok": False, "reason": "x"})
     assert st4["pushState"] == "fetch_failed"
     assert A.load_auction_push(FakeDb(), DATE) is None
+
+def test_archive_morning_live_fetch_deadline_exceeded():
+    """总时长兑底（2026-12-11 晨跑 47s 挂起案例）：fetcher 超过 deadline →
+    fetch_failed + reason 含 deadline 标识，投影不落库。"""
+    import time as _t
+    db = FakeDb()
+
+    def slow(st=100):
+        _t.sleep(0.3)
+        return _payload([])
+    st = A.archive_morning_live(db, DATE, fetcher=slow, fetch_deadline_s=0.05)
+    assert st["ok"] is False and st["pushState"] == "fetch_failed"
+    assert "fetch_deadline_0.05s_exceeded" in (st.get("reason") or "")
+    assert A.load_auction_push(db, DATE) is None
+
+
+def test_archive_morning_live_fetch_deadline_generous_ok():
+    """deadline 宽裕时正常路径不受影响（投影照常落库）。"""
+    db = FakeDb()
+    push_item = {"id": "zb:d", "ts": _ts("09:15"), "time": "09:15",
+                 "comment": "竞价看龙头：机器人中重科技",
+                 "stocks": [{"code": "603135", "name": "中重科技", "pct": 3.0}]}
+    st = A.archive_morning_live(db, DATE, fetcher=lambda st=100: _payload([push_item]),
+                                fetch_deadline_s=5.0)
+    assert st["ok"] and st["pushState"] == "ok"
+    assert A.load_auction_push(db, DATE)["stocks"][0]["code"] == "603135"
+
+
+def test_archive_morning_live_fetch_deadline_disabled():
+    """fetch_deadline_s=0 关闭兑底：fetcher 调用方线程内直调。"""
+    db = FakeDb()
+    calls = []
+
+    def spy(st=100):
+        calls.append(st)
+        return _payload([])
+    st = A.archive_morning_live(db, DATE, fetcher=spy, fetch_deadline_s=0)
+    assert st["pushState"] == "missing" and calls == [100]

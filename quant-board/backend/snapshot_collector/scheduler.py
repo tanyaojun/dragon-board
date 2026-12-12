@@ -98,6 +98,9 @@ class SnapshotCollectorScheduler:
         # 独立定时循环 task（2026-11-21 用户裁决：后续项 5 串行解耦，评审 P2-4 关闭）
         self._auction_open_check_last: dict[str, Any] | None = None
         self._open_check_task: asyncio.Task[None] | None = None
+        # 直播推送盘中补归档重试（2026-12-11 裁决：晨间失败当日自愈，≤1 次/日）
+        self._auction_push_retry_last: dict[str, Any] | None = None
+        self._push_retry_task: asyncio.Task[None] | None = None
 
     # ── lifecycle ──────────────────────────────────────────────────────────
 
@@ -113,6 +116,8 @@ class SnapshotCollectorScheduler:
             self._jiuyan_task = loop.create_task(run_jiuyan_loop(self))
         if self._open_check_task is None or self._open_check_task.done():
             self._open_check_task = loop.create_task(run_auction_open_check_loop(self))
+        if self._push_retry_task is None or self._push_retry_task.done():
+            self._push_retry_task = loop.create_task(run_auction_push_retry_loop(self))
 
     async def stop(self) -> None:
         task = self._task
@@ -133,6 +138,12 @@ class SnapshotCollectorScheduler:
             open_check_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await open_check_task
+        push_retry_task = self._push_retry_task
+        self._push_retry_task = None
+        if push_retry_task is not None:
+            push_retry_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await push_retry_task
 
     @property
     def running(self) -> bool:
@@ -186,6 +197,7 @@ class SnapshotCollectorScheduler:
             "auctionMatchedGate": self._auction_matched_gate_last,
             "auctionBiddingAudit": self._auction_bidding_audit_last,
             "auctionOpenCheck": self._auction_open_check_last,
+            "auctionPushRetry": self._auction_push_retry_last,
         }
 
     # ── timer loop ──────────────────────────────────────────────────────────
@@ -1186,3 +1198,53 @@ async def _auction_open_check_tick(sched: "SnapshotCollectorScheduler",
             **oc_result, "at": now.isoformat(timespec="seconds")}
         logger.info("auction open check %s %s: %s", trading_date, oc_key,
                     json.dumps(oc_result, ensure_ascii=False, default=str)[:300])
+
+
+async def run_auction_push_retry_loop(sched: "SnapshotCollectorScheduler") -> None:
+    """直播推送盘中补归档重试循环（2026-12-11 裁决：晨间失败当日自愈）。
+
+    30s tick，窗门/预算（2 次/日上限）/幂等（日档 auctionPushRetryAt）单源在
+    run_auction_push_retry_once；本循环只做进入窗决策（可测 tick，同
+    _auction_open_check_tick 范式），每日一次尝试；投影在场时零 HTTP。
+    开关仅 AUCTION_PUSH_RETRY_ENABLED。异常只留痕不退出（fail-visible）。
+    """
+    from backend.snapshot_collector.trading_calendar import trading_date_from_ts
+
+    state: dict[str, Any] = {"date": None, "done": False}
+    while True:
+        try:
+            now = datetime.datetime.now(TZ_SHANGHAI)
+            trading_date = trading_date_from_ts(int(now.timestamp() * 1000))
+            if trading_date and state["date"] != trading_date:
+                state = {"date": trading_date, "done": False}
+            if trading_date:
+                await _auction_push_retry_tick(sched, state, now, trading_date)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("auction push retry loop tick failed")
+        await asyncio.sleep(30)
+
+
+async def _auction_push_retry_tick(sched: "SnapshotCollectorScheduler",
+                                   state: dict[str, Any], now: datetime.datetime,
+                                   trading_date: str) -> None:
+    """重试槽单 tick 决策（可测，同 _auction_open_check_tick 范式）：窗内每日一次
+    尝试；同日幂等靠 state["done"]（按日重置，重启后由日档 retryAt 兜底不再
+    二试）；窗外零调用；开关关闭时照记 done（当日不再尝试）。"""
+    from backend.operations.schedule import (
+        _AUCTION_PUSH_RETRY_WINDOW, run_auction_push_retry_once,
+        auction_push_retry_enabled)
+    win_lo, win_hi = _AUCTION_PUSH_RETRY_WINDOW
+    if state["done"] or not (win_lo <= now.time() < win_hi):
+        return
+    state["done"] = True
+    if not auction_push_retry_enabled():
+        logger.info("auction push retry disabled（%s）", trading_date)
+        return
+    retry_result = await asyncio.to_thread(run_auction_push_retry_once,
+                                           trading_date, now=now)
+    sched._auction_push_retry_last = {
+        **retry_result, "at": now.isoformat(timespec="seconds")}
+    logger.info("auction push retry %s: %s", trading_date,
+                json.dumps(retry_result, ensure_ascii=False, default=str)[:300])

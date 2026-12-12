@@ -7,8 +7,12 @@ union（同 id 新取优先），commutative、幂等——17:30 全量取数不
 （旧 replace_one 会把 09:15 竞价推送条目抹掉，st=60 窗午后未必含晨间条）。
 其余字段（含 auctionPush 投影）原样保留，只更新 items/notice/itemCount/fetchedAt。
 
-频控预算（红线 9）：晨间 1 次 HTTP/日（get_live_commentary st=60，15s TTL 已有），
-不新增轮询/订阅；失败 fail-visible 结构化返回，不阻断调用方。
+频控预算（红线 9）：直播取数 HTTP 2 次/日硬上界（2026-12-12 评审 P1 收口）——
+晨跑补归档 1 发（roster_for 发前写日档 auctionPushFetchAt，后续 run/零档重试链
+看到 marker 不再发）+ 盘中补归档重试 ≤1 发（schedule.run_auction_push_retry_once，
+retryAt 幂等）；不新增轮询/订阅；失败 fail-visible 结构化返回，不阻断调用方。
+取数另有总时长兑底 fetch_deadline_s（默认 12s，覆盖 DNS 解析等传输层无超时
+阶段，2026-12-11 晨跑 47s 挂起案例）。
 """
 from __future__ import annotations
 
@@ -50,12 +54,16 @@ def merge_live_archive(db: Any, date: str, payload: dict) -> dict[str, Any]:
 
 
 def archive_morning_live(db: Any, date: str, *,
-                         fetcher: Callable[..., dict] | None = None) -> dict[str, Any]:
+                         fetcher: Callable[..., dict] | None = None,
+                         fetch_deadline_s: float = 12.0) -> dict[str, Any]:
     """晨间直播归档 + 竞价推送 roster 投影（09:26 job 调用；1 次 HTTP/日）。
 
     返回 {ok, pushState: ok|missing|fetch_failed, rosterN, entryN, reason?}；
     roster 落 `kpl_live_daily.auctionPush`（投影层，单一事实源仍为 items）。
     推送缺席 → pushState=missing + auctionPush 留痕（stocks=[]），不伪造名单。
+    fetch_deadline_s = 取数总时长兑底（0/None 关闭）；超时后工作线程随传输层
+    自身超时上限（connect 5s + read 10s）或 OS 域名解析器超时退出，不入结果；
+    病理 DNS 挂起下线程生命期无硬上界（残余风险观察项，≤2 线程/日）。
     """
     from backend.analysis.hotlist.auction_push import (
         parse_auction_push, select_push_entries)
@@ -63,7 +71,21 @@ def archive_morning_live(db: Any, date: str, *,
         from backend.services.kpl_ranking_service import get_live_commentary
         fetcher = get_live_commentary
     try:
-        payload = fetcher(st=100)   # 2026-11-13 裁决：窗须覆盖 09:15 竞价播报（st=60 午后仅到 09:51）
+        if fetch_deadline_s and fetch_deadline_s > 0:
+            from concurrent.futures import ThreadPoolExecutor
+            from concurrent.futures import TimeoutError as _FutureTimeout
+            ex = ThreadPoolExecutor(max_workers=1)
+            future = ex.submit(fetcher, st=100)
+            try:
+                payload = future.result(timeout=fetch_deadline_s)
+            except _FutureTimeout as exc:
+                future.cancel()
+                ex.shutdown(wait=False)   # 不等待：线程随传输层自身超时退出
+                raise RuntimeError(
+                    f"fetch_deadline_{fetch_deadline_s:g}s_exceeded") from exc
+            ex.shutdown(wait=False)
+        else:
+            payload = fetcher(st=100)   # 2026-11-13 裁决：窗须覆盖 09:15 竞价播报（st=60 午后仅到 09:51）
     except Exception as exc:  # noqa: BLE001 — 晨间取数失败不阻断挂链（fail-visible）
         logger.warning("morning live fetch failed date=%s: %s", date, exc)
         return {"ok": False, "pushState": "fetch_failed", "rosterN": 0, "entryN": 0,

@@ -276,21 +276,17 @@ class TestGetSectorStocks:
 
 class TestThrottleDiscipline:
     def test_min_interval_enforced(self, monkeypatch):
-        # 纪律：单发间隔 ≥2s（handoff §六）——节流在 _post_form 内，须打真 HTTP 层验证
+        # 纪律：单发间隔 ≥2s（handoff §六）——节流在 _post_form 内，须打传输层验证；
+        # _post_form 已换 httpx（2026-12-12），mock 点同步换 _http_client（MockTransport）
         slept = []
 
-        class _FakeResp:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-            def read(self):
-                return b'{"errcode":0,"list":[]}'
+        def _handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"errcode": 0, "list": []})
 
         monkeypatch.setattr(svc.time, "sleep", lambda s: slept.append(s))
-        monkeypatch.setattr(svc.urllib.request, "urlopen", lambda req, timeout: _FakeResp())
+        monkeypatch.setattr(svc, "_http_client",
+                            httpx.Client(transport=httpx.MockTransport(_handler),
+                                         trust_env=False))
         svc._last_request_at = time.time()  # 刚发过一发 → 必须等待
         svc._post_form("https://apphis.longhuvip.com/w1/api/index.php", {}, "ad")
         assert slept and slept[0] > 0
@@ -1018,3 +1014,56 @@ def test_auction_snapshot_rate_table_and_malformed(monkeypatch):
     monkeypatch.setattr(svc, "_http_get_text", lambda url: 'v_pv_none_line="1";\n' + base)
     out3 = svc.get_auction_snapshot_tencent(["603366"])
     assert out3["ok"] and "603366" in out3["items"]
+
+
+class TestPostFormHttpx:
+    """_post_form httpx 传输层（2026-12-12 换代）：异常语义与 urllib 版逐字兼容。
+
+    transport 注入共享客户端（monkeypatch _http_client），零真实网络。"""
+
+    def _mount(self, monkeypatch, handler):
+        client = httpx.Client(transport=httpx.MockTransport(handler), trust_env=False)
+        monkeypatch.setattr(svc, "_http_client", client)
+        return client
+
+    def test_success_json(self, monkeypatch, _no_throttle):
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path.endswith("/api/index.php")
+            body = request.content.decode("utf-8")
+            assert "a=ZhiBoContent" in body or "Index=0" in body
+            assert request.headers["Content-Type"].startswith("application/x-www-form-urlencoded")
+            return httpx.Response(200, json={"errcode": 0, "List": []})
+
+        self._mount(monkeypatch, handler)
+        data = svc._post_form("https://apphwhq.longhuvip.com/w1/api/index.php",
+                              {"a": "ZhiBoContent", "Index": 0}, "ua")
+        assert data == {"errcode": 0, "List": []}
+
+    def test_http_error_upstream_http_code(self, monkeypatch, _no_throttle):
+        self._mount(monkeypatch, lambda req: httpx.Response(502, text="bad gateway"))
+        with pytest.raises(KplRankingError) as ei:
+            svc._post_form("https://x.example/api", {}, "ua")
+        assert ei.value.reason == "upstream_http_502"
+
+    def test_unreachable_wraps_exception_name(self, monkeypatch, _no_throttle):
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("connection refused")
+
+        self._mount(monkeypatch, handler)
+        with pytest.raises(KplRankingError) as ei:
+            svc._post_form("https://x.example/api", {}, "ua")
+        assert ei.value.reason.startswith("upstream_unreachable: ConnectError:")
+
+    def test_non_json_body_wrapped_as_unreachable(self, monkeypatch, _no_throttle):
+        self._mount(monkeypatch, lambda req: httpx.Response(200, text="<html>"))
+        with pytest.raises(KplRankingError) as ei:
+            svc._post_form("https://x.example/api", {}, "ua")
+        assert ei.value.reason.startswith("upstream_unreachable: JSONDecodeError:")
+
+    def test_shared_client_singleton(self, monkeypatch, _no_throttle):
+        monkeypatch.setattr(svc, "_http_client", None)
+        c1 = svc._shared_http_client()
+        assert c1 is svc._shared_http_client()
+        assert c1.trust_env is False
+        assert c1.timeout.connect == svc._HTTP_CONNECT_TIMEOUT_S
+        assert c1.timeout.read == svc._HTTP_READ_TIMEOUT_S

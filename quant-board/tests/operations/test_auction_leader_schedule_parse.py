@@ -165,3 +165,43 @@ def test_run_once_success_surfaces_stderr_traceback(monkeypatch, caplog):
         out = S.run_auction_leader_label_once("2026-11-25")
     assert out["ok"] is True
     assert any("stderr 含异常堆栈" in r.message for r in caplog.records)
+
+
+def test_run_once_success_surfaces_stderr_tail_and_roster_meta(monkeypatch):
+    """2026-12-11 复盘：exit 0 且 stderr 无堆栈时 warning 原样被吞 → stderr 尾部
+    与 rosterMeta 随结果透传 run_state（audit 面可见）。"""
+    import subprocess as sp
+
+    stdout = (RESULT_MARKER
+              + '{"ok": true, "leaders": 2, "okCount": 2, "leaderOkCount": 2, '
+                '"leaderDispatched": 2, "tokensUsed": 1, '
+                '"rosterMeta": {"reason": "fetch_failed: upstream_unreachable: '
+                'URLError: timed out", "pushState": "fetch_failed"}}\n')
+    stderr = "2026-12-11 09:25:47 WARNING backend.services.kpl_live_archive: " \
+             "morning live fetch failed date=2026-12-11: upstream_unreachable\n"
+
+    def fake_run(*a, **kw):
+        return _FakeProc(returncode=0, stdout=stdout, stderr=stderr)
+
+    monkeypatch.setattr(sp, "run", fake_run)
+    monkeypatch.setattr(S, "is_trading_day_cached", lambda d: (True, "test"))
+    out = S.run_auction_leader_label_once("2026-12-11")
+    assert out["ok"] is True
+    assert "morning live fetch failed" in (out.get("stderrTail") or "")
+    assert out["rosterMeta"]["pushState"] == "fetch_failed"
+
+
+def test_run_once_success_empty_stderr_tail_none(monkeypatch):
+    import subprocess as sp
+
+    stdout = (RESULT_MARKER
+              + '{"ok": true, "leaders": 2, "okCount": 2, "leaderOkCount": 2, '
+                '"leaderDispatched": 2, "tokensUsed": 1}\n')
+
+    def fake_run(*a, **kw):
+        return _FakeProc(returncode=0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(sp, "run", fake_run)
+    monkeypatch.setattr(S, "is_trading_day_cached", lambda d: (True, "test"))
+    out = S.run_auction_leader_label_once("2026-12-11")
+    assert out["ok"] is True and out["stderrTail"] is None

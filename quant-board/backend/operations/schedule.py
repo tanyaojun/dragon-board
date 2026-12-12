@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, time as dtime, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -671,6 +671,9 @@ def run_auction_leader_label_once(today: str | None = None, *,
                    today, parse_error)
         return {"ok": False, "date": today,
                 "error": {"code": "auction_leader_parse_failed", "message": parse_error}}
+    # 子进程 stderr 尾部随结果透传（2026-12-11 复盘：exit 0 且无堆栈时 stderr 原样
+    # 被丢弃，直播取数失败等 warning 零痕；尾部入 run_state.lastResult 可审计）
+    stderr_tail = (proc.stderr or "").strip()[-400:] or None
     # 零个股落档 ≠ 成功终态（§3.1；2026-11-30 裁决落定）：选股缺席/全降级日
     # 交 90s×3 窗内重试自愈（lastResult 可审计）。
     # 旧语义 zero-dispatch 记 ok=true → 持久层终态不再重试（11-27 全日零档根因之一）。
@@ -691,7 +694,9 @@ def run_auction_leader_label_once(today: str | None = None, *,
             # 看不到冻结态，save_failed 无从在调度审计面暴露（fail-visible）
             "selectionFrozen": result.get("selectionFrozen"),
             "freezeState": result.get("freezeState"),
-            "forcedOutsideSelection": result.get("forcedOutsideSelection")}
+            "forcedOutsideSelection": result.get("forcedOutsideSelection"),
+            "rosterMeta": result.get("rosterMeta"),
+            "stderrTail": stderr_tail}
 
 
 def auction_open_check_enabled() -> bool:
@@ -699,6 +704,73 @@ def auction_open_check_enabled() -> bool:
     评审 N7：禁双份同逻辑；默认开，AUCTION_OPEN_CHECK_ENABLED=0 关闭）。"""
     from backend.operations.auction_open_check import open_check_enabled
     return open_check_enabled()
+
+
+# ── 直播推送盘中补归档重试（2026-12-11 裁决：晨间失败当日自愈；HTTP 预算 1→2 次/日）──
+_AUCTION_PUSH_RETRY_WINDOW = (dtime(9, 30), dtime(9, 40))
+
+
+def auction_push_retry_enabled() -> bool:
+    """直播推送盘中补归档开关（默认开，AUCTION_PUSH_RETRY_ENABLED=0 关闭）。"""
+    return os.environ.get("AUCTION_PUSH_RETRY_ENABLED", "1") != "0"
+
+
+def run_auction_push_retry_once(today: str | None = None, *,
+                                now: datetime | None = None) -> dict[str, Any]:
+    """直播推送盘中补归档单次尝试（晨间 09:25 补归档失败时的当日自愈）。
+
+    窗门 [09:30,09:40)：晨跑 09:25-09:30 收尾后进入；st=100 实测窗内仍含
+    09:15 竞价播报（12-11 实测 15 分钟内播报 ≈15 条 << 100）。频控预算（红线 9）：
+    直播取数 2 次/日硬上界 = 晨跑补归档 1 发（roster_for 发前写 auctionPushFetchAt，
+    后续 run/零档重试链不再发）+ 本槽 ≤1 发（retryAt 幂等）；投影在场（晨间
+    成功）零 HTTP 短路。成功后选股芯片/叙事推送行/pick 补投链路自动受益；已
+    定型打标档人群不变（晨跑人群冻结合同）。失败留痕不抛（fail-visible）。
+    """
+    today = today or datetime.now(_TZ).strftime("%Y-%m-%d")
+    dt = now or datetime.now(_TZ)
+    base = {"date": today, "source": "kpl_live_archive_retry"}
+    if not auction_push_retry_enabled():
+        return {**base, "ok": True, "state": "disabled"}
+    if today != dt.strftime("%Y-%m-%d"):
+        return {**base, "ok": True, "state": "skipped_not_today"}
+    lo, hi = _AUCTION_PUSH_RETRY_WINDOW
+    if not (lo <= dt.time() < hi):
+        return {**base, "ok": True, "state": "out_of_window",
+                "window": [lo.isoformat(), hi.isoformat()]}
+    try:
+        trading, cal_source = is_trading_day_cached(dt.date())
+    except Exception as exc:  # noqa: BLE001 — advisory 步，失败结构化返回
+        return {**base, "ok": False,
+                "error": {"code": "auction_push_retry_gate_failed",
+                          "message": f"{type(exc).__name__}: {exc}"}}
+    if not trading:
+        return {**base, "ok": True, "state": "non_trading_day",
+                "calendarSource": cal_source}
+    try:
+        db = repository_factory.get_runtime_mongodb_database()
+        from backend.services.kpl_live_archive import (
+            LIVE_ARCHIVE_COLLECTION, archive_morning_live, load_auction_push)
+        if load_auction_push(db, today) is not None:
+            return {**base, "ok": True, "state": "already_present"}
+        col = db[LIVE_ARCHIVE_COLLECTION]
+        prior = col.find_one({"_id": today}, {"auctionPushRetryAt": 1}) or {}
+        if prior.get("auctionPushRetryAt"):
+            return {**base, "ok": True, "state": "already_attempted"}
+        col.update_one({"_id": today},
+                       {"$set": {"auctionPushRetryAt": dt.strftime("%Y-%m-%dT%H:%M:%S")}},
+                       upsert=True)
+        st = archive_morning_live(db, today)
+        return {**base, "ok": bool(st.get("ok")),
+                "state": ("archived" if st.get("pushState") == "ok"
+                          else "attempted" if st.get("pushState") == "missing"
+                          else "attempted_failed"),
+                "pushState": st.get("pushState"),
+                "rosterN": st.get("rosterN"), "entryN": st.get("entryN"),
+                "reason": st.get("reason")}
+    except Exception as exc:  # noqa: BLE001 — advisory 步，失败结构化返回
+        return {**base, "ok": False,
+                "error": {"code": "auction_push_retry_failed",
+                          "message": f"{type(exc).__name__}: {exc}"}}
 
 
 def run_auction_open_check_once(today: str | None = None,

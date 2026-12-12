@@ -137,7 +137,8 @@ from backend.operations.theme_leader_label import (
 )
 from backend.services.jev.jev_client import parse_jev_response
 from backend.services.jev.jev_sentiment_compute import _dispatch_jev
-from backend.services.kpl_live_archive import archive_morning_live, load_auction_push
+from backend.services.kpl_live_archive import (
+    LIVE_ARCHIVE_COLLECTION, archive_morning_live, load_auction_push)
 
 logger = logging.getLogger(__name__)
 
@@ -397,6 +398,10 @@ def roster_for(db: Any, date: str, *, fetch_missing: bool = True) -> tuple[dict 
     历史日无投影 → (None, {reason})（直播不可回放，不伪造名单；jiuyan 源仍可跑，B3）；
     当日补归档失败同样结构化返回（fail-visible）。fetch_missing=False（dry-run）纯只读：
     不发起直播 HTTP、不写归档（频控预算与零副作用）。
+    晨间补归档当日一次硬上界（2026-12-12 评审 P1，预算 2 次/日硬上界的晨跑侧）：
+    发 HTTP 前写日档 auctionPushFetchAt（成败均计），后续 run（含零档重试链的
+    attempt）看到 marker 不再发，pushState=fetch_already_attempted；盘中接力 =
+    schedule.run_auction_push_retry_once（自带 retryAt 幂等，≤1 发）。
     """
     push = load_auction_push(db, date)
     if push is not None:
@@ -405,6 +410,15 @@ def roster_for(db: Any, date: str, *, fetch_missing: bool = True) -> tuple[dict 
         return None, {"reason": "auction_push_missing", "dryRun": True}
     if date != time.strftime("%Y-%m-%d"):
         return None, {"reason": "auction_push_missing_history"}
+    prior = db[LIVE_ARCHIVE_COLLECTION].find_one(
+        {"_id": date}, {"auctionPushFetchAt": 1}) or {}
+    if prior.get("auctionPushFetchAt"):
+        return None, {"reason": "auction_push_missing",
+                      "pushState": "fetch_already_attempted"}
+    db[LIVE_ARCHIVE_COLLECTION].update_one(
+        {"_id": date},
+        {"$set": {"auctionPushFetchAt": time.strftime("%Y-%m-%dT%H:%M:%S")}},
+        upsert=True)
     state = archive_morning_live(db, date)
     push = load_auction_push(db, date)
     if push is None:
@@ -1348,8 +1362,11 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                                   daemon=True)
     ctx_thread.start()
     _ts = time.monotonic()
-    # 直播源投影（晨间补归档单点，1 次 HTTP/日预算）：人群并集（直播 provider 纯读）
-    # 与语料推送行共用一份投影；缺席不阻断选股（其余源照跑），只降级叙事推送行
+    # 直播源投影（晨间补归档单点；HTTP 预算 = 晨跑 1 次 + 盘中补归档重试 1 次）：
+    # 人群并集（直播 provider 纯读）与语料推送行共用一份投影；缺席不阻断选股
+    # （其余源照跑），只降级叙事推送行。rosterMeta（source/reason/pushState，含
+    # 补归档失败异常名）随 run 级 result 与个股档 auctionPushState 落库，晨间取数
+    # 失败在 run_state/档级审计面可见，不再只留在被子进程吞掉的 stderr。
     push, push_meta = roster_for(db, date, fetch_missing=not dry_run)
     timings["roster_s"] = round(time.monotonic() - _ts, 2)
     if push is None and not dry_run:
@@ -1796,7 +1813,8 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             built["corpusState"]["sourceStates"] = source_states
         built["auctionPushState"] = {"source": push_meta.get("source"),
                                      "entryN": len(push_entries),
-                                     "reason": push_meta.get("reason")}
+                                     "reason": push_meta.get("reason"),
+                                     "pushState": push_meta.get("pushState")}
         # 推送行注入（全日共用 entries；个股级只列自身）
         push_txt = auction_push_line(push_entries, codes=[r["code"]])
         if push_txt and not built.get("corpusFrozen"):
@@ -1820,7 +1838,7 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             print(b["narrative"])
         return {"ok": True, "date": date, "timings": timings, "dryRun": True,
                 "leaders": len(todo), "docs": len(built_all), "estimatedTokens": est,
-                "matchedReady": matched_ready,
+                "matchedReady": matched_ready, "rosterMeta": push_meta,
                 "selection": selection, "sourceStates": source_states,
                 "selectionFrozen": frozen_doc is not None,
                 "freezeState": freeze_state, "forcedOutsideSelection": forced_outside}
@@ -1885,7 +1903,7 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
               "leaders": len(todo), "docs": len(built_all),
               "okCount": ok_n, "leaderOkCount": leader_ok_n,
               "leaderDispatched": leader_dispatched_n, "degraded": degraded_total,
-              "matchedReady": matched_ready,
+              "matchedReady": matched_ready, "rosterMeta": push_meta,
               "tokensUsed": tokens,
               "estimatedTokensBudgetGuard": est,
               "selection": selection, "sourceStates": source_states,

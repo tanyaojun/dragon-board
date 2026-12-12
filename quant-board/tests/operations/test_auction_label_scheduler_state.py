@@ -622,14 +622,17 @@ def test_open_check_loop_task_wired_in_start_stop(monkeypatch):
         sched._task = None
         sched._jiuyan_task = None
         sched._open_check_task = None
+        sched._push_retry_task = None
         sched.start()
         try:
             assert sched._task is not None and not sched._task.done()
             assert sched._jiuyan_task is not None and not sched._jiuyan_task.done()
             assert sched._open_check_task is not None and not sched._open_check_task.done()
+            assert sched._push_retry_task is not None and not sched._push_retry_task.done()
         finally:
             await sched.stop()
         assert sched._open_check_task is None
+        assert sched._push_retry_task is None
         assert sched._jiuyan_task is None and sched._task is None
 
     asyncio.run(scenario())

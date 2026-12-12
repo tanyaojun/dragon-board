@@ -42,6 +42,11 @@ from backend.core.limit_rules import limit_threshold_pct, limit_up_price
 from backend.services.theme.mapping_refresh import KPL_APP_BASE_PARAMS
 
 REQUEST_TIMEOUT_SECONDS = 15
+# httpx 传输层超时：connect/read 分段收紧（2026-12-11：urllib timeout=15 单操作
+# 语义下 DNS/慢响应挂起可达 47s；httpx 段内超时 + archive_morning_live 总时长
+# 兑底两层防护）；总时长兑底在 kpl_live_archive（覆盖 DNS 等无超时阶段）
+_HTTP_CONNECT_TIMEOUT_S = 5.0
+_HTTP_READ_TIMEOUT_S = 10.0
 _MIN_INTERVAL_SECONDS = 2.0  # 单发间隔纪律（禁连发）
 _CACHE_TTL_SECONDS = 30.0
 _RANKING_PAGE_SIZE = 80
@@ -81,26 +86,51 @@ class KplRankingError(RuntimeError):
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
 
 
+# 共享 httpx 客户端（线程安全；trust_env=False 无视系统代理，与项目行情直连纪律
+# 同款）。urllib install_opener 仅余 _http_get_text（腾讯行情 gbk）仍走模块级 urlopen。
+_HTTP_FORM_HEADERS = {"Content-Type": "application/x-www-form-urlencoded; charset=utf-8"}
+_http_client: Optional[httpx.Client] = None
+_http_client_lock = threading.Lock()
+
+
+def _shared_http_client() -> httpx.Client:
+    """KPL POST 共享客户端（惰性单例；测试可 monkeypatch _http_client）。"""
+    global _http_client
+    with _http_client_lock:
+        if _http_client is None or _http_client.is_closed:
+            _http_client = httpx.Client(
+                trust_env=False, follow_redirects=True,
+                timeout=httpx.Timeout(_HTTP_READ_TIMEOUT_S,
+                                      connect=_HTTP_CONNECT_TIMEOUT_S))
+        return _http_client
+
+
 def _post_form(url: str, params: Dict[str, Any], ua: str) -> dict:
-    """POST form + JSON 解析；HTTP 层异常抛 KplRankingError（结构化）。"""
+    """POST form + JSON 解析；HTTP 层异常抛 KplRankingError（结构化）。
+
+    传输层 httpx（2026-12-12 换代）：主路径（2xx/4xx/5xx/重定向跟随）异常语义
+    与 urllib 版逐字兼容 —— ≥400 → upstream_http_<code>；连接/读/解码异常 →
+    upstream_unreachable: <异常名>: <详情>（重定向耗尽等边缘码有差异，实际调用
+    方不依赖）。"""
     global _last_request_at
     with _lock:
         wait = _MIN_INTERVAL_SECONDS - (time.time() - _last_request_at)
         if wait > 0:
             time.sleep(wait)
         _last_request_at = time.time()
-    body = urlencode(params).encode("utf-8")
-    req = urllib.request.Request(
-        url, data=body, method="POST",
-        headers={"User-Agent": ua,
-                 "Content-Type": "application/x-www-form-urlencoded; charset=utf-8"})
     try:
-        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_SECONDS) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        raise KplRankingError(f"upstream_http_{exc.code}", url=url) from exc
+        resp = _shared_http_client().post(
+            url,
+            content=urlencode(params).encode("utf-8"),
+            headers={"User-Agent": ua, **_HTTP_FORM_HEADERS})
+        if resp.status_code >= 400:
+            raise KplRankingError(f"upstream_http_{resp.status_code}", url=url)
+        return json.loads(resp.text)
+    except KplRankingError:
+        raise
     except Exception as exc:
-        raise KplRankingError(f"upstream_unreachable: {type(exc).__name__}: {exc}", url=url) from exc
+        raise KplRankingError(
+            f"upstream_unreachable: {type(exc).__name__}: {exc}", url=url) from exc
 
 
 def _http_get_text(url: str) -> str:
