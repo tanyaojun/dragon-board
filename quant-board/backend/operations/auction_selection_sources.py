@@ -349,7 +349,8 @@ def _collect_first_board(db: Any, date: str, ctx: dict,
     本地通达信日线，本机无该股日线文件时按既有回退走线上行情）。
 
     语料 = jiuyan_action {T−1}:final（收盘定格的涨停题材分组名单）。人群 =
-    分组内 num 为空（韭研首板口径：首板不标「N天M板」）且非「新股」分组，再过
+    分组内 num 为空或「1天1板」（韭研首板口径：首板不标「N天M板」；2026-12-10
+    起上游单日漂移为标「1天1板」，days==1 判据语义防御）且非「新股」分组，再过
     触板二分（单一事实源 jiuyan_board_info：韭研 final 是盘中曾触板名单，含炸板）：
     - 当日炸板未回封（炸板池命中且日线未证实尾盘回封）→ 剔除（zhabanExcludedN）；
       炸板池命中但收盘回封 → 保留并标 resealed；
@@ -368,9 +369,10 @@ def _collect_first_board(db: Any, date: str, ctx: dict,
         SLOT_FINAL, bars_source_provenance, jiuyan_board_info)
     prev_day = _prev_day_for_window(db, date, ctx)
     state: dict = {"state": "absent", "prevDay": prev_day, "stockN": 0,
-                   "numMarkedN": 0, "firstBoardN": 0, "newStockSkippedN": 0,
-                   "infoMissingN": 0, "zhabanExcludedN": 0, "resealedKeptN": 0,
-                   "unmarkedExcludedN": 0, "degradedN": 0, "rowN": 0}
+                   "numMarkedN": 0, "oneBoardMarkedN": 0, "firstBoardN": 0,
+                   "newStockSkippedN": 0, "infoMissingN": 0, "zhabanExcludedN": 0,
+                   "resealedKeptN": 0, "unmarkedExcludedN": 0, "degradedN": 0,
+                   "rowN": 0}
     try:
         doc = db[COLLECTION_JIUYAN_ACTION].find_one(
             {"_id": f"{prev_day}:{SLOT_FINAL}"},
@@ -428,9 +430,15 @@ def _collect_first_board(db: Any, date: str, ctx: dict,
         if i is None:
             state["infoMissingN"] += 1   # 名单与二分读不一致（档被重采覆写）：不可判不入人群
             continue
-        if i.get("boards") is not None:
+        if i.get("boards") is not None and i.get("days") != 1:
             state["numMarkedN"] += 1
             continue
+        if i.get("boards") is not None:
+            # 「1天1板」= 韭研首板身位标注（跨度 1 天）：与 num 空同走首板二分流程。
+            # 上游口径漂移：首板常态不标 num，2026-12-10 单日改标「1天1板」
+            # （39 只，与 KPL 首板 sealed 39 只全量吻合；12-11 起恢复不标），
+            # 判据按语义防御，不再依赖「首板不标 num」假设。计数单独披露。
+            state["oneBoardMarkedN"] += 1
         state["firstBoardN"] += 1
         if s["board"] == JIUYAN_FIELD_NEW_STOCK:
             state["newStockSkippedN"] += 1

@@ -557,6 +557,28 @@ def test_collect_first_board_sealed_first_board_and_payload(monkeypatch):
     assert state["degradedN"] == 0
 
 
+def test_collect_first_board_one_board_marked_is_first_board(monkeypatch):
+    """「1天1板」= 韭研首板身位标注（2026-12-10 上游单日漂移，此前首板不标 num；
+    days==1 判据语义防御）：与 num 空同走首板二分——非炸板入人群、炸板剔、
+    尾盘回封保留；oneBoardMarkedN 单独披露，numMarkedN 只计 days≠1 的身位标注。"""
+    db = FakeDb()
+    _patch_dichotomy(monkeypatch, failed={"600230", "600240"}, prev_failed=set(),
+                     reseal={"600240": "sealed"})
+    _jy_final(db, PREV, [{"name": "机器人", "count": 4, "stocks": [
+        _jy_stock("600210", "甲一", num="1天1板", time="09:31:00", price=3.0),
+        _jy_stock("600230", "甲二", num="1天1板", time="09:32:00", price=4.0),
+        _jy_stock("600240", "甲三", num="1天1板", time="09:33:00", price=5.0),
+        _jy_stock("600250", "甲四", num="2天2板", time="09:34:00", price=6.0)]}])
+    rows, state = _first_board(db)
+    assert state["oneBoardMarkedN"] == 3 and state["numMarkedN"] == 1
+    assert state["firstBoardN"] == 3
+    assert state["zhabanExcludedN"] == 1 and state["resealedKeptN"] == 1
+    assert state["rowN"] == 2
+    assert [r["code"] for r in rows] == ["600210", "600240"]
+    assert rows[0]["boardHint"] == "机器人"
+    assert rows[1]["payload"].get("resealed") is True
+
+
 def test_collect_first_board_absent_states(monkeypatch):
     """缺席态分型：T−1 final 缺席 / 名单为空 / 炸板池缺席（二分不可用，整源不投喂）/
     无首板 / 首板全炸板未回封 / 首板只剩新股——各出独立 reason，不伪装空名单成功。"""
