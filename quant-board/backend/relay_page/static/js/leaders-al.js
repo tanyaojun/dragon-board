@@ -35,32 +35,6 @@ const AL_HARD_BADGE = {
   soft_meme: 'b-blue',
   insufficient: 'b-gray',
 }
-const AL_DEPTH_CN = {
-  igniting: '启动期',
-  fermenting: '发酵期',
-  climax: '高潮期',
-  ebbing: '退潮期',
-  insufficient: '证据不足',
-}
-const AL_DEPTH_BADGE = {
-  igniting: 'b-blue',
-  fermenting: 'b-amber',
-  climax: 'b-red',
-  ebbing: 'b-gray',
-  insufficient: 'b-gray',
-}
-const AL_CONT_CN = {
-  strong_extend: '强延续',
-  weak_extend: '弱延续',
-  ending: '临近结束',
-  insufficient: '证据不足',
-}
-const AL_CONT_BADGE = {
-  strong_extend: 'b-red',
-  weak_extend: 'b-amber',
-  ending: 'b-blue',
-  insufficient: 'b-gray',
-}
 // 过程形态（09:25 前可观测的集合竞价形态；两轴规则=撮合位高低×首帧是否回落）
 const AL_SHAPE_CN = {
   steady_strong: '稳强',
@@ -699,10 +673,10 @@ function alRenderRows() {
     th('封板概率', 'prob') +
     '<th title="选股源命中（主来源在前；播＝09:15 竞价看龙头直播推送；手动＝已勾选；机＝盘前机会早知道文章；明＝KPL 热点话题「明天炒什么」；首＝昨日涨停首板）">来源</th>' +
     '<th>档位</th><th>形态</th><th>续板基础</th><th>催化</th>' +
-    '<th>题材深度</th><th>延续性</th><th title="事件/新闻/题材证据与监管风险徽章（昨收盘数据；悬停看明细）">事件</th><th>结局</th></tr>' +
+    '<th title="事件/新闻/题材证据与监管风险徽章（昨收盘数据；悬停看明细）">事件</th><th>结局</th></tr>' +
     (pg.rows.length
       ? pg.rows.map((r) => alRowHtml(r, f)).join('')
-      : '<tr><td class="empty" colspan="18">无匹配竞价龙头（调整区间或筛选条件）</td></tr>')
+      : '<tr><td class="empty" colspan="16">无匹配竞价龙头（调整区间或筛选条件）</td></tr>')
   const ph = $('alPagerHost')
   if (ph) ph.innerHTML = alPager(pg.page, pg.total)
   regEnsureDates(
@@ -799,14 +773,6 @@ function alRowHtml(r, f) {
     AL_CARRY_CN[r.leaderCarryBase] || r.leaderCarryBase || '-',
     AL_CARRY_BADGE[r.leaderCarryBase] || 'b-gray',
     alConfTip(r, 'leader_carry_base'),
-  )
-  const depthCell = badge(
-    AL_DEPTH_CN[r.themeSpeculationDepth] || r.themeSpeculationDepth || '-',
-    AL_DEPTH_BADGE[r.themeSpeculationDepth] || 'b-gray',
-  )
-  const contCell = badge(
-    AL_CONT_CN[r.themeContinuation] || r.themeContinuation || '-',
-    AL_CONT_BADGE[r.themeContinuation] || 'b-gray',
   )
   // 涨幅两列与竞价试盘页同字段同值：竞价涨幅=pct0915（09:15 序列首帧）、
   // 开盘涨幅=pct0925（09:25 撮合终值）；无试盘行的旧档回落落库值
@@ -905,15 +871,11 @@ function alRowHtml(r, f) {
     hardCell +
     '</td>' +
     '<td>' +
-    depthCell +
-    '</td><td>' +
-    contCell +
-    '</td><td>' +
     evid +
     '</td><td>' +
     outcome +
     '</td></tr>' +
-    (open ? '<tr class="lg-detail"><td colspan="18">' + alDetailHtml(r) + '</td></tr>' : '')
+    (open ? '<tr class="lg-detail"><td colspan="16">' + alDetailHtml(r) + '</td></tr>' : '')
   )
 }
 function alOpenRow() {

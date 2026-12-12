@@ -272,14 +272,17 @@ def test_dragon_source_removed_vA4(html):
 
 
 def test_auction_column_count(html):
-    """竞价表 18 列：colspan 同步 18，旧列数不残留（防列数漂移）。"""
+    """竞价表 16 列：colspan 同步 16，旧列数不残留（防列数漂移）；题材深度/
+    延续性两列已退场。"""
     head = _fn(html, "alRenderRows")
     assert "th('领涨'" not in head
-    assert 'colspan="18"' in head
-    assert 'colspan="19"' not in head and 'colspan="17"' not in head and 'colspan="16"' not in head
+    assert 'colspan="16"' in head
+    assert 'colspan="19"' not in head and 'colspan="18"' not in head and 'colspan="17"' not in head
+    assert "题材深度" not in head and "延续性" not in head, "题材深度/延续性两列已退场"
     row = _fn(html, "alRowHtml")
-    assert 'colspan="18"' in row
-    assert 'colspan="19"' not in row and 'colspan="17"' not in row and 'colspan="16"' not in row
+    assert 'colspan="16"' in row
+    assert 'colspan="19"' not in row and 'colspan="18"' not in row and 'colspan="17"' not in row
+    assert "depthCell" not in row and "contCell" not in row
 
 
 def test_accept_column_replicates_trial(html):
