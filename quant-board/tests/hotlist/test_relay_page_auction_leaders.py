@@ -285,24 +285,25 @@ def test_auction_column_count(html):
     assert "depthCell" not in row and "contCell" not in row
 
 
-def test_accept_column_replicates_trial(html):
-    """承接列：参照竞价试盘页承接度字段复刻（同口径同源同色档）——
-    排序键与显示值同源（alAcceptOf）、缺值 null 后置；色档三档复刻
-    （10-30 且成交额>2000万 红／全程在池至 09:25 撮合黄／其他黑）。"""
+def test_max_amount_column_replicates_trial(html):
+    """峰值额列：参照竞价试盘页峰值额（同源字段同格式）——承接列退场；
+    排序键与显示值同源（maxAmount，试盘页 max_amount 同源）、缺值 null 后置；
+    tooltip 首句与试盘页峰值额逐字同文；默认排序=峰值额降序。"""
     head = _fn(html, "alRenderRows")
-    assert "th('承接', 'accept')" in head
+    assert "th('峰值额', 'max')" in head
+    assert "承接" not in head, "承接列退场（防回潮）"
     body = _fn(html, "alRowHtml")
-    assert "alAcceptOf(r)" in body, "承接格与排序键同源（alAcceptOf）"
-    assert "与竞价试盘页承接度同口径同源" in body, "tooltip 披露口径来源"
-    acc = _fn(html, "alAcceptOf")
-    assert "Number(r.jjAmount)" in acc and "Number(r.maxAmount)" in acc
-    assert "m <= 0" in acc, "峰值额≤0 无效（防除零）"
-    cls = _fn(html, "alAcceptCls")
-    assert "v >= 10 && v <= 30" in cls and "20000000" in cls
-    assert "'09:25:00'" in cls, "在池至撮合黄档（endTime=09:25:00）"
+    assert "atNum(r.maxAmount)" in body, "峰值额格读 maxAmount（试盘页同源字段）"
+    assert "alMaxAmtTxt(maxV)" in body, "峰值额格经同一格式化出口"
+    assert "承接" not in body and "alAccept" not in html, "承接计算链退役"
+    tip = "峰值额＝竞价期间委买金额的最高观测值（元）。"
+    assert tip in body and tip in _fn(html, "atRender"), "tooltip 首句与试盘页峰值额同文"
+    assert "无数据显 -" in body, "缺值显示口径披露"
     sort = _fn(html, "alSorted")
-    assert "accept: (r) => alAcceptOf(r)" in sort, "排序键与显示值同源"
-    assert "st.key === 'accept'" in sort, "承接缺值排序 null 后置"
+    assert "max: (r) => atNum(r.maxAmount)" in sort, "排序键与显示值同源"
+    assert "st.key === 'max'" in sort, "峰值额缺值排序 null 后置"
+    core_src = open(RELAY_DIR.joinpath("static", "js", "core.js"), encoding="utf-8").read()
+    assert "alSort: { key: 'max', dir: -1 }" in core_src, "默认排序=峰值额降序"
 
 
 def test_shape_and_carry_columns_filters_and_seal_audit(html):
@@ -466,6 +467,37 @@ def test_lb_open_pct_columns_aligned_20261130(html):
     assert "rpct" not in sort, "旧 rpct 排序键退役"
     assert "r.pct0915 != null ? r.pct0915" in sort and "r.pct0925 != null ? r.pct0925" in sort, "排序键与显示值同源"
     assert "key === 'lb'" in _fn(html, "alSortBy"), "连板字符串列默认升序"
+
+
+def test_pct_columns_color_by_sign(html, tmp_path):
+    """竞价涨幅/开盘涨幅两格涨红跌绿：色类与显示文本取同一值（单一取值出口），经
+    试盘页同两列的同一 kcls；Node 实跑 alPctTxt+kcls：正值红、负值绿、0 与缺位无色。"""
+    row = _fn(html, "alRowHtml")
+    assert "const pctV = r.pct0915 != null ? r.pct0915 : r.realtimePct" in row, "竞价涨幅取值单一出口"
+    assert "const openV = r.pct0925 != null ? r.pct0925 : r.auctionPct" in row, "开盘涨幅取值单一出口"
+    assert "alPctTxt(pctV)" in row and "kcls(pctV)" in row, "竞价涨幅显示与色类同值"
+    assert "alPctTxt(openV)" in row and "kcls(openV)" in row, "开盘涨幅显示与色类同值"
+    trial = _fn(html, "atRender")
+    assert "kcls(r.aucPctN)" in trial and "kcls(r.openPctN)" in trial, "试盘页同两列同一色类出口"
+    if shutil.which("node") is None:
+        pytest.skip("node 不可用")
+    src = "\n".join([
+        _fn(html, "alPctTxt"), _fn(html, "kcls"),
+        "const cell = (v) => [alPctTxt(v), kcls(v)];",
+        "const got = [10.17, -1.82, 0, 0.004, -0.004, null, undefined].map(cell);",
+        "console.log(JSON.stringify(got));",
+    ])
+    script = tmp_path / "al_pct_color_probe.js"
+    script.write_text(src, encoding="utf-8")
+    cp = subprocess.run(["node", str(script)], capture_output=True, text=True,
+                        encoding="utf-8", errors="replace", timeout=30)
+    assert cp.returncode == 0, f"node 执行失败：{cp.stderr}"
+    got = json.loads(cp.stdout.strip())
+    assert got[0] == ["+10.17%", "kpl-up"], "涨红"
+    assert got[1] == ["-1.82%", "kpl-down"], "跌绿"
+    assert got[2] == ["0.00%", ""], "平盘无色"
+    assert got[3] == ["+0.00%", "kpl-up"] and got[4] == ["-0.00%", "kpl-down"], "色类按原值正负"
+    assert got[5] == ["-", ""] and got[6] == ["-", ""], "缺位显 - 无色"
 
 
 def test_auction_seat_column_removed_vA7(html):
@@ -667,58 +699,49 @@ def test_first_board_badge(html, relay_page_source):
     assert '<th>来源</th>' not in _fn(html, "alRenderRows"), "龙头页来源表头须带图例 tooltip"
 
 
-def test_accept_column_missing_amount_semantics(html, tmp_path):
-    """承接列缺值语义（Node 实跑 alAcceptOf/alAcceptCls/alAcceptTxt/alSorted，非只断言字样）：
-    竞价成交额或峰值额缺位（null/undefined/空串/非数值、峰值额≤0）→ 承接为 null，显示 '-'、
-    不带色档、排序恒末尾且不随方向翻转（不得被 JS 的 Number(null)===0 铸成 0%）；真零值
-    显示 0.00%；红/黄档边界与试盘页承接度同阈值。"""
+def test_max_amount_column_missing_semantics(html, tmp_path):
+    """峰值额列缺值与排序语义（Node 实跑 atNum/kfmtAmt/alMaxAmtTxt/alSorted，非只断言字样）：
+    maxAmount 缺位（null/undefined/空串/非数值）→ 值为 null，显示 '-'、排序恒末尾且
+    不随方向翻转（不得被 JS 的 Number(null)===0 铸成 0）；真零值显示 0；金额格式与
+    试盘页同一 kfmtAmt（亿/万）；降序大额在前。"""
     if shutil.which("node") is None:
         pytest.skip("node 不可用")
     src = "\n".join([
-        _fn(html, "kfmtNum"), _fn(html, "alAcceptOf"), _fn(html, "alAcceptCls"),
-        _fn(html, "alAcceptTxt"), _fn(html, "alSorted"),
-        "const STATE = { alSort: { key: 'accept', dir: -1 } };",
+        _fn(html, "atNum"), _fn(html, "kfmtAmt"), _fn(html, "alMaxAmtTxt"),
+        _fn(html, "alSorted"),
+        "const STATE = { alSort: { key: 'max', dir: -1 } };",
         "const alProb = () => ({ val: null });",
-        "const tag = (r) => { const v = alAcceptOf(r); return [v, alAcceptTxt(v), alAcceptCls(v, r)]; };",
-        "const miss = [ { jjAmount: null, maxAmount: 9e6 }, { jjAmount: undefined, maxAmount: 9e6 },",
-        "  { jjAmount: '', maxAmount: 9e6 }, { jjAmount: 5e7, maxAmount: null },",
-        "  { jjAmount: 5e7, maxAmount: 0 }, { jjAmount: 5e7, maxAmount: -1 },",
-        "  { jjAmount: 5e7, maxAmount: 'abc' }, { maxAmount: 9e6 } ].map(tag);",
-        "const zero = tag({ jjAmount: 0, maxAmount: 1.2e7 });",
-        "const hi = [alAcceptOf({ jjAmount: 5e7, maxAmount: 1.2e7 }),",
-        "  alAcceptCls(416.67, { jjAmount: 5e7, endTime: '09:25:00' }),",
-        "  alAcceptCls(416.67, { jjAmount: 5e7, endTime: '09:24:51' })];",
-        "const cls = [ alAcceptCls(20, { jjAmount: 3e7, endTime: '09:24:51' }),",
-        "  alAcceptCls(20, { jjAmount: 2e7, endTime: '09:25:00' }),",
-        "  alAcceptCls(20, { jjAmount: 2e7, endTime: '09:24:51' }),",
-        "  alAcceptCls(9.99, { jjAmount: 3e7, endTime: '09:24:51' }),",
-        "  alAcceptCls(30.01, { jjAmount: 3e7, endTime: '09:24:51' }) ];",
-        "const rows = [ { n: 'null', jjAmount: null, maxAmount: 9e6 },",
-        "  { n: '50', jjAmount: 5e8, maxAmount: 1e9 }, { n: '10', jjAmount: 1e8, maxAmount: 1e9 },",
-        "  { n: 'zero', jjAmount: 0, maxAmount: 1e9 } ];",
+        "const tag = (r) => { const v = atNum(r.maxAmount); return [v, alMaxAmtTxt(v)]; };",
+        "const miss = [ { maxAmount: null }, { maxAmount: undefined }, { maxAmount: '' },",
+        "  { maxAmount: 'abc' }, {} ].map(tag);",
+        "const zero = tag({ maxAmount: 0 });",
+        "const strv = tag({ maxAmount: '9360' });",
+        "const fmt = [759829524, 479603886, 1937111, 9360].map(alMaxAmtTxt);",
+        "const rows = [ { n: 'null', maxAmount: null }, { n: 'small', maxAmount: 1937111 },",
+        "  { n: 'big', maxAmount: 759829524 }, { n: 'mid', maxAmount: 479603886 },",
+        "  { n: 'zero', maxAmount: 0 } ];",
         "const desc = alSorted(rows).map((r) => r.n);",
         "STATE.alSort.dir = 1;",
         "const asc = alSorted(rows).map((r) => r.n);",
-        "console.log(JSON.stringify({ miss, zero, hi, cls, desc, asc }));",
+        "console.log(JSON.stringify({ miss, zero, strv, fmt, desc, asc }));",
     ])
-    script = tmp_path / "al_accept_probe.js"
+    script = tmp_path / "al_max_amount_probe.js"
     script.write_text(src, encoding="utf-8")
     cp = subprocess.run(["node", str(script)], capture_output=True, text=True,
                         encoding="utf-8", errors="replace", timeout=30)
     assert cp.returncode == 0, f"node 执行失败：{cp.stderr}"
     got = json.loads(cp.stdout.strip())
-    # 缺位八例：承接 null、显示 '-'、无色档（不得显示 0.00%）
-    assert got["miss"] == [[None, "-", ""]] * 8, got["miss"]
-    # 真零值：0.00% 可显示（与缺失区分）
-    assert got["zero"] == [0, "0.00%", ""]
-    # 承接可超 100%；黄档只看试盘结束是否 09:25:00
-    assert round(got["hi"][0], 2) == 416.67
-    assert got["hi"][1] == "at-accept-inpool" and got["hi"][2] == ""
-    # 红档边界：10-30 且成交额>2000万（2000 万不含）；黄档优先级在红档之后
-    assert got["cls"] == ["kpl-up", "at-accept-inpool", "", "", ""]
+    # 缺位五例：值 null、显示 '-'（不得显示 0）
+    assert got["miss"] == [[None, "-"]] * 5, got["miss"]
+    # 真零值：0 可显示（与缺失区分）
+    assert got["zero"] == [0, "0"]
+    # 字符串数值：atNum 解析路径（非缺值、非 0）
+    assert got["strv"] == [9360, "9360"]
+    # 金额格式：亿/万与试盘页同一出口
+    assert got["fmt"] == ["7.60亿", "4.80亿", "194万", "9360"], got["fmt"]
     # 排序：缺值恒末尾，不随方向翻转
-    assert got["desc"] == ["50", "10", "zero", "null"]
-    assert got["asc"] == ["zero", "10", "50", "null"]
+    assert got["desc"] == ["big", "mid", "small", "zero", "null"]
+    assert got["asc"] == ["zero", "small", "mid", "big", "null"]
 
 
 def test_morning_narrative_block_in_detail(html):

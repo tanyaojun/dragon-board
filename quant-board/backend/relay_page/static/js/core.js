@@ -87,7 +87,7 @@ const STATE = { series: [], day: null, slots: [], rawSlots: [], eod: null, label
           shape: [], shapeDDOpen: false, carry: [], carryDDOpen: false,
           hard: [], hardDDOpen: false, outcome: [], outcomeDDOpen: false,
           openVs: [], openVsDDOpen: false },
-  alSort: { key: 'prob', dir: -1 },
+  alSort: { key: 'max', dir: -1 },
   alNarr: {},
   alSeries: {},   // [date]→{loading}|{doc}|{error} 缓存
   diebanEntries: [], diebanUi: { openKey: null },

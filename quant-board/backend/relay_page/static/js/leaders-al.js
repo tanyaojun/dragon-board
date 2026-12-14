@@ -126,23 +126,9 @@ function alRows() {
 function alKey(r) {
   return (r.tradingDate || '') + ':' + (r.code || '')
 }
-// 承接＝竞价成交额÷峰值额×100%（与竞价试盘页承接度同口径同源：jjAmount/maxAmount）
-// 色档：10-30 且竞价成交额>2000万 红／全程在池至 09:25 撮合（endTime）黄／其他黑
-function alAcceptOf(r) {
-  // 原料缺位（null/空串）按缺失处理，不转 0
-  const a = r.jjAmount == null || r.jjAmount === '' ? NaN : Number(r.jjAmount)
-  const m = r.maxAmount == null || r.maxAmount === '' ? NaN : Number(r.maxAmount)
-  if (!isFinite(a) || !isFinite(m) || m <= 0) return null
-  return a / m * 100
-}
-function alAcceptCls(v, r) {
-  if (v == null) return ''
-  if (v >= 10 && v <= 30 && isFinite(Number(r.jjAmount)) && Number(r.jjAmount) > 20000000) return 'kpl-up'
-  if (String(r.endTime || '') === '09:25:00') return 'at-accept-inpool'
-  return ''
-}
-function alAcceptTxt(v) {
-  return v == null ? '-' : kfmtNum(v) + '%'
+// 峰值额格文本：原料缺位（null）显 '-'，不转 0；金额格式与竞价试盘页同一出口 kfmtAmt
+function alMaxAmtTxt(v) {
+  return v == null ? '-' : kfmtAmt(v)
 }
 function alProb(row) {
   const p = row.probabilities || {}
@@ -234,12 +220,12 @@ function alSorted(list) {
     pct: (r) =>
       r.pct0915 != null ? r.pct0915 : r.realtimePct != null ? r.realtimePct : -999,
     open: (r) => (r.pct0925 != null ? r.pct0925 : r.auctionPct == null ? -999 : r.auctionPct),
-    accept: (r) => alAcceptOf(r),
+    max: (r) => atNum(r.maxAmount),
     lb: (r) => r.lbState || '',
     prob: (r) => alProb(r).val,
   }
   if (!kv[st.key]) return list
-  const nullLast = st.key === 'prob' || st.key === 'accept'
+  const nullLast = st.key === 'prob' || st.key === 'max'
   return list.slice().sort((a, b) => {
     const va = kv[st.key](a),
       vb = kv[st.key](b)
@@ -669,7 +655,7 @@ function alRenderRows() {
     th('连板', 'lb') +
     th('竞价涨幅', 'pct') +
     th('开盘涨幅', 'open') +
-    th('承接', 'accept') +
+    th('峰值额', 'max') +
     th('封板概率', 'prob') +
     '<th title="选股源命中（主来源在前；播＝09:15 竞价看龙头直播推送；手动＝已勾选；机＝盘前机会早知道文章；明＝KPL 热点话题「明天炒什么」；首＝昨日涨停首板）">来源</th>' +
     '<th>档位</th><th>形态</th><th>续板基础</th><th>催化</th>' +
@@ -776,8 +762,10 @@ function alRowHtml(r, f) {
   )
   // 涨幅两列与竞价试盘页同字段同值：竞价涨幅=pct0915（09:15 序列首帧）、
   // 开盘涨幅=pct0925（09:25 撮合终值）；无试盘行的旧档回落落库值
-  // （realtimePct=旧档 09:15 竞价推送值、auctionPct=09:25 竞价通道值，语义同列）
-  const pctTxt = alPctTxt(r.pct0915 != null ? r.pct0915 : r.realtimePct)
+  // （realtimePct=旧档 09:15 竞价推送值、auctionPct=09:25 竞价通道值，语义同列）；
+  // 显示文本与色类取同一值：涨红跌绿（kcls，与试盘页同两列同色）
+  const pctV = r.pct0915 != null ? r.pct0915 : r.realtimePct
+  const pctTxt = alPctTxt(pctV)
   const openSrcNote =
     r.open0925Src === 'tencent_open'
       ? '；来源：腾讯开盘价补充'
@@ -786,13 +774,12 @@ function alRowHtml(r, f) {
         : r.open0925Src === 'series_last'
           ? '；来源：序列末帧观测'
           : ''
-  const openTxt = alPctTxt(r.pct0925 != null ? r.pct0925 : r.auctionPct)
-  // 承接＝竞价成交额÷峰值额×100%（试盘行原料缺位显 -；可超 100%）
-  const accV = alAcceptOf(r)
-  const accTxt = alAcceptTxt(accV)
-  const accTip =
-    '承接＝竞价成交额÷峰值额×100%（与竞价试盘页承接度同口径同源；可超 100%）；' +
-    '无数据显 -。色档：10-30 且竞价成交额>2000万 红／全程在池至 09:25 撮合黄／其他黑。'
+  const openV = r.pct0925 != null ? r.pct0925 : r.auctionPct
+  const openTxt = alPctTxt(openV)
+  // 峰值额＝竞价期间委买金额最高观测值（与竞价试盘页同字段；试盘行原料缺位显 -）
+  const maxV = atNum(r.maxAmount)
+  const maxTip =
+    '峰值额＝竞价期间委买金额的最高观测值（元）。与竞价试盘页「峰值额」同字段；无数据显 -。'
   const lbTxt = r.lbState || '-'
   const evid = evidenceCellHtml(r, (r.corpusState || {}).prevDate) // 监管徽章=T−1 收盘档
   const dkey = js(r.tradingDate || '')
@@ -839,20 +826,22 @@ function alRowHtml(r, f) {
     '<td class="num" title="连板状态（KPL 竞价通道；带「昨」为昨日口径）">' +
     esc(lbTxt) +
     '</td>' +
-    '<td class="num" title="竞价涨幅＝09:15 竞价（与竞价试盘页同字段）">' +
+    '<td class="num ' +
+    kcls(pctV) +
+    '" title="竞价涨幅＝09:15 竞价（与竞价试盘页同字段）">' +
     pctTxt +
     '</td>' +
-    '<td class="num" title="开盘涨幅＝09:25 撮合（与竞价试盘页同字段' +
+    '<td class="num ' +
+    kcls(openV) +
+    '" title="开盘涨幅＝09:25 撮合（与竞价试盘页同字段' +
     openSrcNote +
     '）">' +
     openTxt +
     '</td>' +
-    '<td class="num ' +
-    alAcceptCls(accV, r) +
-    '" title="' +
-    esc(accTip) +
+    '<td class="num" title="' +
+    esc(maxTip) +
     '">' +
-    accTxt +
+    alMaxAmtTxt(maxV) +
     '</td>' +
     '<td class="num" title="封板概率＝模型档位概率加权换算"><b>' +
     p.text +

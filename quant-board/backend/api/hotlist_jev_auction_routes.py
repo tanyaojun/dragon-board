@@ -378,8 +378,8 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
     except Exception as exc:  # noqa: BLE001 — 补行读失败不阻断 labels 清单
         nf["pendingRowsError"] = f"{type(exc).__name__}: {exc}"
     # 试盘同源字段逐行对齐（labels 行与 roster 行同构；trial 行缺席=None，前端显 '-'）
-    # 承接列原料（jj_amount/max_amount/end_time）：与竞价试盘页承接度同口径同源，
-    # 色档判定在前端：10-30 且成交额>2000万 红／在池至撮合（end_time=09:25:00）黄
+    # 峰值额列原料（max_amount）与竞价试盘页峰值额同源；jj_amount/end_time 为同源
+    # 试盘行字段，随行透出供详情卡原始 JSON
     for r in rows:
         tr0 = (trial_by_date.get(str(r.get("tradingDate") or "")) or {}).get(
             str(r.get("code") or "")[-6:])

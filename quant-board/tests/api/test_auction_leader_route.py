@@ -170,10 +170,10 @@ def test_leaders_rows_aligned_with_trial_fields(client):
     assert row["pct0915"] == 9.97, "竞价涨幅=序列首帧（与试盘页 pct0915 同源）"
     assert row["pct0925"] == 6.14 and row["open0925Src"] == "mbl_terminal"
     assert row["lbState"] == "昨日首板", "连板=KPL 竞价通道 state"
-    # 承接列原料（与试盘页承接度同口径同源）：jj_amount/max_amount/end_time 同源透出
+    # 峰值额列原料（与试盘页峰值额同源）及同源试盘行字段：jj_amount/max_amount/end_time 同源透出
     assert row["jjAmount"] == 5e7, "竞价成交额=撮合终值（与试盘页 jj_amount 同源）"
     assert row["maxAmount"] == 1.2e7, "峰值额=序列峰值帧委买额（与试盘页 max_amount 同源）"
-    assert row["endTime"] == "09:25:00", "试盘结束=在池至撮合（承接黄档判据）"
+    assert row["endTime"] == "09:25:00", "试盘结束=在池至撮合（与试盘页 end_time 同源）"
     # 无试盘行的档（旧档日）→ 字段缺位 None，前端显 '-'（不串列不伪装）
     db[R.COLLECTION].docs["2026-11-12:600999"] = {
         "_id": "2026-11-12:600999", "tradingDate": "2026-11-12", "docKind": "leader",
