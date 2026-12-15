@@ -492,14 +492,6 @@ v3 + 审计 `2026-09-30-emotion-score-audit.md` + 校准 `2026-09-30-emotion-sco
   （原一直退回历日 T−1，周一取周日）：首板源周一取周五档，明天源周一消费窗恢复自周五起。
   合同唯一来源：预登记
   `docs/hotlist-jev/auction-leader-first-board-source-preregistration-20261208.md`。
-- **竞价龙头投喂一字板闸（2026-12-08 用户裁决）**：竞价涨幅（pct0915）== 开盘涨幅
-  （pct0925，集合竞价结束即封死、无买入机会）→ 先于试盘池门禁与冻结剔除，被剔者不入
-  冻结档（全剔终态 `open_lock_excluded_all`）；判定收口公告函数 `auction_trial_gate.
-  is_auction_open_lock` + 容差常量 `OPEN_LOCK_EQUAL_TOL`（调用点禁止内联硬编码）；手动源
-  豁免（同日二次裁决），auto 全人群一字板剔除；涨幅缺席不可判保留（`unjudgedN`），逐股披露在 `selection.openLockGate`
-  （增量路径嵌套 extended/supplement）。规模回放：试盘行宇宙 2~4 只/日，实际投喂人群常态
-  ≤1 行/日。合同唯一来源：预登记
-  `docs/hotlist-jev/auction-leader-open-lock-gate-preregistration-20261208.md`。
 - **竞价龙头晨跑时延三轮收口（2026-12-04）**：12-04 选股→打标完成 09:29:35（用户仅剩
   ~25s）。生产库逐段解剖四根因：①`run_jiuyan_loop` 固定 60s 轮询吞掉 09:25:20 槽的秒
   偏移（迟到 14–53s）②`day_leader_rows` TDX 日线逐股串行建连（25–48s）③竞昨比原料

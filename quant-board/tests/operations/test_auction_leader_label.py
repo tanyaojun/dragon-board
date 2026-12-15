@@ -243,7 +243,7 @@ def test_frozen_full_day_run_backfills_picks(env, monkeypatch):
     """冻结命中全日跑收尾补投（pick 路由 pending 承接）：picks − 冻结人群
     → 注册表现算入列打标（不写冻结档，selection.manualPicks 披露）。"""
     db, calls = env
-    rows = {"600100": _srow(jj_percent=7.0, pct0915=4.5)}
+    rows = {"600100": _srow(jj_percent=7.0)}
     gen = _multi_source_setup(monkeypatch, db, rows, {"机器人": ["600100"]})
     next(gen)
     try:
@@ -368,7 +368,7 @@ def test_manual_pick_population_and_freeze_auto_only(env, monkeypatch):
     试盘板块=线索、last_amount 透传）；冻结档只含 auto 源人群（manual 不入冻结），
     selection.manualPicks 披露补投名单。"""
     db, calls = env
-    rows = {"600100": _srow(jj_percent=7.0, pct0915=4.5)}
+    rows = {"600100": _srow(jj_percent=7.0)}
     gen = _multi_source_setup(monkeypatch, db, rows, {"机器人": ["600100"]})
     next(gen)
     try:
@@ -397,7 +397,7 @@ def test_manual_pick_population_and_freeze_auto_only(env, monkeypatch):
 def test_manual_and_auto_freeze_snapshot(env, monkeypatch):
     """auto+manual 混合日：冻结 rows 只含 auto 股，manual 股照常打标不入冻结。"""
     db, calls = env
-    rows = {"600100": _srow(jj_percent=7.0, pct0915=4.5)}
+    rows = {"600100": _srow(jj_percent=7.0)}
     gen = _multi_source_setup(monkeypatch, db, rows, {"机器人": ["600100"]})
     next(gen)
     try:
@@ -1121,7 +1121,7 @@ def test_run_wires_trial_in_window(env, monkeypatch):
     monkeypatch.setattr(L, "_in_auction_window", lambda: True)
     _rows = {"603135": {"start_time": "09:15:00", "end_time": "09:25:05",
                         "first_amount": 2_116_000.0, "last_amount": 2_116_000.0,
-                        "pct0915": -4.86, "jj_percent": -2.36, "jj_amount": 3_310_000.0}}
+                        "jj_percent": -2.36, "jj_amount": 3_310_000.0}}
     _seed_series(db, _series_doc(DATE, _rows))
     _seed_matched(db, DATE, _rows)   # 单主链：终值=MBL 撮合终值档
     res = L.run(DATE, confirm_budget=True)
@@ -1540,15 +1540,11 @@ def _multi_source_setup(monkeypatch, db, rows, boards):
     jiuyan_industry_root.reset_jiuyan_industry_root_cache()
 
 
-def _srow(jj_percent=7.0, jj_amount=6e7, first=1e7, last=2e7, pct0915=None):
-    row = {"jj_percent": jj_percent, "jj_amount": jj_amount,
-           "max_amount": (2e7 + (jj_percent - 6.5) * 0.055e7) if jj_percent else None,
-           "first_amount": first, "last_amount": last,
-           "start_time": "09:15:00", "end_time": "09:25:05"}
-    if pct0915 is not None:
-        # 09:15 首帧竞价涨幅（缺省=撮合终值，即一字板形态；非一字板用例显式给值）
-        row["pct0915"] = pct0915
-    return row
+def _srow(jj_percent=7.0, jj_amount=6e7, first=1e7, last=2e7):
+    return {"jj_percent": jj_percent, "jj_amount": jj_amount,
+            "max_amount": (2e7 + (jj_percent - 6.5) * 0.055e7) if jj_percent else None,
+            "first_amount": first, "last_amount": last,
+            "start_time": "09:15:00", "end_time": "09:25:05"}
 
 
 def _series_doc(date, rows):
@@ -1578,9 +1574,7 @@ def _series_doc(date, rows):
                          (r.get("end_time") or "09:25:05", "last_amount")):
             frames.setdefault(hm, []).append(
                 {"s": c, "zt_buy_amount": r.get(zkey),
-                 # 首帧=09:15 竞价涨幅（pct0915 覆盖），末帧=撮合终值
-                 "bidding_pct": (r.get("pct0915", jj)
-                                 if zkey == "first_amount" else jj),
+                 "bidding_pct": jj,
                  # 真实 pid8 tick 同带 pct（末帧观测涨幅，2026-11-20 起
                  # 为强度输入）；夹具补齐协议形态
                  "pct": jj,
@@ -2296,7 +2290,7 @@ def test_trial_gate_derived_only_supplies_pool(env, monkeypatch):
     _restore_gate(monkeypatch)
     # _multi_source_setup 已种当日序列档（_seed_series）——不种试盘冻结档，
     # 池=derived_only（派生行=序列股 603135）
-    gen = _multi_source_setup(monkeypatch, db, {"603135": _srow(jj_percent=-2.36, pct0915=-4.86)},
+    gen = _multi_source_setup(monkeypatch, db, {"603135": _srow(jj_percent=-2.36)},
                               {"机器人": ["603135"]})
     next(gen)
     try:
@@ -2334,7 +2328,7 @@ def test_mbl_gate_manual_exempt_on_unverifiable_day(env, monkeypatch):
     _restore_gate(monkeypatch)
     db["kpl_live_daily"].docs[DATE]["auctionPush"]["stocks"] = []
     db["kpl_live_daily"].docs[DATE]["auctionPush"]["entries"] = []
-    rows = {"600100": _srow(jj_percent=7.0, pct0915=4.5)}
+    rows = {"600100": _srow(jj_percent=7.0)}
     gen = _multi_source_setup(monkeypatch, db, rows, {"机器人": ["600100"]})
     next(gen)
     try:
@@ -2521,7 +2515,7 @@ def test_struct_anchor_level_l2_in_pool_low_active(env):
     db, calls = env
     _rows = {"603135": {"start_time": "09:15:00", "end_time": "09:25:05",
                         "first_amount": 2_116_000.0, "last_amount": 2_116_000.0,
-                        "pct0915": -4.86, "jj_percent": -2.36, "jj_amount": 3_310_000.0}}
+                        "jj_percent": -2.36, "jj_amount": 3_310_000.0}}
     _seed_series(db, _series_doc(DATE, _rows))
     _seed_matched(db, DATE, _rows)
     res = L.run(DATE, confirm_budget=True)
@@ -2543,7 +2537,7 @@ def test_struct_anchor_level_l1_out_of_pool(env, monkeypatch):
     monkeypatch.setattr(L, "_in_auction_window", lambda: True)
     _rows = {"603135": {"start_time": "09:15:00", "end_time": "09:25:05",
                         "first_amount": 2_116_000.0, "last_amount": 2_116_000.0,
-                        "pct0915": -4.86, "jj_percent": -2.36, "jj_amount": 3_310_000.0}}
+                        "jj_percent": -2.36, "jj_amount": 3_310_000.0}}
     _seed_series(db, _series_doc(DATE, _rows))
     monkeypatch.setattr(L, "get_auction_snapshot_tencent", lambda codes: {
         "ok": True, "items": {"603135": {"source": "tencent_auction",
@@ -2567,7 +2561,7 @@ def test_struct_anchor_l5_with_high_matched(env):
     db, calls = env
     _rows = {"603135": {"start_time": "09:15:00", "end_time": "09:25:05",
                         "first_amount": 3e6, "last_amount": 3e6,
-                        "pct0915": 6.7, "jj_percent": 9.2, "jj_amount": 3_310_000.0}}
+                        "jj_percent": 9.2, "jj_amount": 3_310_000.0}}
     _seed_series(db, _series_doc(DATE, _rows))
     _seed_matched(db, DATE, _rows)
     db["kpl_daban_pool"].docs[DATE] = {
@@ -2591,7 +2585,7 @@ def test_struct_anchor_fields_follow_narrative_on_rerun(env, monkeypatch):
     db, calls = env
     _rows = {"603135": {"start_time": "09:15:00", "end_time": "09:25:05",
                         "first_amount": 2_116_000.0, "last_amount": 2_116_000.0,
-                        "pct0915": -4.86, "jj_percent": -2.36, "jj_amount": 3_310_000.0}}
+                        "jj_percent": -2.36, "jj_amount": 3_310_000.0}}
     _seed_series(db, _series_doc(DATE, _rows))
     _seed_matched(db, DATE, _rows)
     L.run(DATE, confirm_budget=True)
@@ -2625,7 +2619,7 @@ def test_label_doc_seal_anchor_audit_fields_and_rerun_recalc(env, monkeypatch):
     db, calls = env
     _rows = {"603135": {"start_time": "09:15:00", "end_time": "09:25:05",
                         "first_amount": 2_116_000.0, "last_amount": 2_116_000.0,
-                        "pct0915": -4.86, "jj_percent": -2.36, "jj_amount": 3_310_000.0}}
+                        "jj_percent": -2.36, "jj_amount": 3_310_000.0}}
     _seed_series(db, _series_doc(DATE, _rows))
     _seed_matched(db, DATE, _rows)
 
@@ -2677,165 +2671,3 @@ def test_label_doc_seal_anchor_audit_fields_and_rerun_recalc(env, monkeypatch):
     assert d2["sealMoveSupported"] is False, "无清单证据的移档判 False（不伪装已支撑）"
     assert d2["shapeRuleMismatch"] is False
     assert d2["sealShapeMismatch"] is None
-
-
-# ── 一字板闸（2026-12-08 用户裁决）────────────────────────────────────────
-
-def _seed_open_lock_trial(monkeypatch, trial):
-    """种当日试盘派生行（终值来源留痕，过 terminal_match_view 不被置 None）。
-    打桩打在 L 命名空间（run 以 from-import 直取该名）。"""
-    monkeypatch.setattr(L, "derive_trial_rows_from_series",
-                        lambda db_, d: (trial, {"state": "derived_only"}))
-
-
-def test_open_lock_gate_excludes_locked_before_freeze(env, monkeypatch):
-    """一字板闸：竞价涨幅==开盘涨幅股先于试盘池门禁与冻结剔除——零调用、不入
-    冻结档与档库，selection.openLockGate 逐股披露；涨幅缺席股不可判照常投喂。"""
-    db, calls = env
-    _restore_gate(monkeypatch)
-    _seed_open_lock_trial(monkeypatch, {
-        "603135": {"pct0915": 10.02, "pct0925": 10.02,
-                   "jjSource": "mbl_terminal", "open0925Src": "mbl_terminal"},
-        "600100": {"pct0915": 3.0, "pct0925": 3.4,
-                   "jjSource": "mbl_terminal", "open0925Src": "mbl_terminal"},
-        "600101": {"pct0915": 5.0, "pct0925": None,
-                   "jjSource": "mbl_terminal", "open0925Src": "mbl_terminal"}})
-    _seed_mbl_raw(db, ["600100", "600101"])   # 池不含 603135：锁定且池外
-    _push(db, stocks=[
-        {"code": "603135", "name": "一字板股", "pct": 10.02, "board": "机器人",
-         "boardRaw": "机器人"},
-        {"code": "600100", "name": "正常股", "pct": 3.4, "board": "机器人",
-         "boardRaw": "机器人"},
-        {"code": "600101", "name": "缺开盘涨幅股", "pct": 5.0, "board": "机器人",
-         "boardRaw": "机器人"}])
-    res = L.run(DATE, confirm_budget=True)
-    assert res["ok"] and "skippedReason" not in res
-    # 闸先于试盘池门禁：锁定且池外的股只出现在 openLockGate.excluded，
-    # 不再进 trialGate.excluded（同一股不被两道闸重复记账）
-    assert res["selection"]["trialGate"]["excludedN"] == 0
-    gate = res["selection"]["openLockGate"]
-    assert gate["scope"] == "population" and gate["excludedN"] == 1
-    assert gate["excluded"] == [{"code": "603135", "name": "一字板股",
-                                 "jjPct": 10.02, "openPct": 10.02}]
-    assert gate["unjudgedN"] == 1 and gate["keptN"] == 2
-    assert f"{DATE}:603135" not in db[L.COLLECTION].docs
-    assert f"{DATE}:600100" in db[L.COLLECTION].docs
-    freeze_codes = {r["code"] for r in db[L.SELECTION_FREEZE_COLLECTION].docs[DATE]["rows"]}
-    assert freeze_codes == {"600100", "600101"}   # 被剔者不入冻结档
-
-
-def test_open_lock_gate_excluded_all_skips_run(env, monkeypatch):
-    """全人群一字板 → open_lock_excluded_all 终态：零调用、不冻结、不重试自愈。"""
-    db, calls = env
-    _restore_gate(monkeypatch)
-    _seed_open_lock_trial(monkeypatch, {
-        "603135": {"pct0915": 10.02, "pct0925": 10.02,
-                   "jjSource": "mbl_terminal", "open0925Src": "mbl_terminal"}})
-    _push(db, stocks=[
-        {"code": "603135", "name": "一字板股", "pct": 10.02, "board": "机器人",
-         "boardRaw": "机器人"}])
-    res = L.run(DATE, confirm_budget=True)
-    assert res["ok"] and res["skippedReason"] == "open_lock_excluded_all"
-    assert res["selection"]["openLockGate"]["excludedN"] == 1
-    assert calls == [] and db[L.COLLECTION].docs == {}
-    assert db[L.SELECTION_FREEZE_COLLECTION].docs == {}
-
-
-def test_open_lock_gate_extended_codes(env, monkeypatch):
-    """冻结外 codes 扩展行过一字板闸：被剔者披露在 openLockGate.extended（不投喂）。"""
-    db, calls = env
-    _restore_gate(monkeypatch)
-    _seed_open_lock_trial(monkeypatch, {
-        "603135": {"pct0915": 3.0, "pct0925": 3.2,
-                   "jjSource": "mbl_terminal", "open0925Src": "mbl_terminal"},
-        "600999": {"pct0915": 10.02, "pct0925": 10.02,
-                   "jjSource": "mbl_terminal", "open0925Src": "mbl_terminal"}})
-    L.run(DATE, confirm_budget=True)   # 首跑冻结=[603135]
-    n = len(calls)
-    _push(db, stocks=[
-        {"code": "603135", "name": "中重科技", "pct": 3.0, "board": "机器人",
-         "boardRaw": "机器人"},
-        {"code": "600999", "name": "一字板扩展股", "pct": 10.02, "board": "机器人",
-         "boardRaw": "机器人"}])
-    res = L.run(DATE, confirm_budget=True, codes={"600999"})
-    assert res["ok"]
-    gate = res["selection"]["openLockGate"]
-    assert gate["extended"]["excludedN"] == 1
-    assert gate["extended"]["excluded"][0]["code"] == "600999"
-    assert len(calls) == n   # 被剔股零调用
-    assert f"{DATE}:600999" not in db[L.COLLECTION].docs
-
-
-def test_open_lock_gate_supplement_manual_exempt(env, monkeypatch):
-    """冻结命中日收尾补投行过一字板闸：manual_pick 行按豁免语义保留（补投行全手动，
-    excluded 恒空），manualExemptN 披露在 openLockGate.supplement，补投股照常打标。"""
-    db, calls = env
-    _restore_gate(monkeypatch)
-    _seed_open_lock_trial(monkeypatch, {
-        "603135": {"pct0915": 3.0, "pct0925": 3.2,
-                   "jjSource": "mbl_terminal", "open0925Src": "mbl_terminal"},
-        "600100": {"pct0915": 10.02, "pct0925": 10.02,
-                   "jjSource": "mbl_terminal", "open0925Src": "mbl_terminal"}})
-    _seed_mbl_raw(db, ["603135", "600100"])
-    _push(db, stocks=[
-        {"code": "603135", "name": "中重科技", "pct": 3.0, "board": "机器人",
-         "boardRaw": "机器人"}])
-    L.run(DATE, confirm_budget=True)   # 首跑冻结=[603135]
-    n = len(calls)
-    ASS.add_picks(db, DATE, [{"code": "600100", "name": "手动一字板股"}])
-    res = L.run(DATE, confirm_budget=True)   # 冻结命中全日跑：收尾补投 600100
-    assert res["ok"]
-    sup = res["selection"]["openLockGate"]["supplement"]
-    assert sup["manualExemptN"] == 1 and sup["excludedN"] == 0
-    d = db[L.COLLECTION].docs[f"{DATE}:600100"]
-    assert d["selectionSources"] == ["manual_pick"] and d["primarySource"] == "manual_pick"
-
-
-def test_open_lock_gate_dry_run_discloses(env, monkeypatch):
-    """dry_run 同样过闸并披露（预估人群=真实人群）：零调用、零写库、不冻结。"""
-    db, calls = env
-    _restore_gate(monkeypatch)
-    _seed_open_lock_trial(monkeypatch, {
-        "603135": {"pct0915": 10.02, "pct0925": 10.02,
-                   "jjSource": "mbl_terminal", "open0925Src": "mbl_terminal"},
-        "600100": {"pct0915": 3.0, "pct0925": 3.2,
-                   "jjSource": "mbl_terminal", "open0925Src": "mbl_terminal"}})
-    _push(db, stocks=[
-        {"code": "603135", "name": "一字板股", "pct": 10.02, "board": "机器人",
-         "boardRaw": "机器人"},
-        {"code": "600100", "name": "正常股", "pct": 3.2, "board": "机器人",
-         "boardRaw": "机器人"}])
-    res = L.run(DATE, dry_run=True)
-    assert res["ok"] and res["dryRun"]
-    gate = res["selection"]["openLockGate"]
-    assert gate["scope"] == "population" and gate["excludedN"] == 1
-    assert gate["excluded"][0]["code"] == "603135" and gate["keptN"] == 1
-    assert calls == [] and db[L.COLLECTION].docs == {}
-    assert db[L.SELECTION_FREEZE_COLLECTION].docs == {}
-
-
-def test_open_lock_gate_manual_exempt(env, monkeypatch):
-    """一字板闸手动源豁免（2026-12-08 二次裁决）：手动勾选的一字板股照常投喂打标，
-    manualExemptN 计数披露；auto 受门禁源一字板股同日仍被剔。"""
-    db, calls = env
-    _restore_gate(monkeypatch)
-    _seed_open_lock_trial(monkeypatch, {
-        "603135": {"pct0915": 10.02, "pct0925": 10.02,
-                   "jjSource": "mbl_terminal", "open0925Src": "mbl_terminal"},
-        "600100": {"pct0915": 10.02, "pct0925": 10.02,
-                   "jjSource": "mbl_terminal", "open0925Src": "mbl_terminal"}})
-    _seed_mbl_raw(db, ["603135", "600100"])   # 两股均在当日试盘池
-    _push(db, stocks=[
-        {"code": "603135", "name": "一字板股", "pct": 10.02, "board": "机器人",
-         "boardRaw": "机器人"}])
-    ASS.add_picks(db, DATE, [{"code": "600100", "name": "手动一字板股"}])
-    res = L.run(DATE, confirm_budget=True)
-    assert res["ok"] and "skippedReason" not in res
-    gate = res["selection"]["openLockGate"]
-    assert gate["manualExemptN"] == 1 and gate["excludedN"] == 1
-    assert gate["excluded"][0]["code"] == "603135"
-    assert f"{DATE}:603135" not in db[L.COLLECTION].docs
-    d = db[L.COLLECTION].docs[f"{DATE}:600100"]
-    assert d["selectionSources"] == ["manual_pick"] and d["primarySource"] == "manual_pick"
-    # auto 行全被闸后剩余人群无 auto 行 → 按「零 auto 人群日不冻结」不冻结（手动名单独立单写者）
-    assert db[L.SELECTION_FREEZE_COLLECTION].docs == {}

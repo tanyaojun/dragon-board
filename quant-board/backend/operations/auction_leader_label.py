@@ -95,11 +95,7 @@ from backend.operations.auction_bidding_facts import (
     matched_pcts_for_date,
     resolve_bidding_trio,
     terminal_matched_pct_map)
-from backend.operations.auction_trial_gate import (
-    apply_open_lock_gate,
-    apply_trial_gate,
-    load_trial_pool,
-)
+from backend.operations.auction_trial_gate import apply_trial_gate, load_trial_pool
 from backend.operations.auction_selection_sources import (
     PICKS_COLLECTION,
     SOURCE_JIUYAN_DRAGON,
@@ -1465,13 +1461,6 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                     db, date, ctx=reg_ctx, codes=set(outside))
                 extra_rows = _resolve_population_rows(db, extra_raw, bctx, prev_date,
                                           trial_rows=trial_rows, kpl=kpl_ctx)
-                # 一字板闸：扩展行同闸，先于试盘池门禁；被剔者
-                # 披露在 selection.openLockGate.extended（不投喂）
-                kept_x_ol, _excl_x_ol, ol_x = apply_open_lock_gate(extra_rows,
-                                                                   trial_rows)
-                selection["openLockGate"] = {**(selection.get("openLockGate") or {}),
-                                             "extended": ol_x}
-                extra_rows = kept_x_ol
                 # 扩展行过当日 MBL 池门禁（受门禁源须入池过；手动源豁免）：
                 # 被剔者只披露不投喂；冻结人群已在冻结前过门，不重判
                 _kept_x, _exc_x, _meta_x = apply_trial_gate(
@@ -1502,13 +1491,6 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                                                        codes=set(pick_codes_f))
                 manual_rows_f = _resolve_population_rows(db, mraw_f, bctx, prev_date,
                                           trial_rows=trial_rows, kpl=kpl_ctx)
-                # 一字板闸：收尾补投行同闸（manual_pick 行按豁免语义保留，
-                # manualExemptN 披露）
-                kept_f_ol, _excl_f_ol, ol_f = apply_open_lock_gate(manual_rows_f,
-                                                                   trial_rows)
-                selection["openLockGate"] = {**(selection.get("openLockGate") or {}),
-                                             "supplement": ol_f}
-                manual_rows_f = kept_f_ol
                 population_rows = population_rows + manual_rows_f
                 rows = rows + manual_rows_f
                 selection["manualPicks"] = pick_codes_f
@@ -1547,27 +1529,6 @@ def _run_impl(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         rows = list(population_rows)
         if codes:
             rows = [r for r in rows if r["code"] in codes]
-        # ── 一字板闸：竞价涨幅==开盘涨幅（集合竞价结束即封死，无买入机会）不进
-        # 投喂人群，含手动源行豁免（manualExemptN）；先于试盘池门禁与冻结，被剔者
-        # 不入冻结档；涨幅缺席不可判保留（unjudgedN）。判定收口
-        # auction_trial_gate.is_auction_open_lock（公告函数，禁止内联硬编码）。
-        kept_ol, _excl_ol, ol_meta = apply_open_lock_gate(population_rows, trial_rows)
-        selection["openLockGate"] = {**ol_meta, "scope": "population"}
-        if not kept_ol:
-            timings["total_s"] = round(time.monotonic() - _t0, 2)
-            return {"ok": True, "date": date, "timings": timings, "leaders": 0,
-                    "skippedReason": "open_lock_excluded_all", "selection": selection,
-                    "sourceStates": source_states, "matchedReady": matched_ready,
-                    "forcedOutsideSelection": forced_outside,
-                    "selectionFrozen": False, "freezeState": freeze_state,
-                    **({"dryRun": True} if dry_run else {})}
-        if len(kept_ol) != len(population_rows):
-            population_rows = kept_ol
-            kept_codes_ol = {r["code"] for r in kept_ol}
-            rows = [r for r in rows if r["code"] in kept_codes_ol]
-            if force and codes:
-                have = {r["code"] for r in rows}
-                forced_outside = sorted(c for c in codes if c not in have)
         # 人群构成披露 + C 冻结快照（首跑即冻结，先于 jev 叙事标注；只含 auto
         # 人群；force/load_failed/codes 不覆写，单写者=label run 全日跑）。
         # 零 auto 人群日不冻结（picks 补投名单独立单写者，重试自愈 auto 源）。
