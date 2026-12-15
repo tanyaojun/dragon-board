@@ -13,7 +13,7 @@ async function lbLoad(){
   LB.loading = true;
   const seq = ++LB.seq;
   lbPill('加载中…', '');
-  const date = $('date').value;
+  const date = $('date').value || ymdLocal(new Date());   // 空=实时当日（请求日显式在场，读口回退链与回退守卫依赖它）
   try {
     const r = await jget('/api/hotlist-jev/jiuyan-action' + (date ? '?date=' + encodeURIComponent(date) : ''));
     LB.doc = r.doc || null; LB.dates = r.dates || [];
@@ -39,10 +39,12 @@ async function lbLoad(){
     + ' · ' + fields.length + ' 板块 ' + total + ' 只 · ' + (LB.doc.fetchedAt || '') + fb) : '';
   lbRenderBoards(); lbRenderStocks(); lbSyncSubscription();
   try {
-    const nr = await jget('/api/hotlist-jev/sector-nodes?days=5' + (date ? '&date=' + encodeURIComponent(date) : ''));
+    const nr = await jget('/api/hotlist-jev/sector-nodes?days=5&date=' + encodeURIComponent(date));
     LB.nodesRows = {};
     for (const row of ((nr.doc && nr.doc.rows) || [])) LB.nodesRows[row.board] = row;
-    LB.nodesFb = nr.dateFallback || null;
+    LB.nodesFb = nr.dateFallback
+      || ((nr.doc && nr.doc.tradingDate && nr.doc.tradingDate !== date)
+        ? {requested: date, served: nr.doc.tradingDate} : null);
   } catch (e) { if (seq === LB.seq){ LB.nodesRows = {}; LB.nodesFb = null; } }
   try {
     const pr = await jget('/api/hotlist-jev/sector-pulse' + (date ? '?date=' + encodeURIComponent(date) : ''));

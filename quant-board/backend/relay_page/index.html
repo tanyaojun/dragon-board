@@ -361,10 +361,12 @@
               <button class="kpl-modebtn" id="atViewLive" onclick="atSetView('live')">实时过程</button>
             </span>
             <span class="kpl-sub" id="atStockTitle" style="font-weight:400">个股列表</span>
+            <div id="atPickBar" style="display:inline-flex;align-items:center;gap:10px"></div>
             <span style="flex:1"></span>
             <input class="lg-filter" id="atStockSearch" style="margin:0;width:180px" placeholder="搜索名称/代码/首字母…" oninput="AT.stockPage=0;atRender()">
           </h3>
           <div id="atStockCtrls" class="at-fbar" style="display:flex">
+            <span class="at-dd" id="atBoardDD"></span>
             <span class="at-dd" id="atTabDD"></span>
             <select id="atAmtSel" title="门槛筛选：竞价成交额>3000万／最终额>2000万；金额未公布的个股不入选" onchange="atSetAmtFilter(this.value)">
               <option value="">门槛 · 全部</option>
@@ -383,12 +385,9 @@
             <span class="kpl-sub" id="atLiveMeta" style="font-weight:400;margin-left:auto"></span>
           </div>
           <div class="kpl-wrap"><table id="atStockTable"></table><table id="atLiveTable" style="display:none"></table></div>
-          <div id="atBottomBar" class="at-bottombar" style="display:flex">
-            <span id="atStockPager" style="display:inline-flex;gap:8px;align-items:center;font-weight:400"></span>
-            <div id="atPickBar" style="display:inline-flex;align-items:center;gap:10px;margin-left:auto"></div>
-          </div>
         </div>
       </div>
+      <div class="al-pager-float" id="atPagerFloat" style="display:none"></div>
     </div>
   </section>
 

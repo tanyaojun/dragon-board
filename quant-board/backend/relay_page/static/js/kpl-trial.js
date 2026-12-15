@@ -277,9 +277,9 @@ const AT = {doc: null, dates: [], nameMiss: 0, boardMiss: 0, boardMeta: null, un
             nodesRows: {}, nodesFb: null, auctionRows: {}, auctionState: null, auctionDegraded: null,
             prevPctMiss: 0, priceMiss: 0, trialState: null,
             loading: false, error: null, fb: null, seq: 0, pollTimer: null,
-            sel: '', stockPage: 0, tabFilter: [], amtOnly: false, lastOnly: false,
+            sel: '', stockPage: 0, tabFilter: [], boardSel: [], amtOnly: false, lastOnly: false,
             accBands: [], openBands: [], lbBands: [], srcSel: [],
-            ddOpen: {tab: false, acc: false, open: false, lb: false, src: false},
+            ddOpen: {board: false, tab: false, acc: false, open: false, lb: false, src: false},
             listView: 'trial', boardSort: {key: 'amt', dir: -1}, stockSort: {key: 'maxN', dir: -1},
             codeBoards: {}, jy: {doc: null, error: null, fb: null},
             picks: {}, serverPicks: {}, picksDirty: false, pickBusy: false, pickMsg: null, sourceChips: {}};
@@ -351,8 +351,10 @@ function atSetView(v){
   $('atViewTrial').classList.toggle('on', trial);
   $('atViewLive').classList.toggle('on', !trial);
   $('atStockCtrls').style.display = trial ? 'flex' : 'none';
-  const bottomBar = $('atBottomBar');
-  if (bottomBar) bottomBar.style.display = trial ? 'flex' : 'none';
+  const pickBar = $('atPickBar');
+  if (pickBar) pickBar.style.display = trial ? 'inline-flex' : 'none';
+  const pagerFloat = $('atPagerFloat');
+  if (pagerFloat) pagerFloat.style.display = trial ? '' : 'none';
   $('atStockTable').style.display = trial ? '' : 'none';
   $('atLiveTable').style.display = trial ? 'none' : '';
   $('atLiveHead').style.display = trial ? 'none' : 'flex';
@@ -554,8 +556,8 @@ function atDDToggle(key, e){
   AT.ddOpen[key] = !AT.ddOpen[key];
   atRenderDD(key);
 }
-function atDDArr(key){ return key === 'acc' ? AT.accBands : key === 'open' ? AT.openBands : key === 'lb' ? AT.lbBands : AT.srcSel; }
-function atDDSetArr(key, arr){ if (key === 'acc') AT.accBands = arr; else if (key === 'open') AT.openBands = arr; else if (key === 'lb') AT.lbBands = arr; else AT.srcSel = arr; }
+function atDDArr(key){ return key === 'acc' ? AT.accBands : key === 'open' ? AT.openBands : key === 'lb' ? AT.lbBands : key === 'board' ? AT.boardSel : AT.srcSel; }
+function atDDSetArr(key, arr){ if (key === 'acc') AT.accBands = arr; else if (key === 'open') AT.openBands = arr; else if (key === 'lb') AT.lbBands = arr; else if (key === 'board') AT.boardSel = arr; else AT.srcSel = arr; }
 function atDDPick(key, v, on){
   const cur = key === 'tab' ? AT.tabFilter.map(String) : atDDArr(key);
   const s = new Set(cur);
@@ -565,7 +567,8 @@ function atDDPick(key, v, on){
   AT.stockPage = 0; atRender();
 }
 function atRenderDD(key){
-  if (key === 'tab') atRenderTabFilters();
+  if (key === 'board') atRenderBoardFilter();
+  else if (key === 'tab') atRenderTabFilters();
   else if (key === 'acc') atRenderAccFilter();
   else if (key === 'open') atRenderOpenFilter();
   else if (key === 'lb') atRenderLbFilter();
@@ -590,6 +593,21 @@ function atRenderTabFilters(){
             title: has ? '勾选只显示该页签跟踪的个股；不勾选=显示全部页签并集' : '当日无页签成员数据（历史帧未采集页签）'};
   });
   atDDMount('tab', 'atTabDD', '页签', opts, AT.tabFilter.map(String), !has);
+}
+function atRenderBoardFilter(){
+  // 板块归属多选：一股属多板块各计一次；未分板块（无归属）单列一档
+  const cnt = {};
+  for (const r of atRows()){
+    const bs = AT.codeBoards[r.code6] || [];
+    if (!bs.length) cnt['__noboard__'] = (cnt['__noboard__'] || 0) + 1;
+    else for (const b of bs) cnt[b] = (cnt[b] || 0) + 1;
+  }
+  const vals = Object.keys(cnt).sort((a, b) => a === '__noboard__' ? 1 : b === '__noboard__' ? -1
+    : (cnt[b] - cnt[a]) || a.localeCompare(b, 'zh'));
+  if (AT.boardSel.length) AT.boardSel = AT.boardSel.filter(v => vals.includes(v));   // 换日后已无该板块时剔除
+  const opts = vals.map(v => ({v, label: v === '__noboard__' ? '--（未分板块）' : v, cnt: cnt[v] || 0,
+                              title: '按板块归属筛选个股（一股属多板块，命中任一即入选）；与左侧板块点选可叠加（取交集）'}));
+  atDDMount('board', 'atBoardDD', '板块', opts, AT.boardSel, false);
 }
 function atAccBandOf(r){
   const a = (atNum(r.jj_amount) != null && atNum(r.max_amount) > 0)
@@ -658,7 +676,7 @@ function atSetAmtFilter(v){
   AT.stockPage = 0; atRender();
 }
 function atClearFilters(){
-  AT.tabFilter = []; AT.amtOnly = false; AT.lastOnly = false;
+  AT.tabFilter = []; AT.boardSel = []; AT.amtOnly = false; AT.lastOnly = false;
   AT.accBands = []; AT.openBands = []; AT.lbBands = []; AT.srcSel = [];
   const amtSel = $('atAmtSel'); if (amtSel) amtSel.value = '';
   AT.stockPage = 0; atRender();
@@ -694,6 +712,17 @@ function atStockSortBy(key){ lbSortToggle(AT.stockSort, key); atRender(); }
 // 翻页=本地切片；全量排序后切片，越界回缩
 const AT_STOCK_PAGE_SIZE = 20;
 function atStockPageGo(p){ AT.stockPage = Math.max(0, p); atRender(); }
+// 浮动翻页窗（同竞价龙头 alPager：上一页/跳页下拉/下一页/共 N 页；固定视口右下角）
+function atPagerHtml(page, total){
+  const nav = total > 1
+    ? `<button ${page <= 0 ? 'disabled' : ''} onclick="atStockPageGo(${page - 1})">‹ 上一页</button>`
+      + `<select class="n" title="跳页" onchange="atStockPageGo(parseInt(this.value,10)-1)">`
+      + Array.from({length: total}, (_, i) => `<option value="${i + 1}"${page === i ? ' selected' : ''}>第 ${i + 1} / ${total} 页</option>`).join('')
+      + `</select>`
+      + `<button ${page >= total - 1 ? 'disabled' : ''} onclick="atStockPageGo(${page + 1})">下一页 ›</button>`
+    : '';
+  return '<span class="pager">' + nav + `<span class="cnt">共 ${total} 页</span></span>`;
+}
 function atSelect(name){ AT.sel = (name && AT.sel !== name) ? name : ''; AT.stockPage = 0; atRender(); }
 function atPickHeadToggle(){
   if (AT.pickBusy) return;
@@ -720,10 +749,15 @@ async function atLoad(force){
   try { jy = await jget('/api/hotlist-jev/jiuyan-action' + qs); }
   catch (e) { jy = {ok: false, degraded: true, reason: '读口失败：' + (e && e.message ? e.message : e)}; }
   try {
-    const nr = await jget('/api/hotlist-jev/sector-nodes?days=5' + (date ? '&date=' + encodeURIComponent(date) : ''));
+    // 节点档请求恒带选中日 date：选中日档缺时读口回退至更早最新档并带
+    // dateFallback（served≠选中日同按回退档守卫），T-1 节点取档内 node；
+    // 不带 date 则取最新档且无回退标记，prevNode 分支会取到 T-2 档期
+    const nr = await jget('/api/hotlist-jev/sector-nodes?days=5&date=' + encodeURIComponent(sel));
     AT.nodesRows = {};
     for (const row of ((nr.doc && nr.doc.rows) || [])) AT.nodesRows[row.board] = row;
-    AT.nodesFb = (nr && nr.dateFallback) || null;
+    AT.nodesFb = (nr && (nr.dateFallback
+      || ((nr.doc && nr.doc.tradingDate && nr.doc.tradingDate !== sel)
+        ? {requested: sel, served: nr.doc.tradingDate} : null))) || null;
   } catch (e) { if (seq === AT.seq){ AT.nodesRows = {}; AT.nodesFb = null; } }
   try {
     const an = await jget('/api/hotlist-jev/auction-sector-nodes' + (date ? '?date=' + encodeURIComponent(date) : ''));
@@ -805,8 +839,9 @@ function atRender(){
   atRenderSrcFilter();
   const clearBtn = $('atClearBtn');
   if (clearBtn) clearBtn.style.display =
-    (AT.tabFilter.length || AT.amtOnly || AT.lastOnly || AT.accBands.length || AT.openBands.length || AT.lbBands.length || AT.srcSel.length) ? '' : 'none';
+    (AT.tabFilter.length || AT.boardSel.length || AT.amtOnly || AT.lastOnly || AT.accBands.length || AT.openBands.length || AT.lbBands.length || AT.srcSel.length) ? '' : 'none';
   const model = atBoardModel();
+  atRenderBoardFilter();   // 依赖 atBoardModel 刷新后的 AT.codeBoards 归属计数
   const q = String(($('atPlateSearch') || {}).value || '').trim().toLowerCase();
   const sq = String(($('atStockSearch') || {}).value || '').trim().toLowerCase();
   const sel = AT.sel;
@@ -877,6 +912,10 @@ function atRender(){
     kplStockHit(r.name, r.code, sq)
     || String(((AT.codeBoards[r.code6] || []).join('·')) || '').toLowerCase().includes(sq));
   if (AT.tabFilter.length) rightRows = rightRows.filter(r => (r.mblTabs || []).some(t => AT.tabFilter.includes(t)));
+  if (AT.boardSel.length) rightRows = rightRows.filter(r => {
+    const bs = AT.codeBoards[r.code6] || [];
+    return AT.boardSel.some(s => s === '__noboard__' ? !bs.length : bs.includes(s));
+  });
   if (AT.amtOnly) rightRows = rightRows.filter(r => atNum(r.jj_amount) > 3000 * 10000);   // 未公布(null)不入选
   if (AT.lastOnly) rightRows = rightRows.filter(r => atNum(r.last_amount) > 2000 * 10000);
   if (AT.accBands.length) rightRows = rightRows.filter(r => AT.accBands.includes(atAccBandOf(r)));
@@ -922,11 +961,12 @@ function atRender(){
   const atTotalPages = Math.max(1, Math.ceil(decorated.length / AT_STOCK_PAGE_SIZE));
   if (AT.stockPage >= atTotalPages) AT.stockPage = atTotalPages - 1;
   if (AT.stockPage < 0) AT.stockPage = 0;
-  const atPager = $('atStockPager');
-  if (atPager) atPager.innerHTML = (decorated.length <= AT_STOCK_PAGE_SIZE) ? ''
-    : `<button ${AT.stockPage <= 0 ? 'disabled' : ''} onclick="atStockPageGo(${AT.stockPage - 1})">上一页</button>`
-      + `<span class="kpl-sub kpl-uni">第 ${AT.stockPage + 1} / ${atTotalPages} 页</span>`
-      + `<button ${AT.stockPage >= atTotalPages - 1 ? 'disabled' : ''} onclick="atStockPageGo(${AT.stockPage + 1})">下一页</button>`;
+  const pagerFloat = $('atPagerFloat');
+  if (pagerFloat){
+    const showPager = AT.listView === 'trial' && decorated.length > 0;
+    pagerFloat.style.display = showPager ? '' : 'none';
+    pagerFloat.innerHTML = showPager ? atPagerHtml(AT.stockPage, atTotalPages) : '';
+  }
   const pageRows = decorated.slice(AT.stockPage * AT_STOCK_PAGE_SIZE, (AT.stockPage + 1) * AT_STOCK_PAGE_SIZE);
   const atDerived = (AT.doc || {}).source === 'kpl_bidding_series_derived';
   const pctTip = atDerived ? '竞价涨幅＝09:15 集合竞价起始的匹配涨幅（按竞价推送首次观测，约 3 秒粒度）。' : AT_PCT_TIP;
@@ -1003,7 +1043,7 @@ function atRender(){
   }
   $('atStockTable').innerHTML = decorated.length ? html + '</tbody>'
     : '<tbody><tr><td class="empty">' + (sq ? '无匹配个股（搜索词无命中）'
-      : (AT.tabFilter.length || AT.amtOnly || AT.lastOnly || AT.accBands.length || AT.openBands.length || AT.lbBands.length || AT.srcSel.length) ? '当前筛选无匹配个股（可清除筛选）'
+      : (AT.tabFilter.length || AT.boardSel.length || AT.amtOnly || AT.lastOnly || AT.accBands.length || AT.openBands.length || AT.lbBands.length || AT.srcSel.length) ? '当前筛选无匹配个股（可清除筛选）'
       : AT.doc ? ((sel && sel !== '__noboard__' && !rightRows.length) ? (AT.tabFilter.length ? '该板块今日无所选页签跟踪的个股（可放宽筛选查看全部）' : '该板块今日无试盘个股（板块存在但成员未出涨停价试盘单）') : (AT.tabFilter.length ? '当日无所选页签跟踪的个股（可放宽筛选查看全部）' : '试盘列表为空（当日全市场无试盘个股属合法事实）'))
       : '等待当日试盘数据') + '</td></tr></tbody>';
   frzPin($('atStockTable'), [0, 1, 2]);   // 冻结 选+代码+名称

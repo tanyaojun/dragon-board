@@ -46,6 +46,25 @@ def test_trial_board_table_has_node_column(html):
     assert "当日板块节点池无该板块" in fn, "板块池无该板块显 -- 不伪装"
 
 
+def test_node_archive_request_contract_dated(html):
+    """节点档请求合同：试盘/连板 sector-nodes 请求恒带选中日 date（空输入归一今天）。
+
+    不带 date 时读口取「最新档」且无 dateFallback 标记，lbPrevNodeOf 走 prevNode
+    分支取到 T-2 档期；恒带 date 后选中日档缺由读口回退标记触发 fb → 取档内
+    node（真 T-1）。回退判定另以 served≠requested 守卫兜底，不依赖读口标记。
+    """
+    trial = html[html.index("async function atLoad("):html.index("const AT_PCT_TIP")]
+    assert "'/api/hotlist-jev/sector-nodes?days=5&date=' + encodeURIComponent(sel)" in trial, \
+        "试盘 sector-nodes 恒带选中日 date（不带 date=最新档无回退标记→T-2）"
+    assert "nr.doc.tradingDate !== sel" in trial, "served≠requested 回退守卫（不依赖读口标记）"
+
+    lb = html[html.index("async function lbLoad("):html.index("function lbView(")]
+    assert "ymdLocal(new Date())" in lb, "连板顶栏空日期归一今天（与 loadAll 同合同）"
+    assert "'/api/hotlist-jev/sector-nodes?days=5&date=' + encodeURIComponent(date)" in lb, \
+        "连板 sector-nodes 恒带日期"
+    assert "nr.doc.tradingDate !== date" in lb, "连板 served≠requested 回退守卫"
+
+
 def test_trial_stock_table_has_board_column(html):
     assert "lbThSort('板块', 'board', AT.stockSort, 'atStockSortBy'" in html, \
         "竞价试盘个股列表【板块】列"

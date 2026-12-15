@@ -391,7 +391,6 @@
   .at-dd-item:hover{background:#f5f8ff}
   .at-dd-item.disabled{color:var(--muted2);cursor:default}
   .at-dd-cnt{margin-left:auto;color:var(--muted2)}
-  .at-bottombar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0 2px;min-height:28px}
   .at-pick-btn{background:var(--cf-blue);border-color:var(--cf-blue);color:#fff;font-weight:600}
   .at-pick-btn:disabled{opacity:.45;cursor:default}
   .at-pick-btn:not(:disabled):hover{background:#1d4ed8;border-color:#1d4ed8}

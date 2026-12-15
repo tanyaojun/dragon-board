@@ -415,12 +415,14 @@ def test_source_column_and_filter_multisource(html):
     assert "source: [], sourceDDOpen: false" in html, "alUi 初始结构含 source 键（复选数组化）"
     assert "frzPin($('atStockTable'), [0, 1, 2])" in _fn(html, "atSetView")
     sv = _fn(html, "atSetView")
-    assert "$('atBottomBar')" in sv, "底部条绑定在册"
-    assert ("bottomBar.style.display = trial ? 'flex' : 'none'" in sv), \
-        "切实时视图须隐藏底部条"
-    bb = html.index('id="atBottomBar"')
-    assert bb < html.index('id="atPickBar"') < html.index('</div>', bb), \
-        "提交条内嵌底部条，随视图切换整条显隐"
+    assert "$('atPickBar')" in sv, "提交条绑定在册"
+    assert ("pickBar.style.display = trial ? 'inline-flex' : 'none'" in sv), \
+        "切实时视图须隐藏提交条"
+    assert "$('atPagerFloat')" in sv, "浮动翻页窗绑定在册"
+    assert ("pagerFloat.style.display = trial ? '' : 'none'" in sv), \
+        "切实时视图须隐藏浮动翻页窗"
+    assert 'id="atPickBar"' in html and 'id="atPagerFloat"' in html, \
+        "头部提交条与浮动翻页窗在册"
     assert "auction-leaders/picks" in _fn(html, "atLoad"), "勾选态回读名单读口"
 
 
