@@ -83,6 +83,43 @@ async def subscriptions(request: Request) -> JSONResponse:
     return JSONResponse(content=r.json(), status_code=r.status_code)
 
 
+@router.post("/plate-subscriptions")
+async def plate_subscriptions(request: Request) -> JSONResponse:
+    """设置 :8002 的 2501 板块股票池订阅面（body: {"plate_id","sort_type"?,"quota_type"?,"plate_name"?}），透传采集服务。"""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    r = await _get_client().post(_UPSTREAM_HTTP + "/api/kpl/plate-subscriptions",
+                                 json=body or {}, timeout=10)
+    return JSONResponse(content=r.json(), status_code=r.status_code)
+
+
+@router.get("/plate-stocks")
+async def plate_stocks(plate_id: str = "") -> JSONResponse:
+    """2501 板块股票池快照读口：透传 :8002（无帧时上游结构化降级原样透出）。"""
+    from urllib.parse import quote
+    return await _proxy_get("/api/kpl/plate-stocks?plate_id=" + quote(str(plate_id or ""), safe=""))
+
+
+@router.get("/zt-counts")
+async def zt_counts() -> JSONResponse:
+    """板块涨停家数（当日曾封口径）：透传 :8002（按 plate_id 聚合，行业 881 缺位）。"""
+    return await _proxy_get("/api/kpl/zt-counts")
+
+
+@router.post("/pool-view")
+async def pool_view(request: Request) -> JSONResponse:
+    """板块行情页可见上报（pid1/pid2 池页优先刷新）：透传 :8002。"""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    r = await _get_client().post(_UPSTREAM_HTTP + "/api/kpl/pool-view", json=body or {},
+                                 timeout=10)
+    return JSONResponse(content=r.json(), status_code=r.status_code)
+
+
 @router.post("/trading-gate")
 async def trading_gate(request: Request) -> JSONResponse:
     """交易时段门控运行时控制：透传 :8002。

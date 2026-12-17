@@ -23,10 +23,13 @@ const KPL = {
   stockFace: [],
   lbFace: [],
   universeHy: 0,
+  plateLive: {},           // 2501 实时名单：plate_id → {pages:{start:items},total,ts}
+                           // （池全量>单页 200，服务端 3s 轮转扫页，前端按 start 合并）
   lastQuotesTs: 0,      // 最近 quotes 服务端 ts（流健康判定；回放不算到流）
   hyRepairAt: 0, hyRepairN: 0, hyNote: '',
   lastSubSig: '',       // 最近下发订阅清单签名（防重复 POST）
-  ztCount: new Map(),   // 板块名→封板家数（zt_stocks 按 plate 顿号聚合）
+  ztCount: new Map(),   // 板块名→封板家数（2120 窗口帧；连板页对照用，非家数源）
+  ztCountsByPlate: null, // plate_id→当日曾封家数（2103 池并集聚合；左侧涨停列唯一源）
   ztCountNorm: new Map(),
   ztDay: '',
   dabanBasis: {},       // 竞昨比原料：date→{map:{code:{prev_date,prev_close,prev_volume_shou}},failed,loading}
@@ -71,8 +74,9 @@ function kplTodayKey(){
   return n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0') + '-' + String(n.getDate()).padStart(2, '0');
 }
 function kplSelDate(){ return selectedDate() || kplTodayKey(); }
-const KQ = {PRICE: 1, PCT: 2, AMOUNT: 3, VR: 4, MAIN_BUY: 7, MAIN_SELL: 8, MAIN_NET: 9, STRENGTH: 56,
-            BOARD_STATE: 18, TURNOVER: 19};
+const KQ = {PRICE: 1, PCT: 2, AMOUNT: 3, MAIN_BUY: 7, MAIN_SELL: 8, MAIN_NET: 9, STRENGTH: 56,
+            CONCEPT: 0, VR: 17, BOARD_STATE: 18, TURNOVER: 19, ZT_TUR: 21};
+            // 实帧逐列定档：[0]概念串 [17]量比 [19]换手% [21]收盘封单(元)
 const KPL_WS_URL = 'ws://127.0.0.1:8000/api/kpl/ws/kpl-quotes';
 const KPL_API = 'http://127.0.0.1:8000/api/kpl';
 const isKplSector = id => /^8\d{5}$/.test(String(id));
@@ -240,6 +244,31 @@ function kplHandleEvent(ev){
     case 'stock_quotes':   // 3006：三字段实时价
       for (const it of (ev.items || []))
         KPL.hq.set(it.stock_id, {price: it.price, inc_price: it.inc_price, inc_rate: it.inc_rate});
+      break;
+    case 'plate_stocks':   // 2501：板块股票池实时名单页（App 同款实时态源）
+      if (!stale && ev.plate_id){
+        const cur = KPL.plateLive[ev.plate_id]
+          || (KPL.plateLive[ev.plate_id] = {pages: {}, total: null, ts: 0});
+        // 后端已按位次装配显示序全量行（增量稀疏帧在采集端合并，整页不塌缩）
+        if ((ev.merged_items || []).length || !cur.rows) cur.rows = ev.merged_items || cur.rows || [];
+        cur.total = (ev.total != null && +ev.total) ? +ev.total : cur.total;
+        cur.ts = ev.ts || Date.now() / 1000;
+        if (ev.zt_map) cur.ztMap = ev.zt_map;   // 2103 当日池行（涨停时间/封单/连板态）
+        cur.ztRank = ev.zt_rank || {};          // 板块内身位=池按涨幅列序的服务端行位次（当日涨停/曾涨停股）
+        if (STATE.view === 'kpl' && KPL.mode === 'live' && KPL.selected === ev.plate_id)
+          kplRenderStocks();
+      }
+      break;
+    case 'plate_stocks_error':   // 2501 解码/解析/缺 id：fail-visible 上报
+      if (!stale) kplBanner('板块实时名单帧异常：' + (ev.reason || '未知')
+        + (ev.plate_id ? ' @' + ev.plate_id : ''));
+      break;
+    case 'zt_counts':   // 板块涨停家数（当日曾封=涨停池∪炸板池按 plate_id 并集）
+      if (!stale && ev.counts){
+        KPL.ztCountsByPlate = ev.counts;
+        kplRenderSectors();
+        if (STATE.view === 'lianban' && LB.tab === 'cmp') scApplyKpl();
+      }
       break;
     case 'auth':
       if (ev.ok){ KPL.sessions++; KPL.status.running = true; KPL.hyRepairN = 0; KPL.hyNote = ''; kplUpdateColPill(); if (!stale) kplBanner(''); }
@@ -464,7 +493,7 @@ function kplSectorRows(){
                  pct: it ? kq(it, KQ.PCT) : null, main_net: it ? kq(it, KQ.MAIN_NET) : null,
                  volume_ratio: it ? kq(it, KQ.VR) : null, amount: it ? kq(it, KQ.AMOUNT) : null,
                  strength: it ? kq(it, KQ.STRENGTH) : null,
-                 zt: KPL.ztDay ? (KPL.ztCount.get((nm || '').trim()) ?? 0) : null,
+                 zt: (KPL.ztCountsByPlate || {})[pid] ?? null,
                  _live: it});
     }
     const {key, dir} = KPL.sort;
@@ -488,7 +517,7 @@ function kplSectorRows(){
             volume_ratio: it ? kq(it, KQ.VR) : (r.volume_ratio ?? null),
             amount: it ? kq(it, KQ.AMOUNT) : (r.amount ?? null),
             strength: it ? kq(it, KQ.STRENGTH) : (r.strength ?? null),
-            zt: KPL.ztDay ? (KPL.ztCount.get((nm || '').trim()) ?? 0) : null,
+            zt: (KPL.ztCountsByPlate || {})[r.plate_id] ?? null,
             _live: it};
   });
   const {key, dir} = KPL.sort;
@@ -524,7 +553,7 @@ function kplSectorBlocks(){
         main_net: it ? kq(it, KQ.MAIN_NET) : sr.main_net,
         amount: it ? kq(it, KQ.AMOUNT) : sr.amount,
         volume_ratio: it ? kq(it, KQ.VR) : sr.volume_ratio,
-        zt: KPL.ztDay ? (KPL.ztCount.get((sr.name || '').trim()) ?? 0) : null,
+        zt: (KPL.ztCountsByPlate || {})[sr.plate_id] ?? null,
       };
     });
     live.sort((a, b) => (b.strength ?? -Infinity) - (a.strength ?? -Infinity));
@@ -582,8 +611,8 @@ function kplRenderSectors(){
       + `<td class="kpl-uni" style="${isChild ? 'padding-left:18px' : ''}">${seq}</td>`
       + `<td${isChild ? ' style="color:var(--muted)"' : ''}>${isChild ? '<span style="color:var(--muted2)">└</span> ' : ''}${esc(r.name || '--')}</td>`
       + `<td class="kpl-uni" title="${r.zt == null
-          ? (hist ? '历史日期无板块涨停数数据' : '等待实时涨停家数')
-          : '封板家数：按当前仍封住统计（与 App「涨停」列含触板口径可能略有差异）'}">${r.zt == null ? '--' : r.zt}</td>`      + `<td class="kpl-uni" title="${r.strength == null ? '强度：暂未收到该板块行情' : '强度：实时板块强度值'}">${r.strength == null ? '--' : kfmtNum(r.strength, 0)}</td>`
+          ? (hist ? '历史日期无板块涨停数数据' : '当日曾封家数缺位（涨停池未到流/行业板块无池归属）')
+          : '当日曾封家数（涨停池∪炸板池按板块聚合，含炸板回封；与 App「涨停」列同口径）'}">${r.zt == null ? '--' : r.zt}</td>`      + `<td class="kpl-uni" title="${r.strength == null ? '强度：暂未收到该板块行情' : '强度：实时板块强度值'}">${r.strength == null ? '--' : kfmtNum(r.strength, 0)}</td>`
       + `<td class="kpl-uni ${kcls(r.pct)}">${kfmtNum(r.pct) + (r.pct == null ? '' : '%')}</td>`
       + `<td class="kpl-uni ${kcls(r.main_net)}">${kfmtAmt(r.main_net)}</td>`
       + `<td class="kpl-uni">${kfmtNum(r.volume_ratio)}</td></tr>`;
@@ -666,6 +695,15 @@ async function kplStockEnsureViewRun(){
   const row = (KPL.mode === 'history' ? KPL.hist.ranking : kplSectorRows()).find(r => r.plate_id === plate);
   $('kplStockTitle').textContent = (row && row.name ? row.name + ' · ' : '') + plate;
   $('kplStockPager').innerHTML = '<span class="kpl-sub">加载中…</span>';
+  if (KPL.mode === 'live'){
+    // 2501 实时名单订阅（App 板块详情页实时态同款）：选板块即设面；服务端
+    // 3s 周期重请求自愈；推送到流后 plate_stocks 事件驱动重渲染
+    jpost(KPL_API + '/plate-subscriptions',
+          {plate_id: plate, plate_name: (kplSectorRows().find(r => r.plate_id === plate) || {}).name || ''})
+      .then(r => { if (!r || r.ok === false)
+        kplBanner('板块实时名单订阅被拒：' + ((r && r.reason) || '未知')); })
+      .catch(e => kplBanner('板块实时名单订阅失败：' + (e.message || e)));
+  }
   const wantKey = plate + '@' + KPL.mode + '@' + KPL.date;
   if (KPL.stockResolvedKey !== wantKey){
     if (KPL.stockResolving) return;
@@ -716,15 +754,18 @@ async function kplStockEnsureViewRun(){
   }
   KPL.hist.stocks = KPL.stockBatch;
   kplBanner('');
-  if (KPL.mode === 'live') kplSyncStockSubscription(KPL.stockBatch.map(r => r.code));
+  // 2501 实时名单在位时跳过整批 3006 代订（quotas 自带全列，不涨订阅面预算）；
+  // HTTP 回退档仍照旧代订（旧档行叠实时行情的既有行为）
+  if (KPL.mode !== 'live' || !(kplPlateLiveRows(plate) || []).length)
+    kplSyncStockSubscription(KPL.stockBatch.map(r => r.code));
   kplRenderStocks();
 }
 function kplSyncStockSubscription(codes){
   KPL.stockFace = (codes || []).slice();
   kplSyncFace();
 }
-const KPL_STOCK_SORTS = {code: '代码', name: '名称', lead: '领涨', price: '现价', pct: '涨幅%',
-  turnover: '换手%', board: '连板', mnet: '主力净', mbuy: '主力买', msell: '主力卖',
+const KPL_STOCK_SORTS = {code: '代码', name: '名称', lead: '身位', price: '现价', pct: '涨幅%',
+  turnover: '换手%', board: '连板', zt_tur: '封单', zt_time: '涨停时间', mnet: '主力净', mbuy: '主力买', msell: '主力卖',
   vr: '量比', amount: '成交额', concept: '概念'};
 
 // 行展示值统一出口（渲染与排序共用）：WS 覆盖列合并，未到流回退层3 快照
@@ -732,20 +773,52 @@ function kplStockVals(r){
   const it = KPL.mode === 'live' ? KPL.items.get(r.code) : null;
   const q = it && it.quotas && it.quotas.length ? it.quotas : null;
   const leadPlate = (KPL.lead.map || {})[String(KPL.selected || '')] || null;
-  const ld = leadPlate ? leadPlate[r.code] : null;
+  const sr = kplStockRank(r, leadPlate);
+  const ld = sr.legacy;
   const turRaw = q ? q[KQ.TURNOVER] : null;
   const bs = q ? (q[KQ.BOARD_STATE] || r.board_status || '') : (r.board_status || '');
-  return {code: r.code || '', name: r.name || '', leadRank: ld ? ld.rank : null, live: !!q,
+  const ztRow = (KPL.plateLive[String(KPL.selected || '')] || {}).ztMap
+    ? KPL.plateLive[String(KPL.selected || '')].ztMap[r.code] : null;
+  return {code: r.code || '', name: r.name || '', leadRank: sr.rank, live: !!q,
     price: q ? kq({quotas: q}, KQ.PRICE) : r.price,
     pct: q ? kq({quotas: q}, KQ.PCT) : r.pct,
     turnover: (turRaw != null && turRaw !== '' && !isNaN(+turRaw)) ? +turRaw : r.turnover,
     boardStr: bs, boardBoards: kplBoardBoards(bs),
+    zt_tur: r.zt_tur != null ? r.zt_tur : null,   // 封单唯一源=2501 页行 quotas[21]（3001 [21] 语义未定档不混用）
+    zt_time: ztRow && ztRow.zt_time != null ? ztRow.zt_time : null,
     mnet: q ? kq({quotas: q}, KQ.MAIN_NET) : r.main_net,
     mbuy: q ? kq({quotas: q}, KQ.MAIN_BUY) : r.main_buy,
     msell: q ? kq({quotas: q}, KQ.MAIN_SELL) : r.main_sell,
-    vr: r.volume_ratio,
+    vr: q ? kq({quotas: q}, KQ.VR) : (r.vr != null ? r.vr : r.volume_ratio),
     amount: q ? kq({quotas: q}, KQ.AMOUNT) : r.amount,
-    concept: r.concept || ''};
+    concept: r.concept || '', rankSource: sr.source};
+}
+
+// 无打板池编号时的龙头身位档回退提示
+function kplLeadFallbackNote(){
+  if (KPL.mode === 'live') return '板块池行位次尚未到流，暂用龙头身位档（三一口径）';
+  if (KPL.lead.note === 'no_lead_corpus') return '历史日期，龙头身位档（三一口径）';
+  if (KPL.lead.failedAt) return '龙头身位数据暂不可用';
+  if (KPL.lead.date && KPL.lead.date !== (KPL.date || KPL.today)) return '';
+  return '非龙头候选（当日封板∪近3日封板），无身位';
+}
+
+// 板块内身位：实时态取池按涨幅列序的服务端行位次；历史态或位次未到时取龙头身位档（三一口径）
+function kplStockRank(r, leadPlate){
+  const pid = String(KPL.selected || '');
+  const ranked = KPL.mode === 'live' && r._live2501 && (KPL.plateLive[pid] || {}).ztRank;
+  if (ranked) return {rank: ranked[r.code] != null ? +ranked[r.code] : null, legacy: null, source: 'zt_rank'};
+  const ld = leadPlate ? leadPlate[r.code] : null;
+  return {rank: ld ? ld.rank : null, legacy: ld, source: 'lead_corpus'};
+}
+
+function kplCnNum(n){
+  const d = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+  if (n < 10) return d[n];
+  if (n < 20) return '十' + (n % 10 ? d[n % 10] : '');
+  if (n < 100) return d[Math.floor(n / 10)] + '十' + (n % 10 ? d[n % 10] : '');
+  const r = n % 100;
+  return d[Math.floor(n / 100)] + '百' + (r === 0 ? '' : (r < 10 ? '零' + d[r] : kplCnNum(r)));
 }
 
 // 连板串→区间板数（仅 UI 排序；断板→0 垫后）
@@ -753,6 +826,14 @@ function kplBoardBoards(s){
   const m = /^(?:(\d+)天(\d+)板|(\d+)连板)$/.exec(String(s || ''));
   if (m) return m[2] != null ? +m[2] : +m[3];
   return String(s || '') === '首板' ? 1 : 0;
+}
+
+// epoch 秒→HH:MM（2103 涨停时间；兼容毫秒）
+function kplFmtHm(sec){
+  const ms = sec > 1e12 ? sec : sec * 1000;
+  const d = new Date(ms);
+  if (isNaN(d.getTime())) return '--';
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 }
 
 function kplStockSort(key){
@@ -766,7 +847,8 @@ function kplStockSort(key){
 function kplSortStockBatch(batch){
   const {key, dir} = KPL.stockSort;
   const keyOf = v => ({code: v.code, name: v.name, lead: v.leadRank, price: v.price,
-    pct: v.pct, turnover: v.turnover, board: v.boardBoards, mnet: v.mnet, mbuy: v.mbuy,
+    pct: v.pct, turnover: v.turnover, board: v.boardBoards, zt_tur: v.zt_tur,
+    zt_time: v.zt_time, mnet: v.mnet, mbuy: v.mbuy,
     msell: v.msell, vr: v.vr, amount: v.amount, concept: v.concept})[key];
   const rows = batch.map(r => ({r, v: kplStockVals(r)}));
   rows.sort((ea, eb) => {
@@ -782,26 +864,68 @@ function kplSortStockBatch(batch){
   return rows.map(e => e.r);
 }
 
+// 2501 实时名单行构造（列语义=实帧逐列定档 §18.2：[0]概念串 [1]价 [2]涨幅
+// [3]成交额 [17]量比 [7/8/9]主力买/卖/净 [18]连板态 [19]换手 [21]收盘封单；
+// App GroupStockQuotasResp.Item 同型）
+// 池全量>单页 200：按 start 升序合并已到页；服务端排序窗口随行情漂移会产生
+// 跨页重复行，按 stock_id 去重（同码保留首见）；扫页未完时行数渐进增长
+function kplPlateLiveRows(pid){
+  const live = KPL.mode === 'live' ? KPL.plateLive[String(pid || '')] : null;
+  if (!live) return null;
+  const mk = it => {
+    const q = it.quotas || [];
+    const g = i => { const v = parseFloat(q[i]); return Number.isFinite(v) ? v : null; };
+    return {code: it.stock_id, name: it.name || '', _live2501: true,
+            price: g(KQ.PRICE), pct: g(KQ.PCT), amount: g(KQ.AMOUNT),
+            turnover: g(KQ.TURNOVER), main_buy: g(KQ.MAIN_BUY),
+            main_sell: g(KQ.MAIN_SELL), main_net: g(KQ.MAIN_NET),
+            zt_tur: g(KQ.ZT_TUR), vr: g(KQ.VR),
+            board_status: String(q[KQ.BOARD_STATE] || ''),
+            concept: String(q[KQ.CONCEPT] || '')};
+  };
+  if (live.rows) return live.rows.map(mk);   // 采集端已按位次装配的显示序行
+  const starts = Object.keys(live.pages || {}).map(Number).sort((a, b) => a - b);
+  if (!starts.length) return null;
+  const rows = [], seen = new Set();
+  for (const st of starts) for (const it of live.pages[st]) {
+    const sid = String(it.stock_id || '').trim();
+    if (!sid || seen.has(sid)) continue;
+    seen.add(sid);
+    rows.push(mk(it));
+  }
+  return rows;
+}
+
 function kplRenderStocks(){
   kplEnsureLead();
   const sq = (($('kplSecStockSearch') || {}).value || '').trim().toLowerCase();
-  const batch = kplSortStockBatch((KPL.stockBatch || []).filter(r => kplStockHit(r.name, r.code, sq)));
+  // 名单源优先级（fail-visible：源语义显式透出，不静默伪装）：
+  // live 模式 2501 实时名单 > HTTP 层3 档（当日盘中上游 1020 时前端回退旧日期档，
+  // 该回退为旧日收盘名单，必须显式标注，不得当今日实时池展示）
+  const liveRows = kplPlateLiveRows(KPL.selected);
+  const srcLive = !!(liveRows && liveRows.length);
+  const batch = kplSortStockBatch((srcLive ? liveRows : (KPL.stockBatch || []))
+    .filter(r => kplStockHit(r.name, r.code, sq)));
   const totalViewPages = Math.max(1, Math.ceil(batch.length / KPL_STOCK_VIEW_SIZE));
   if (KPL.stockViewPage >= totalViewPages) KPL.stockViewPage = totalViewPages - 1;
   if (KPL.stockViewPage < 0) KPL.stockViewPage = 0;
   const rows = batch.slice(KPL.stockViewPage * KPL_STOCK_VIEW_SIZE, (KPL.stockViewPage + 1) * KPL_STOCK_VIEW_SIZE);
   KPL.stockFace = rows.map(r => r.code);
   kplSyncFace();
-  const hasMore = KPL.stockViewPage < totalViewPages - 1 || KPL.stockBatchHasMore;
-  const fb = KPL.stockEffDate && KPL.stockEffDate !== KPL.date ? '已回退 ' + KPL.stockEffDate : '当日快照';
+  const hasMore = KPL.stockViewPage < totalViewPages - 1 || (!srcLive && KPL.stockBatchHasMore);
+  const fb = srcLive ? '实时名单（2501 推送，App 同源；按涨幅列序取前 300 只）'
+    : KPL.mode === 'live'
+      ? '今日实时名单未到流 · 显示 ' + (KPL.stockEffDate || '?') + ' 收盘档（非今日实时池）'
+      : (KPL.stockEffDate && KPL.stockEffDate !== KPL.date ? '已回退 ' + KPL.stockEffDate : '当日快照');
   $('kplStockPager').innerHTML = (!KPL.selected || (KPL.stockViewPage <= 0 && !hasMore)) ? '' :
     `<button ${KPL.stockViewPage <= 0 ? 'disabled' : ''} onclick="kplStockPage(${KPL.stockViewPage - 1})">上一页</button>`
-    + `<span class="kpl-sub kpl-uni" title="${fb}；每页 ${KPL_STOCK_VIEW_SIZE} 行；共 ${batch.length} 只">第 ${KPL.stockViewPage + 1} / ${totalViewPages}${KPL.stockBatchHasMore ? '+' : ''} 页</span>`
+    + `<span class="kpl-sub kpl-uni" title="${esc(fb)}；每页 ${KPL_STOCK_VIEW_SIZE} 行；共 ${batch.length} 只">第 ${KPL.stockViewPage + 1} / ${totalViewPages}${(!srcLive && KPL.stockBatchHasMore) ? '+' : ''} 页</span>`
     + `<button ${hasMore ? '' : 'disabled'} onclick="kplStockPage(${KPL.stockViewPage + 1})">下一页</button>`;
   if (!rows.length){
     $('kplStockTable').innerHTML = '<tbody><tr><td class="empty">'
       + (!KPL.selected ? '左侧点选板块查看成分股'
         : sq ? '无匹配成分股（搜索词无命中）'
+        : KPL.mode === 'live' ? '今日实时名单未到流（2501 订阅中，到流后自动填充）；历史回看请切顶部日期'
         : '该板块暂无成分股返回（盘中可能尚未生成，稍后刷新或回看历史日）')
       + '</td></tr></tbody>';
     return;
@@ -815,20 +939,23 @@ function kplRenderStocks(){
     const price = v.price, pct = v.pct, amount = v.amount;
     const mbuy = v.mbuy, msell = v.msell, mnet = v.mnet;
     const turnover = v.turnover, boardStatus = v.boardStr;
+    const ztTur = v.zt_tur, ztTime = v.zt_time;   // 封单=2501 quotas[21]；涨停时间=2103 当日池行（未封股缺位）
     const liveMark = v.live ? ' title="实时推送行情"' : '';
-    const ld = leadPlate ? leadPlate[r.code] : null;
-    const leadTitle = ld
+    const sr = kplStockRank(r, leadPlate), ld = sr.legacy;
+    const leadTitle = sr.source === 'zt_rank'
+      ? (v.leadRank != null ? '身位：板块池按「涨幅」列排序的行位次（与 App 同序）' : '非当日涨停或曾涨停股，无身位')
+      : ld
       ? `龙头身位 ${ld.label}（空间龙一：${ld.leader_basis === 'space_main' ? '主板' : ld.leader_basis === 'space_growth' ? '双创' : '—'}；` +
         `高度${ld.height ?? '?'}板 · 10日涨幅${ld.gain10 == null ? '无数据' : ld.gain10 + '%'}${ld.sealed_today ? '' : '；断板反包候选（今日未封）'}）`
-      : (KPL.lead.note === 'no_lead_corpus' ? '该日无龙头身位数据（早期历史日期）'
-        : KPL.lead.failedAt ? '龙头身位数据暂不可用'
-        : (KPL.lead.date && KPL.lead.date !== (KPL.date || KPL.today) ? '' : '非龙头候选（当日封板∪近3日封板），无身位'));
+      : kplLeadFallbackNote();
     html += `<tr><td class="kpl-uni">${esc(r.code)}</td><td>${esc(r.name)}</td>`
-      + `<td><span class="badge b-purple"${leadTitle ? ` title="${esc(leadTitle)}"` : ''}>${esc(ld ? ld.label : '--')}</span></td>`
+      + `<td><span class="badge b-purple"${leadTitle ? ` title="${esc(leadTitle)}"` : ''}>${esc(sr.source === 'zt_rank' ? (v.leadRank != null ? '龙' + kplCnNum(v.leadRank) : '--') : (ld ? ld.label : '--'))}</span></td>`
       + `<td class="kpl-uni"${liveMark}>${kfmtNum(price)}</td>`
       + `<td class="kpl-uni ${kcls(pct)}">${kfmtNum(pct) + (pct == null ? '' : '%')}</td>`
       + `<td class="kpl-uni">${kfmtNum(turnover, 1)}</td>`
       + `<td>${esc(boardStatus || '--')}</td>`
+      + `<td class="kpl-uni" title="收盘封单额（2501 实时）">${kfmtAmt(ztTur)}</td>`
+      + `<td class="kpl-uni" title="涨停时间（打板池当日行；未封股无此列）">${ztTime != null ? kplFmtHm(ztTime) : '--'}</td>`
       + `<td class="kpl-uni ${kcls(mnet)}">${kfmtAmt(mnet)}</td>`
       + `<td class="kpl-uni ${kcls(mbuy)}">${kfmtAmt(mbuy)}</td>`
       + `<td class="kpl-uni ${kcls(msell)}">${kfmtAmt(msell)}</td>`

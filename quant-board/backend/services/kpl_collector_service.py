@@ -21,7 +21,11 @@ import math
 import os
 import queue
 import random
+import re
 from pathlib import Path
+
+# 2501 池行连板串的当日状态（首板 / N连板 / N天M板）；「昨日首板」等非当日
+_ZT_STATE_TODAY = re.compile(r"首板|\d+连板|\d+天\d+板")
 import socket
 import ssl
 import struct
@@ -461,6 +465,32 @@ class KplCollectorService:
         # 2026-11-10 重排：daban 家族（21xx/2103/2112/3004/3101）不再在 setup 内联发送，
         # 改为入队由读循环限流续发（_drain_setup_subs）——见 _session 6c 注释
         self._pending_setup_frames: List[Dict[str, Any]] = []
+        # 2501 板块股票池实时名单（App 板块详情页实时态源，IndexQuotaTLinePresenter
+        # D2/k 反编译合同）：面=浏览器当前选中板块（单值）；换板块=同 subId(2501)
+        # 换 req 重发（3001 换面同款，不 402）；会话重建后重发（App 进页即订同款）。
+        # 3s 重请求（App BaseTimerTaskFragment「页可见且静止」同款）：一次性订阅
+        # 丢包天然重试，同 2103 §3.13 自愈语义。快照按 plate_id 保留页合并视图。
+        self._plate_face: Optional[str] = None
+        self._plate_face_sent: Optional[tuple] = None   # 本会话已发的 (plate, start)
+        self._plate_last_refresh = 0.0
+        self._plate_stocks_snap: Dict[str, Dict[str, Any]] = {}   # plate_id → 页合并快照
+        # pages/start → items；indexes/start → f21 行位次数组（App 按 indexes[i] 装配
+        # 行序，items 打包序≠展示序）；top_stock_ids/index_names 末帧透传
+        self._plate_refresh_s = 3.0
+        # 页大小固定 200（服务端同参多帧分片且排序窗口随行情漂移，动态页帽会误判
+        # 扫页步进产生重复行）
+        self._plate_page_size = 200
+        self._plate_cap = 300              # 每板块只订阅前 300 只（竞品同款「共N只(显示前300)」口径）
+        self._plate_refresh_cursor = 0     # 3s 重请求轮转页游标（start = cursor*页大小）
+        self._plate_sort_type = 1          # 2501 sortType：排序方向（1=降序）
+        self._plate_quota_type = 6         # 2501 quotaType：排序列=表头配置 serverType
+                                           # （涨幅=6，App 股票池默认列序）
+        self._plate_name = ""              # 订阅板块名（身位归属截断判据，前端传入）
+        self._plate_last_face_sig = None   # 最近一次下发帧的面签名（同面去重）
+        # 当日曾封股 → 最后见到的 plate_id（pid=1 页帧内见到才更新，掉池不删）：
+        # 炸板股掉入 pid=2 后 quotas[21] 上游清空，板块涨停家数（当日曾封口径）
+        # 用它兑底；跨会话保留，仅服务进程重启/翻日重置。
+        self._pool_seen_plate = {"date": "", "map": {}}
         # 订阅注册表（2026-11-17 P1，App qn0.e 同款语义，单一事实源替代旧
         # _resub_cache）：已发订阅原料 + ack attr2/attr3 回填 + 220 选择性重发
         # + 402 退订 diff + 211 批跟踪；会话重建时 clear_session（App qn0.f）
@@ -568,6 +598,7 @@ class KplCollectorService:
         # 其余时段单帧轮转（每 3s 一页，App 一次只有一个页签在重请求的保守泛化）。
         self._daban_visible_pid: Optional[int] = None
         self._daban_visible_ts = 0.0
+        self._pool_view = False             # 板块行情页可见（zt_counts 源优先刷新）
         self._daban_rotate_cursor = 0
         # 2026-11-20 §3.13：订阅面变更事件驱动 3001/3006 chunk 帧队列
         # （API 线程加锁入队、会话线程单写者发送；面不变不重发防跑步机）
@@ -854,6 +885,15 @@ class KplCollectorService:
         self._daban_refresh_stats["visible_pid"] = pid   # 立即观测（mode 随下 tick 更新）
         return self._daban_refresh_status()
 
+    def set_pool_view(self, on: bool) -> Dict[str, Any]:
+        """板块行情页可见上报：pid1/pid2（涨停池/炸板池）提为 3s 重请求优先
+        （板块涨停家数 zt_counts 源，App「页可见才重请求」同语义）；页离开
+        显式上报关。2103 无周期推送，家数新鲜度=重请求节奏；不报则回落轮转。
+        预算不变（仍 1 帧/3s tick，池两页≈2-4 帧/轮）。"""
+        self._pool_view = bool(on)
+        self._daban_refresh_stats["pool_view"] = self._pool_view
+        return self._daban_refresh_status()
+
     def _daban_refresh_targets(self, now: float) -> List[Tuple[int, int]]:
         """本 tick 应重请求的 (pid, page) 集合（2026-12-03 单页可见语义）。
 
@@ -868,6 +908,11 @@ class KplCollectorService:
                 and self._daban_visible_pid in pages):
             visible = self._daban_visible_pid
             self._daban_refresh_stats["mode"] = "visible"
+        elif self._pool_view and (1 in pages or 2 in pages):
+            # 板块行情页可见（用户裁决 2026-12-17）：涨停池/炸板池优先——
+            # zt_counts（板块涨停家数列）数据源，页数=两池页深和（面帽内）
+            self._daban_refresh_stats["mode"] = "pool"
+            return [(pid, pg) for pid in (1, 2) if pid in pages for pg in pages[pid]]
         elif self._in_auction_refresh_window(now) and 8 in pages:
             visible = 8
             self._daban_refresh_stats["mode"] = "auction"
@@ -1135,11 +1180,6 @@ class KplCollectorService:
                     out.append(sid)
         return out
 
-    def _today_cn(self) -> str:
-        """CST 当日日期 YYYY-MM-DD。"""
-        n = datetime.datetime.now(TZ_SHANGHAI)
-        return f"{n.year:04d}-{n.month:02d}-{n.day:02d}"
-
     def _pool_stock_ids_today(self) -> List[str]:
         """涨停池（2103 pid=1）当日日期页的成员 id（跨页去重，保序）。
 
@@ -1156,6 +1196,11 @@ class KplCollectorService:
                 if sid and sid not in out:
                     out.append(sid)
         return out
+
+    def _today_cn(self) -> str:
+        """CST 当日日期 YYYY-MM-DD。"""
+        n = datetime.datetime.now(TZ_SHANGHAI)
+        return f"{n.year:04d}-{n.month:02d}-{n.day:02d}"
 
     def _queue_zt_reason_new(self, stock_ids: List[str]) -> int:
         """涨停池成员入 2203 待取队列：已到流、在订、已排队、本轮多次超时的不重复入队。"""
@@ -1856,6 +1901,254 @@ class KplCollectorService:
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
+    def set_plate_subscription(self, plate_id: str, sort_type: Optional[int] = None,
+                               quota_type: Optional[int] = None,
+                               plate_name: Optional[str] = None) -> Dict[str, Any]:
+        """设置 2501 板块股票池订阅面（浏览器当前选中板块，单值；空串=清面停订）。
+
+        quota_type / sort_type：2501 排序列与方向（App 点表头 quotaType=该列
+        serverType、sortType=升降序；None=维持现值）。plate_name：板块名（前端
+        传入，供身位前缀的归属截断判据；None/空=不截断）。换板块=同 subId(2501) 换 req 重发（3001 换面同款，不 402）；帧入
+        _pending_setup_frames 由读循环续发；面未变不重发（3s 周期重请求另行
+        自愈）。fail-visible：非 6 位数字板块 id 结构化拒绝，保留现有面。
+        """
+        pid = str(plate_id or "").strip()
+        if pid and not (len(pid) == 6 and pid.isdigit()):
+            return {"ok": False, "reason": "invalid plate_id (expect 6-digit)",
+                    "plate_id": pid, "face": self._plate_face}
+        if plate_name is not None:
+            self._plate_name = str(plate_name).strip()[:40]
+        for name, val in (("sort_type", sort_type), ("quota_type", quota_type)):
+            if val is None:
+                continue
+            try:
+                iv = int(val)
+            except (TypeError, ValueError):
+                return {"ok": False, "reason": f"{name} 须为整数", "plate_id": pid}
+            if not 0 <= iv <= 64:
+                return {"ok": False, "reason": f"{name} 越界(0..64)", name: iv}
+            setattr(self, "_plate_" + name, iv)
+        prev_face = self._plate_face
+        changed = (pid or None) != prev_face
+        if changed:
+            self._plate_refresh_cursor = 0   # 换板块从首页重扫
+        self._plate_face = pid or None
+        queued = False
+        if self._plate_face and (changed or self._plate_last_face_sig != self._face_sig()):
+            self._plate_last_face_sig = self._face_sig()
+            queued = self._queue_plate_face(force=True)
+        return {"ok": True, "plate_id": self._plate_face, "queued": queued,
+                "sort_type": self._plate_sort_type,
+                "quota_type": self._plate_quota_type,
+                "plate_name": self._plate_name,
+                "running": self.is_running(),
+                "snapshot": bool(self._plate_stocks_snap.get(self._plate_face or ""))}
+
+    def _face_sig(self) -> tuple:
+        return (self._plate_face, self._plate_quota_type, self._plate_sort_type,
+                self._plate_name)
+
+    def _queue_plate_face(self, force: bool = False, start: int = 0) -> bool:
+        """2501 订阅帧入队（返回是否实际入队）；force=True 跳过会话内去重。
+
+        已发标记在入队时置位：发送失败走 fail-fast 重连重建，会话重建钩子会
+        复位标记并重发，不存在「标记已发但帧丢了」的静默缺口。
+        count=页大小 200（采集放宽，同 2112/3004 先例）；池全量>页大小时由
+        3s 重请求按 start 轮转扫页（快照读口按页合并，页覆盖状态透出）。
+        """
+        pid = self._plate_face
+        if not pid:
+            return False
+        if not force and self._plate_face_sent == (pid, start):
+            return False
+        self._pending_setup_frames.append({
+            "cmd": proto.CMD_PLATE_STOCK_QUOTAS,
+            "req": proto.build_plate_stock_quotas_req_pb(
+                pid, quota_type=self._plate_quota_type, sort_type=self._plate_sort_type,
+                start=start,
+                count=self._plate_page_size),
+            "ext": bytes([0x02]) + struct.pack(">H", proto.CMD_PLATE_STOCK_QUOTAS),
+            "key": f"plate{pid}:{start}", "lane": "plate_stocks"})
+        self._plate_face_sent = (pid, start)
+        self._plate_last_refresh = time.time()   # 刷新门锚定订阅时刻（订阅→+3s→重请求）
+        return True
+
+    def _drain_plate_refresh(self, now: float) -> None:
+        """2501 面在位时每 3s 重请求一页（App BaseTimerTaskFragment 页可见重请求
+        同款自愈 + daban §3.13 轮转语义）：游标按 min(total,前300帽)/页大小 周期
+        扫页；total 未知的首轮按帽算页数。仅入队，发送由本 tick 后续的
+        _drain_setup_subs 统一出口完成。"""
+        if not self._plate_face:
+            return
+        if now - self._plate_last_refresh < self._plate_refresh_s:
+            return
+        self._plate_last_refresh = now
+        total = int((self._plate_stocks_snap.get(self._plate_face) or {}).get("total") or 0)
+        n_total = min(total, self._plate_cap) if total else self._plate_cap
+        n_pages = max(1, math.ceil(n_total / self._plate_page_size))
+        self._plate_refresh_cursor = (self._plate_refresh_cursor + 1) % n_pages
+        self._queue_plate_face(force=True,
+                               start=self._plate_refresh_cursor * self._plate_page_size)
+
+    def _plate_stocks_merged(self, pid: str) -> Optional[Dict[str, Any]]:
+        """页合并视图：按 start 升序拼接各页 items，按 stock_id 去重（服务端排序
+        窗口随行情漂移，页间行移动会产生跨页重复，同码保留首见），前 300 帽截断；
+        页覆盖元数据透出（pages_seen/pages_expected——fail-visible：扫页未完时
+        不伪装全量；total=池真实规模，与 items 差值=帽截断，不伪装全池）。"""
+        snap = self._plate_stocks_snap.get(pid)
+        if not snap:
+            return None
+        total = int(snap.get("total") or 0)
+        pages: Dict[int, List[Dict[str, Any]]] = snap.get("pages") or {}
+        starts = sorted(pages)
+        items: List[Dict[str, Any]] = []
+        board: List[Tuple[str, str, int]] = []
+        tags: set = set()
+        seen: set = set()
+        for st in starts:
+            page_idx = (snap.get("indexes") or {}).get(st) or []
+            for j, it in enumerate(pages[st]):
+                sid = str(it.get("stock_id") or "").strip()
+                if not sid or sid in seen:
+                    continue
+                seen.add(sid)
+                items.append(it)
+                q19 = (it.get("quotas") or []) + [""] * 31
+                board.append((sid, str(q19[18] or ""),
+                              int(page_idx[j]) if j < len(page_idx) else j))
+                for tok in str(q19[30] or "").split("、"):
+                    tok = tok.strip()
+                    if tok:
+                        tags.add(tok)
+                if len(items) >= self._plate_cap:
+                    break
+            if len(items) >= self._plate_cap:
+                break
+        return {"plate_id": pid, "total": total, "state": snap.get("state"),
+                "days": snap.get("days") or [],
+                "items": items, "cap": self._plate_cap,
+                "indexes": {str(k): v for k, v in (snap.get("indexes") or {}).items()},
+                "top_stock_ids": snap.get("top_stock_ids") or [],
+                "index_names": snap.get("index_names") or [],
+                "extra_fields": snap.get("extra_fields") or {},
+                "zt_map": self.zt_stock_map(),
+                "zt_rank": self._plate_zt_rank(board, tags),
+                "pages_seen": starts, "pages_expected": max(1, math.ceil(min(total, self._plate_cap) / self._plate_page_size)) if total else None,
+                "ts": snap.get("ts"), "page_size": self._plate_page_size}
+
+    def _plate_zt_rank(self, rows: List[Tuple[str, str, int]],
+                       tags: Optional[set] = None) -> Dict[str, int]:
+        """板块内身位（龙一、龙二…）＝池按涨幅列序的前缀行位次，截至第一只
+        「当日涨停状态但涨停原因不属于本板块」的股。归属匹配词=板块名（去
+        「概念」后缀）∪ 池帧子题材标签；原因缺位（未封股无 2203 推送）视为
+        匹配。未传板块名时退化为曾封/当日状态股编号（无法判归属不截断）。"""
+        if self._plate_quota_type != 6 or self._plate_sort_type != 1:
+            return {}
+        zt = self.zt_stock_map()
+        name = (self._plate_name or "").strip()
+        kws: set = set(tags or set())
+        if name:
+            kws.add(name)
+            if name.endswith("概念"):
+                kws.add(name[:-2])
+
+        def reason_of(sid: str) -> str:
+            # 2203 全文优先（2103 行内 zt_reason 为短标签，如首开=「地产链」，
+            # 会误判截断；2203=「房地产+宇树机器人」）
+            return (str(self._zt_reason_snap.get(sid, {}).get("zt") or "")
+                    or str(zt.get(sid, {}).get("zt_reason") or ""))
+
+        def foreign(sid: str) -> bool:
+            r = reason_of(sid)
+            return bool(r) and not any(k and k in r for k in kws)
+
+        out: Dict[str, int] = {}
+        for sid, state, pos in rows:
+            if name and _ZT_STATE_TODAY.fullmatch(state or "") and foreign(sid):
+                break
+            if name or sid in zt or _ZT_STATE_TODAY.fullmatch(state or ""):
+                out[sid] = pos + 1
+        return out
+
+    def zt_counts_by_plate(self) -> Dict[str, Any]:
+        """板块涨停家数（当日曾封口径，App「涨停」列同源）：
+        涨停池 pid=1 ∪ 炸板池 pid=2 当日成员并集 → 归属=quotas[21] plate_id，
+        炸板掉池股（pid2 上游清空归属）用当日曾封留存表兑底（_pool_seen_plate，
+        pid=1 帧内见到即留存，掉池不删）。无归属不计缺位不伪造；行业板块（881）
+        无池归属 → 自然缺位。当前订阅板块（2501 涨幅列序在位时）改用池内
+        当日涨停状态计数（wzlinker 同口径实证：机器人概念 26 逐位吻合）；
+        池帧未到流时回退 2103 归属口径。"""
+        seen: set = set()
+        counts: Dict[str, int] = {}
+        date = datetime.datetime.now(TZ_SHANGHAI).strftime("%Y-%m-%d")
+        seen_map = self._pool_seen_plate or {}
+        for pid_page in (self._daban_lists.get(1) or {}), (self._daban_lists.get(2) or {}):
+            for page in pid_page.values():
+                d = str(page.get("date") or "").strip()
+                if d and d != date:
+                    continue   # 跨日残留页不计入今日家数
+                for it in page.get("items") or []:
+                    sid = str(it.get("stock_id") or "").strip()
+                    if not sid or sid in seen:
+                        continue
+                    seen.add(sid)
+                    pl = (str(it.get("plate_id") or "").strip()
+                          or str(seen_map.get("map", {}).get(sid) or "").strip())
+                    if pl:
+                        counts[pl] = counts.get(pl, 0) + 1
+        face = self._plate_face
+        if (face and self._plate_quota_type == 6 and self._plate_sort_type == 1
+                and face in self._plate_stocks_snap):
+            merged = self._plate_stocks_merged(face)
+            n = sum(1 for it in (merged or {}).get("items") or []
+                    if _ZT_STATE_TODAY.fullmatch(str(((it.get("quotas") or []) + [""] * 19)[18]) or ""))
+            if n or (merged or {}).get("items"):
+                counts[face] = n   # 池在位才覆盖；空帧（重建窗口）保持 2103 口径
+        return {"date": date, "stocks": len(seen), "counts": counts}
+
+
+    def zt_stock_map(self) -> Dict[str, Dict[str, Any]]:
+        """当日打板池行 map（stock_id → 涨停时间/收盘封单/连板态，2103 pid1∪pid2）。
+        供板块股票池列表 join（2501 quotas 无封单/涨停时间行级字段，App 池列表
+        同样以打板池行补齐这两列）；行缺字段如实缺位不伪装。"""
+        out: Dict[str, Dict[str, Any]] = {}
+        for pid_page in (self._daban_lists.get(1) or {}), (self._daban_lists.get(2) or {}):
+            for page in pid_page.values():
+                for it in page.get("items") or []:
+                    sid = str(it.get("stock_id") or "").strip()
+                    if not sid or sid in out:
+                        continue
+                    zt = it.get("zt_time")
+                    tur = it.get("zt_tur")
+                    state = str(it.get("state") or "").strip()
+                    row: Dict[str, Any] = {}
+                    if zt not in (None, ""):
+                        row["zt_time"] = zt
+                    if tur not in (None, ""):
+                        row["zt_tur"] = tur
+                    if state:
+                        row["state"] = state
+                    if it.get("zt_reason") not in (None, ""):
+                        row["zt_reason"] = it["zt_reason"]
+                    for k in ("name", "price", "pct", "amount", "main_net",
+                              "turnover_rate", "volume_ratio"):
+                        if it.get(k) not in (None, ""):
+                            row[k] = it[k]
+                    if row:
+                        out[sid] = row
+        return out
+
+    def plate_stocks_snapshot(self, plate_id: str) -> Dict[str, Any]:
+        """2501 板块股票池快照读口（fail-visible：无帧时结构化缺位，不伪装空名单；
+        扫页未完时 pages_seen/pages_expected 如实透出）。"""
+        pid = str(plate_id or "").strip()
+        merged = self._plate_stocks_merged(pid)
+        if not merged:
+            return {"ok": False, "degraded": True, "reason": "no_plate_stocks_frame",
+                    "plate_id": pid, "face": self._plate_face,
+                    "note": "该板块尚无 2501 帧（订阅未生效/未到流），缺位如实透出"}
+        return {"ok": True, **self._json_safe(merged)}
+
     def status(self) -> Dict[str, Any]:
         return {
             "status": self._status,
@@ -1892,6 +2185,12 @@ class KplCollectorService:
             "push_union_size": len(self._push_union),
             "push_distinct_rate": len(self._union_new_ts),
             "group_face_size": len(self._stock_ids),
+            "plate_face": self._plate_face,
+            "plate_sort_type": self._plate_sort_type,
+            "plate_quota_type": self._plate_quota_type,
+            "plate_stocks_snaps": {pid: len((self._plate_stocks_merged(pid) or {}).get("items") or [])
+                                    for pid in self._plate_stocks_snap},
+            "zt_counts_plates": len(self.zt_counts_by_plate().get("counts") or {}),
             "rebuild_inflight": self._rebuild_inflight,
             "unsub_pending_n": len(self._pending_unsub),
             "ka_mode": self._ka_mode,
@@ -2855,6 +3154,11 @@ class KplCollectorService:
                         staged_wave2_frames.append(lhb_frame)   # 分波：lhb 非关键延后
                     else:
                         self._pending_setup_frames.append(lhb_frame)
+            # 6f-b) 2501 板块股票池订阅（浏览器可见板块面；面在位才订）：
+            # 每会话重建后重发（服务器订阅随上一会话失效，同 2203/2013 会话重置语义）；
+            # App 板块详情页进页即订同款（IndexQuotaTLinePresenter D2 实时态 x(2501)）。
+            self._plate_face_sent = None
+            self._queue_plate_face(force=True)
             if self._sub_staged:
                 # wave2（+15s）：非竞价 2103 页 + lhb 帧（「37 帧阈值」模型已证伪，
                 # README §3.7；staged1 稳定性观测保留作历史参考）
@@ -3024,6 +3328,7 @@ class KplCollectorService:
                 self._drain_detail_subs(sock, next_seq)
                 self._drain_zt_reason_subs(sock, next_seq)
                 self._drain_theme_subs(sock, next_seq)
+                self._drain_plate_refresh(now)
                 self._drain_setup_subs(sock, next_seq)
                 self._drain_unsub(sock, next_seq)   # 402 退订（flag 门控；防抖已拆，整队分块发）
                 # §3.15 (i) 护栏重建：阈值触发（非事件触发）+ 冷却 + 单飞；
@@ -3538,6 +3843,69 @@ class KplCollectorService:
                                 **{k: v for k, v in data.items()
                                    if k not in ("type", "ts", "cmd")}))
             return
+        if cmd == proto.CMD_PLATE_STOCK_QUOTAS:
+            # 2501 板块股票池实时名单（App 板块详情页实时态源）：dec/解析 fail-visible，
+            # 不静默丢弃；快照按 plate_id 保留最近帧 + 事件广播（读口/WS 消费）
+            dec = self._codec.dec(payload.hex()) if payload else None
+            if not dec:
+                self._err(f"2501 push decode failed ({len(payload)}B)")
+                self._emit(KplEvent(type="plate_stocks_error", ts=time.time(), cmd=cmd,
+                                    reason="push decode failed", payload_len=len(payload)))
+                return
+            try:
+                data = proto.parse_plate_stock_quotas_list(dec)
+            except Exception as exc:  # fail-visible：解析异常不静默丢弃
+                self._err(f"2501 parse error: {exc}")
+                self._emit(KplEvent(type="plate_stocks_error", ts=time.time(), cmd=cmd,
+                                    reason=f"parse error: {exc}", payload_len=len(payload)))
+                return
+            self._stats["pushes"] += 1
+            pid = str(data.get("plate_id") or "").strip()
+            if pid:
+                # 页合并快照（start → items；读口按 start 升序拼接，扫页覆盖状态透出）
+                snap = self._plate_stocks_snap.setdefault(
+                    pid, {"pages": {}, "indexes": {}, "total": 0, "days": [],
+                          "state": None, "ts": 0.0})
+                # 页快照=最后到达帧整页覆盖（items 打包序=实测显示序；f21 位次
+                # 实测恒等 0..n-1，稀疏增量帧仅瞬时出现且 3s 周期重请求自愈，
+                # 按位次跨代累积会因池序漂移残留幽灵行——2026-12-17 实测回退）
+                st = int(data.get("start") or 0)
+                if data.get("items"):
+                    snap["pages"][st] = data["items"]
+                    snap["indexes"][st] = data.get("indexes") or []
+                    snap.pop("last_empty_seen", None)
+                elif st in snap["pages"]:
+                    # 空帧抑制（2103 同款）：保留最后非空页，空帧时刻留痕
+                    snap["last_empty_seen"] = time.time()
+                elif not snap["pages"]:
+                    snap["pages"][st] = []
+                    snap["indexes"][st] = []
+                snap["top_stock_ids"] = data.get("top_stock_ids") or snap.get("top_stock_ids") or []
+                snap["index_names"] = data.get("index_names") or snap.get("index_names") or []
+                snap["extra_fields"] = data.get("extra_fields")
+                snap["total"] = int(data.get("total") or snap["total"])
+                snap["days"] = data.get("days") or snap["days"]
+                snap["state"] = data.get("state")
+                snap["ts"] = time.time()
+                total = snap["total"]
+                if total:
+                    # 池收缩：越界旧页丢弃（不伪装仍在册）；有效 start 上限= ceil(total/页)×页
+                    bound = max(1, math.ceil(total / self._plate_page_size)) * self._plate_page_size
+                    for st in [s for s in list(snap["pages"]) if s >= bound]:
+                        del snap["pages"][st]
+            else:
+                # plate_id 缺位与 decode/parse 失败同款 fail-visible（不伪装、不丢弃 items）
+                self._emit(KplEvent(type="plate_stocks_error", ts=time.time(), cmd=cmd,
+                                    reason="missing_plate_id",
+                                    items_n=len(data.get("items") or [])))
+            _mv = self._plate_stocks_merged(str(data.get("plate_id") or "")) or {}
+            self._emit(KplEvent(type="plate_stocks", ts=time.time(),
+                                source="push" if fr.get("fmt") == "push" else "resp",
+                                zt_map=self.zt_stock_map(),
+                                zt_rank=_mv.get("zt_rank") or {},
+                                merged_items=_mv.get("items") or [],
+                                **data))
+            return
         if cmd == proto.CMD_GROUP_QUOTAS:
             dec = self._codec.dec(payload.hex()) if payload else None
             if not dec:
@@ -3615,8 +3983,25 @@ class KplCollectorService:
                         self._daban_lists.setdefault(pid, {})[idx] = {
                             **data, "ts": time.time(),
                             "content_ts": time.time()}   # 非抑制回包=内容时刻推进
+                    # 板块涨停家数源（2026-12-17 用户裁决：左侧板块列表涨停列弃
+                    # 2120 窗口帧聚合——帧为排序窗口切片非全量，计数欠数且抖动；
+                    # 改当日曾封口径=涨停池 pid1 ∪ 炸板池 pid2 按 plate_id 并集）
+                    if pid in (1, 2):
+                        self._emit(KplEvent(type="zt_counts", ts=time.time(),
+                                            **self.zt_counts_by_plate()))
                 except (TypeError, ValueError):
                     pass
+                if int(data.get("pid_type", 0) or 0) == 1:
+                    # 当日曾封归属留存（成员并集内存版）：炸板股掉入 pid=2 后
+                    # quotas[21] 上游清空，板块涨停家数（曾封口径）用它兑底
+                    today = self._today_cn()
+                    if self._pool_seen_plate.get("date") != today:
+                        self._pool_seen_plate = {"date": today, "map": {}}
+                    for it in new_items:
+                        sid = str((it or {}).get("stock_id") or "").strip()
+                        pl = str((it or {}).get("plate_id") or "").strip()
+                        if sid and pl:
+                            self._pool_seen_plate["map"][sid] = pl
                 if int(data.get("pid_type", 0) or 0) == 8 and new_items:
                     # 竞价过程事实序列（2026-11-16 事实采集裁决；2026-11-18 拆窗门控
                     # → **2026-11-23 用户裁决反转：仅竞价时段落库**——连续竞价时段

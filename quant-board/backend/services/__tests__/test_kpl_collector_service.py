@@ -3266,3 +3266,398 @@ class TestKaMode:
     def test_invalid_ka_mode_raises(self):
         with pytest.raises(ValueError):
             _mk_svc(ka_mode="bogus")
+
+
+class TestPlateStocks2501:
+    """2501 板块股票池实时名单（App 板块详情页实时态源，2026-12-17 与 App 名单
+    不一致事故修复）：订阅帧形态、推送解析/快照、fail-visible 缺位。"""
+
+    def _plate_resp_payload(self) -> bytes:
+        item = (proto.pb_bytes(1, b"600376")
+                + proto.pb_bytes(2, "首开股份".encode())
+                + proto.pb_bytes(100, b"3.49") + proto.pb_bytes(100, b"10.09"))
+        return b"\xaa" + (
+            proto.pb_bytes(1, b"801159")
+            + proto.pb_varint_field(11, 17)
+            + proto.pb_varint_field(12, 1)
+            + proto.pb_bytes(13, b"2026-12-17")
+            + proto.pb_varint_field(21, 1) + proto.pb_varint_field(21, 2)
+            + proto.pb_bytes(22, item)
+        )
+
+    def _session_responses(self, extra_tail: list) -> list:
+        auth_resp_payload = b"\xaa" + proto.pb_bytes(1, b"10.0.0.1:1234")
+        vr_payload = (b"\xaa" + proto.pb_varint_field(1, 1793033481)
+                      + proto.pb_bytes(7, b"https://x/1.data"))
+        return [
+            _make_260(),
+            _echo(1, 610, 0x11, auth_resp_payload),
+            _echo(2, 602, 0x01, b"\xaa\x02\x03"),
+            _echo(3, 2301, 0x09, vr_payload),
+            _echo(4, 2303, 0x01, b"\xaa\x08\x00"),
+            _echo(5, 2304, 0x01, b"\xaa\x08\x00"),
+            _echo(6, 3001, 0x01, _quotes_payload()),
+            *extra_tail,
+        ]
+
+    def test_req_builder_matches_app_baseline(self):
+        """请求体字段 1..11 逐位对齐反编译合同；proto3 默认值（0）不上线。
+        订阅默认列序=App 点「涨幅」表头：quotaType=6（表头配置 serverType）、
+        sortType=1（降序）。"""
+        svc = KplCollectorService(
+            FakeCodec(), device_id="test-dev", user_id="0", token="",
+            stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
+        )
+        svc.set_plate_subscription("801159")
+        pb = proto.parse_pb(svc._pending_setup_frames[-1]["req"])
+        assert pb[1] == [b"801159"]
+        assert pb[2] == [6]           # quotaType=6 涨幅列
+        assert pb[3] == [1]           # sortType=1 降序
+        assert pb[7] == [200]
+        assert 4 not in pb            # zzType 默认 0 不上线
+        pb2 = proto.parse_pb(proto.build_plate_stock_quotas_req_pb(
+            "801159", start=400, count=200))
+        assert pb2[6] == [400]        # 扫页轮转 start 偏移
+
+    def test_subscription_frame_sent_and_push_parsed(self, monkeypatch):
+        svc = KplCollectorService(
+            FakeCodec(), device_id="test-dev", user_id="0", token="",
+            stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
+        )
+        r = svc.set_plate_subscription("801159")
+        assert r["ok"] is True and r["plate_id"] == "801159"
+        ext = bytes([0x02]) + (2501).to_bytes(2, "big")
+        responses = self._session_responses(
+            [_push(2501, ext, self._plate_resp_payload())])
+        fake = FakeSocket(responses)
+        monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
+        svc._session()
+        sent_cmds = [int.from_bytes(f[7:9], "big") for f in fake.sent]
+        assert sent_cmds.count(2501) == 1             # setup 队列整队发完
+        plate_frame = fake.sent[[c for c in sent_cmds].index(2501)]
+        assert plate_frame[0] == proto.PKG_ROUTE      # 0x40 订阅通道（非 0x30 单发）
+        assert plate_frame[12] == 0x02 and plate_frame[13:15] == ext[1:3]
+        # 推送解析 → 事件 + 页合并快照
+        evs = _drain_q(svc.subscribe())
+        ev = next(e for e in evs if e.get("type") == "plate_stocks")
+        assert ev["plate_id"] == "801159" and ev["total"] == 17
+        assert ev["items"][0]["stock_id"] == "600376"
+        assert ev["items"][0]["quotas"] == ["3.49", "10.09"]
+        snap = svc.plate_stocks_snapshot("801159")
+        assert snap["ok"] is True and snap["total"] == 17
+        assert snap["items"][0]["stock_id"] == "600376"
+        assert snap["pages_seen"] == [0] and snap["pages_expected"] == 1
+        assert svc.status()["plate_face"] == "801159"
+        assert svc.status()["plate_stocks_snaps"] == {"801159": 1}
+
+    def test_page_overwrite_and_self_heal(self, monkeypatch):
+        """页快照=最后帧整页覆盖（f21 位次实测恒等，稀疏帧瞬时出现由 3s 周期
+        重请求自愈）；事件附 merged_items（采集端装配的显示序行，前端直接消费）。"""
+        svc = KplCollectorService(
+            FakeCodec(), device_id="test-dev", user_id="0", token="",
+            stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
+        )
+        svc.set_plate_subscription("801159")
+        ext = bytes([0x02]) + (2501).to_bytes(2, "big")
+
+        def frame(sids) -> bytes:
+            body = proto.pb_bytes(1, b"801159") + proto.pb_varint_field(11, 600)
+            body += proto.pb_bytes(21, b"".join(proto.encode_varint(i) for i in range(len(sids))))
+            for sid in sids:
+                body += proto.pb_bytes(22, proto.pb_bytes(1, sid))
+            return b"\xaa" + body
+
+        responses = self._session_responses([
+            _push(2501, ext, frame([b"A", b"B", b"C"])),
+            _push(2501, ext, frame([b"B"])),          # 瞬时稀疏帧整页覆盖
+            _push(2501, ext, frame([b"A", b"B", b"C"])),   # 3s 自愈恢复
+        ])
+        fake = FakeSocket(responses)
+        monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
+        svc._session()
+        snap = svc.plate_stocks_snapshot("801159")
+        assert [it["stock_id"] for it in snap["items"]] == ["A", "B", "C"]
+        evs = [e for e in _drain_q(svc.subscribe()) if e.get("type") == "plate_stocks"]
+        assert [it["stock_id"] for it in evs[-1]["merged_items"]] == ["A", "B", "C"]
+
+    def test_multi_page_merge_by_start(self, monkeypatch):
+        """池全量>单页：多 start 帧按 start 升序合并；pages_expected 透出覆盖。"""
+        svc = KplCollectorService(
+            FakeCodec(), device_id="test-dev", user_id="0", token="",
+            stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
+        )
+        ext = bytes([0x02]) + (2501).to_bytes(2, "big")
+
+        def page_payload(start: int, codes: list) -> bytes:
+            body = proto.pb_bytes(1, b"801159") + proto.pb_varint_field(6, start) \
+                + proto.pb_varint_field(11, 600)
+            for c in codes:
+                body += proto.pb_bytes(22, proto.pb_bytes(1, c.encode())
+                                       + proto.pb_bytes(2, "x".encode()))
+            return b"\xaa" + body
+
+        responses = self._session_responses([
+            _push(2501, ext, page_payload(0, ["600001"])),
+            _push(2501, ext, page_payload(200, ["600200"])),
+            _push(2501, ext, page_payload(400, ["600400"])),
+        ])
+        fake = FakeSocket(responses)
+        monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
+        svc._session()
+        snap = svc.plate_stocks_snapshot("801159")
+        assert [it["stock_id"] for it in snap["items"]] == ["600001", "600200", "600400"]
+        assert snap["pages_seen"] == [0, 200, 400] and snap["pages_expected"] == 2
+
+    def test_plate_cap_300_and_dedup(self, monkeypatch):
+        """每板块只订阅前 300 只（用户裁决 2026-12-17）：total=1316 → 扫页上限
+        2 页（0/200，count=200 实测单帧可靠）；页间排序窗口漂移产生的重复行按
+        stock_id 去重；合并 items 恒 ≤300 且 cap 透出。"""
+        svc = KplCollectorService(
+            FakeCodec(), device_id="test-dev", user_id="0", token="",
+            stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
+        )
+        assert svc._plate_cap == 300 and svc._plate_page_size == 200
+        svc.set_plate_subscription("801159")   # 面在位刷新才生效
+        ext = bytes([0x02]) + (2501).to_bytes(2, "big")
+
+        def frame(start: int, codes: list) -> bytes:
+            body = (proto.pb_bytes(1, b"801159")
+                    + proto.pb_varint_field(6, start)
+                    + proto.pb_varint_field(7, 200)
+                    + proto.pb_varint_field(11, 1316))
+            for c in codes:
+                body += proto.pb_bytes(22, proto.pb_bytes(1, c.encode()))
+            return b"\xaa" + body
+
+        responses = self._session_responses([
+            _push(2501, ext, frame(0, ["600001", "600002", "600003"])),
+            _push(2501, ext, frame(200, ["600200", "600001"])),   # 跨页漂移重复 600001
+        ])
+        fake = FakeSocket(responses)
+        monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
+        svc._session()
+        snap = svc.plate_stocks_snapshot("801159")
+        assert [it["stock_id"] for it in snap["items"]] == ["600001", "600002", "600003", "600200"]
+        assert snap["cap"] == 300 and snap["total"] == 1316 and snap["pages_expected"] == 2
+        # 3s 刷新游标按 min(total,300)/200=2 页轮转（start 0↔200，不越界跳行）
+        svc._plate_last_refresh = 0.0
+        svc._drain_plate_refresh(now=time.time() + 10)
+        starts = [f for f in svc._pending_setup_frames
+                  if f["cmd"] == proto.CMD_PLATE_STOCK_QUOTAS]
+        assert len(starts) == 1
+        assert proto.parse_pb(starts[0]["req"])[6] == [200]   # cursor 0→1 → start=200
+
+    def test_indexes_packed_u32_and_extra_fields(self, monkeypatch):
+        """f21=indexes（packed varint 全池绝对行位次，App 按 indexes[i] 装配展示
+        序，items 打包序≠展示序）；f8/f9 页级时间元数据原样透传（extra_fields）。"""
+        svc = KplCollectorService(
+            FakeCodec(), device_id="test-dev", user_id="0", token="",
+            stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
+        )
+        svc.set_plate_subscription("801159")
+        ext = bytes([0x02]) + (2501).to_bytes(2, "big")
+        item = proto.pb_bytes(1, b"600376") + proto.pb_bytes(2, "n".encode())
+        body = (proto.pb_bytes(1, b"801159")
+                + proto.pb_varint_field(11, 600)
+                + proto.pb_bytes(21, bytes([0x00, 0x02, 0x04, 0xac, 0x02]))   # 0,2,4,300
+                + proto.pb_bytes(8, b"925")
+                + proto.pb_bytes(9, b"1420")
+                + proto.pb_bytes(22, item))
+        responses = self._session_responses([_push(2501, ext, b"\xaa" + body)])
+        fake = FakeSocket(responses)
+        monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
+        svc._session()
+        evs = _drain_q(svc.subscribe())
+        ev = next(e for e in evs if e.get("type") == "plate_stocks")
+        assert ev["indexes"] == [0, 2, 4, 300]
+        assert ev["extra_fields"] == {8: ["925"], 9: ["1420"]}
+        snap = svc.plate_stocks_snapshot("801159")
+        assert snap["indexes"] == {"0": [0, 2, 4, 300]}   # f21 位次原样透出
+        assert [it["stock_id"] for it in snap["items"]] == ["600376"]
+        assert snap["extra_fields"] == {8: ["925"], 9: ["1420"]}
+
+    def test_zt_map_join_from_daban_pool(self, monkeypatch):
+        """池列表封单/涨停时间 join：plate_stocks 快照/事件附 zt_map（2103 当日
+        池行 stock_id→zt_time/zt_tur/state）；2501 quotas 无行级封单/涨停时间字段
+        （App 池列表同样以打板池行补齐），行缺字段如实缺位。"""
+        svc = KplCollectorService(
+            FakeCodec(), device_id="test-dev", user_id="0", token="",
+            stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
+        )
+        svc._daban_lists[1] = {0: {"date": "2026-12-17", "items": [
+            {"stock_id": "600376", "zt_time": 1797474407, "zt_tur": 155455616,
+             "state": "4连板"},
+            {"stock_id": "603728", "zt_time": 1797474720, "zt_tur": 157797856,
+             "state": "2连板", "name": "鸣志电器", "amount": 1661491300.0, "price": ""},
+            {"stock_id": "301602"},   # 行缺 zt 字段：不伪造
+        ]}}
+        svc._daban_lists[2] = {0: {"date": "2026-12-17", "items": [
+            {"stock_id": "002599", "zt_time": 1797480000, "zt_tur": "",
+             "state": "炸板"},
+        ]}}
+        m = svc.zt_stock_map()
+        assert m["600376"]["zt_tur"] == 155455616 and m["600376"]["state"] == "4连板"
+        assert "zt_tur" not in m["002599"] and m["002599"]["state"] == "炸板"
+        assert m["603728"]["name"] == "鸣志电器" and m["603728"]["amount"] == 1661491300.0
+        assert "price" not in m["603728"]   # 空值不补
+        assert "301602" not in m
+        # 注入 2501 帧后快照/事件带 zt_map
+        svc.set_plate_subscription("801159")
+        ext = bytes([0x02]) + (2501).to_bytes(2, "big")
+        responses = self._session_responses(
+            [_push(2501, ext, self._plate_resp_payload())])
+        fake = FakeSocket(responses)
+        monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
+        svc._session()
+        evs = _drain_q(svc.subscribe())
+        ev = next(e for e in evs if e.get("type") == "plate_stocks")
+        assert ev["zt_map"]["600376"]["zt_time"] == 1797474407
+        snap = svc.plate_stocks_snapshot("801159")
+        assert snap["zt_map"]["603728"]["state"] == "2连板"
+
+    def test_zt_counts_union_by_plate(self):
+        """板块涨停家数=当日曾封口径：涨停池 pid1 ∪ 炸板池 pid2 按 stock_id
+        去重后按 plate_id 聚合；炸板掉池股（pid2 归属空）用当日曾封留存表兑底；
+        无归属不计（不伪装）。"""
+        svc = KplCollectorService(
+            FakeCodec(), device_id="test-dev", user_id="0", token="",
+            stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
+        )
+        svc._pool_seen_plate = {"date": "2026-12-17", "map": {"002599": "801159"}}
+        svc._daban_lists[1] = {0: {"date": "2026-12-17", "items": [
+            {"stock_id": "600376", "plate_id": "801159"},
+            {"stock_id": "603728", "plate_id": "801159"},
+            {"stock_id": "000030", "plate_id": "801044"},
+            {"stock_id": "300001", "plate_id": ""},       # 无归属且无留存不计
+        ]}}
+        svc._daban_lists[2] = {0: {"date": "2026-12-17", "items": [
+            {"stock_id": "600376", "plate_id": "801159"},   # 回封重复：去重
+            {"stock_id": "002599", "plate_id": ""},         # 炸板股：留存表兑底 801159
+        ]}}
+        r = svc.zt_counts_by_plate()
+        assert r["date"] == "2026-12-17" and r["stocks"] == 5
+        assert r["counts"] == {"801159": 3, "801044": 1}
+
+    def test_zt_rank_is_server_row_position(self, monkeypatch):
+        """身位=池按涨幅列序的服务端行位次：只发给当日涨停/曾涨停股（2103 当日池
+        成员或连板串为当日状态），位次取 f21 indexes；非涨幅列序时不发。"""
+        svc = KplCollectorService(
+            FakeCodec(), device_id="test-dev", user_id="0", token="",
+            stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
+        )
+        svc._daban_lists[2] = {0: {"date": "2026-12-17", "items": [
+            {"stock_id": "301252", "zt_time": 300, "state": "炸板"},
+        ]}}
+        svc.set_plate_subscription("801159")
+        ext = bytes([0x02]) + (2501).to_bytes(2, "big")
+
+        def frame(start: int, rows) -> bytes:
+            body = (proto.pb_bytes(1, b"801159") + proto.pb_varint_field(6, start)
+                    + proto.pb_varint_field(11, 600))
+            body += proto.pb_bytes(21, b"".join(proto.encode_varint(v) for v in (start, start + 2, start + 4, start + 6)))
+            for sid, state in rows:
+                item = b"".join(proto.pb_bytes(100, b"0") for _ in range(18)) \
+                    + proto.pb_bytes(100, state.encode()) + proto.pb_bytes(2, b"n")
+                body += proto.pb_bytes(22, proto.pb_bytes(1, sid) + item)
+            return b"\xaa" + body
+
+        responses = self._session_responses([
+            _push(2501, ext, frame(0, [(b"600376", "4连板"), (b"301252", ""), (b"000002", ""), (b"002472", "昨日首板")])),
+            _push(2501, ext, frame(200, [(b"603009", "首板"), (b"000001", ""), (b"000003", ""), (b"000004", "")])),
+        ])
+        fake = FakeSocket(responses)
+        monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
+        svc._session()
+        snap = svc.plate_stocks_snapshot("801159")
+        assert snap["zt_rank"] == {"600376": 1, "301252": 3, "603009": 201}
+        evs = [e for e in _drain_q(svc.subscribe()) if e.get("type") == "plate_stocks"]
+        assert evs[-1]["zt_rank"] == {"600376": 1, "301252": 3, "603009": 201}
+        svc.set_plate_subscription("801159", quota_type=0)   # 非涨幅列序：不发身位
+        assert svc._plate_quota_type == 0 and svc._plate_zt_rank([("600376", "4连板", 0)]) == {}
+        assert svc.set_plate_subscription("801159", quota_type="x")["ok"] is False
+
+    def test_zt_rank_prefix_truncation_by_plate_name(self):
+        """传板块名时身位=涨幅序前缀，截至第一只「当日涨停但原因不属于本板块」
+        的股（wzlinker 同款）；未封强势股在前缀内也拿身位；原因缺位视为匹配。"""
+        svc = KplCollectorService(
+            FakeCodec(), device_id="test-dev", user_id="0", token="",
+            stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
+        )
+        svc.set_plate_subscription("801159", plate_name="机器人概念")
+        svc._zt_reason_snap["002045"] = {"zt": "端侧AI(智能音箱)"}
+        rows = [
+            ("600376", "4连板", 0),      # 原因缺位→匹配
+            ("688210", "", 2),          # 未封强势股→前缀内拿身位
+            ("301210", "", 4),          # 未封→身位
+            ("002045", "8天4板", 6),    # 原因=端侧AI→截断点
+            ("300608", "2连板", 8),      # 截断后→无身位
+        ]
+        assert svc._plate_zt_rank(rows) == {"600376": 1, "688210": 3, "301210": 5}
+        # 无板块名：退化为曾封/当日状态成员判定
+        svc2 = KplCollectorService(
+            FakeCodec(), device_id="test-dev", user_id="0", token="",
+            stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
+        )
+        svc2._zt_reason_snap["002045"] = {"zt": "端侧AI"}
+        assert svc2._plate_zt_rank(rows) == {"600376": 1, "002045": 7, "300608": 9}
+
+    def test_zt_counts_pool_state_override(self):
+        """当前订阅板块（涨幅列序在位）涨停家数=2501 池内当日涨停状态股数
+        （wzlinker 同口径），覆盖 2103 归属计数；池帧未到流时回退 2103 口径。"""
+        svc = KplCollectorService(
+            FakeCodec(), device_id="test-dev", user_id="0", token="",
+            stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
+        )
+        svc._daban_lists[1] = {0: {"date": "2026-12-17", "items": [
+            {"stock_id": "603728", "plate_id": "801159"},
+        ]}}
+        assert svc.zt_counts_by_plate()["counts"]["801159"] == 1   # 2103 口径
+        svc._plate_stocks_snap["801159"] = {"pages": {0: [
+            {"stock_id": "600376", "quotas": [""] * 18 + ["4连板"]},
+            {"stock_id": "688210", "quotas": [""] * 19},
+            {"stock_id": "002472", "quotas": [""] * 18 + ["昨日首板"]},
+        ]}, "indexes": {}, "total": 3}
+        assert svc.zt_counts_by_plate()["counts"]["801159"] == 1   # 池内状态计数
+        svc._plate_stocks_snap["801159"]["pages"][0] = []           # 空帧：不覆盖 2103 口径
+        assert svc.zt_counts_by_plate()["counts"]["801159"] == 1
+
+    def test_snapshot_missing_fail_visible(self):
+        """无帧读口结构化缺位（不伪装空名单）；清面停订结构化确认。"""
+        svc = KplCollectorService(
+            FakeCodec(), device_id="test-dev", user_id="0", token="",
+            stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
+        )
+        miss = svc.plate_stocks_snapshot("801159")
+        assert miss["ok"] is False and miss["reason"] == "no_plate_stocks_frame"
+        assert svc.set_plate_subscription("")["ok"] is True
+        assert svc._plate_face is None
+        assert svc._plate_refresh_cursor == 0   # 换面重置扫页游标
+
+    def test_invalid_plate_id_rejected(self):
+        """非 6 位数字 id 结构化拒绝（fail-visible），现有面保留。"""
+        svc = KplCollectorService(
+            FakeCodec(), device_id="test-dev", user_id="0", token="",
+            stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
+        )
+        svc.set_plate_subscription("801159")
+        r = svc.set_plate_subscription("abc")
+        assert r["ok"] is False and r["reason"].startswith("invalid plate_id")
+        assert svc._plate_face == "801159"
+
+    def test_decode_failure_fail_visible(self, monkeypatch):
+        """2501 推送解码失败：plate_stocks_error 事件上报，不静默丢弃。"""
+        svc = KplCollectorService(
+            FakeCodec(fail_dec=True), device_id="test-dev", user_id="0", token="",
+            stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
+        )
+        svc.set_plate_subscription("801159")
+        ext = bytes([0x02]) + (2501).to_bytes(2, "big")
+        responses = self._session_responses(
+            [_push(2501, ext, self._plate_resp_payload())])
+        fake = FakeSocket(responses)
+        monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
+        svc._session()
+        evs = _drain_q(svc.subscribe())
+        assert any(e.get("type") == "plate_stocks_error"
+                   and e.get("reason") == "push decode failed" for e in evs)
+        assert svc._plate_stocks_snap == {}

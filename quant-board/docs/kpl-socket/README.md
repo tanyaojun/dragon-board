@@ -2212,3 +2212,94 @@ relay_page HTML 守卫 11 + series 压缩日期依赖 1，HEAD worktree 同复�
 - 消费：`_collect_tomorrow`（`auction_selection_sources.py` 第 4 源 `tomorrow_topic`，
   徽章「明」）+ 试盘池门禁（2026-12-04 二次裁决，覆盖 12-03 初版 MBL 池口径，
   见预登记 §4/§9）。
+
+## 十八、板块股票池实时名单（2501：App 板块详情页实时态源，2026-12-17 增补）
+
+**事故与根因**：板块行情页成分股此前只走 HTTP 层3 `ZhiShuStockList_W8`（apphis 归档域），
+当日盘中上游 1020（归档未生成）→ 前端逐日回退旧日期档 → 旧档名单+今日行情叠加渲染，
+与 App 同板块股票池完全不一致（12-17 实证：网页=12-15 档 10 只 vs App 实时池）。
+
+**App 合同（反编译实证）**：`IndexQuotaTLinePresenter.D2/k()`——实时态（`j3()&&p2()`）
+发 socket cmd **2501** `SubPlateStockQuotasList`（service_hq_list.proto，descriptor 全文在
+反编译 `ServiceHqList.java`）；HTTP `ZhiShuStockList_W8` 仅历史态通道。
+- Req `PlateStockQuotasListReq`：f1 plateId(str) f2 quotaType f3 sortType f4 zzType
+  f5 kzzType f6 start f7 count f8 filterType f9 featuredTagId f10 featuredType f11 logType；
+  池订阅基线（终局，见 §18.3）= quotaType=6（涨幅列 serverType）/ sortType=1（降序）。
+- Resp `PlateStockQuotasListResp`：f1 plateId f6 start f7 count f8/f9 min/maxMTime
+  f10 timestamp f11 total f12 state f13 days f20 topStockIds f21 indexes（行位次）
+  **f22 items = `Hq.GroupStockQuotasResp.Item`（与 3001 内层同型：f1 stockId f2 name
+  f100 quotas[]）** f23 indexNames。quotas 列语义=§18.2 实帧逐列定档（[0]概念串
+  [1]价[2]涨幅[3]成交额[17]量比[18]连板态[19]换手[21]收盘封单[22]最大封单[58]人气值）。
+- 池全量 1316（机器人概念 12-17）> 单页 200：服务端按 start 分页，采集器 3s 重请求
+  轮转扫页（App BaseTimerTaskFragment 页可见重请求同款），快照按 start 合并。
+
+**采集合同**：0x40 订阅通道 + ext attr2=2501（同 3001/2103 帧形态）；面=浏览器当前选中
+板块（单值，`POST /api/kpl/plate-subscriptions`），换板块=同 subId 换 req 重发（3001 换面
+同款，不 402）；会话重建后重发（服务器订阅随会话失效，同 2203/2013 会话重置语义）；
+推送即快照（页合并）+ `plate_stocks` 事件广播，无落库（观察面，非语料通道）。
+
+**消费**：`GET /api/kpl/plate-stocks?plate_id=`（页合并读口，pages_seen/pages_expected
+透出扫页覆盖；无帧结构化缺位 fail-visible）；前端板块行情页 live 模式 2501 名单为主源，
+HTTP 层3 档降级为显式标注的参考源（「已回退 D 日收盘档」，不再静默冒充当日实时池）；
+history 模式仍走层3 归档（历史日本来就走 apphis，语义正确）。
+
+### 18.1 2501 早期探针结论（大部分已被 §18.2/§18.3 实证推翻，仅存档）
+
+- 早期「sortType 0..8 全代码序、身位为客户端算法、无封单/涨停时间列」的结论基于
+  quotaType 固定 0 的错误探针（见 §18.3），全部作废；列语义以 §18.2 定档为准。
+- 仍然成立的阴性结论：f21 indexes 为行位次非列目录（§18.3 沿用）；「龙」文本/
+  徽章资源不在已反编译资产中（负结果清单见 §18.2）。
+
+### 18.2 2501 装配协议与官方列目录（2026-12-17 下午逆向，App 反编译实证）
+
+- **f21 indexes = 全池绝对行位次（packed varint uint32[]）**，非列目录（此前误读
+  已纠正）：App `u(start,count,total,items,indexes)` 按 `indexes[i]` 装配行序
+  （==size 追加 / <=size 替换 / >size 暂缓等后续帧），items 打包序≠展示序。实测
+  start=0 帧位次 [0,2,4,...]（跳跃，缺位行在其它帧），start=200 帧位次从 200 起。
+- **App 请求默认参数**（presenter p/q/r Java 默认 0；801909/纪要页才走 q→
+  quotaType/kzzType 映射）：{quotaType:0, sortType:0, kzzType:0, zzType:0,
+  filterType:0, featuredType:0, featuredTagId:0}。sortType 0..8 矩阵实测均回
+  代码序位次（位次 0=万科A），服务端不提供身位序视图。
+- **官方列语义表**：APK assets `DefaultDynamicQuota`（44 列，arrayPosition=
+  服务端数组位）：[5]价格 [6]涨幅 [7]成交额 [8]实际换手 [11/12/13]主力买/卖/净
+  [21]量比 [25]换手率 [27]股性 [28]收盘封单 [29]最大封单 [33]振幅 [37]总市值
+  [38]流通市值 [40]领涨次数 [50]300W大单净额 [56]板块强度 [58]人气值 [60-62]PE。
+  2501 实帧逐列核对：现价/涨幅/成交额/连板串[18]/人气值[58]/人气排名变化[59]/
+  领涨次数[40]（稀疏小整数，非身位）同位吻合；**封单=实帧 [21]、最大封单 [22]**
+  （首开 1.55亿/鸣志 1.58亿 与 wzlinker 同屏值吻合，官方表位 28/29 与实帧偏移
+  未定档，逐列实测为准）。
+- **池列表封单/涨停时间 join**：`plate-stocks` 快照与 `plate_stocks` 事件附
+  `zt_map`（2103 当日池行 stock_id→zt_time/zt_tur/state）；前端封单列唯一源=
+  2501 quotas[21]（3001 [21] 语义未定档不混用），涨停时间=2103 zt_time。
+- **身位（龙一~龙N）负结果清单（终局）**：2501 全字段（含未对齐 f2-f9/f50-f53，
+  仅 f3="1"、f8="925"、f9="1420" 页级时间元数据）、3001/2103/2203/2013、dex
+  全字符串池（「龙」仅龙虎榜）、APK 资源（仅 readtab 要闻卡 ic_label_long_one/
+  two/three 三张图）均无身位数据/文本。App 池列表龙N 文字徽章与序列在已反编译
+  资产中无生成点（App 版本身位列的来源未定档）。身位改为按 §18.3 自算。
+
+### 18.3 板块内身位与涨停家数（2026-12-17 定案，wzlinker 同屏逐位实证）
+
+- **身位=服务端「涨幅」列序的行位次**：App 点「涨幅」表头即发
+  `quotaType=6, sortType=1`（quotaType=列配置 DefaultDynamicQuota.serverType，
+  sortType=方向）——此前探针扫错字段（只扫 sortType），「服务端无身位序」结论作废。
+  订阅默认带 quota_type=6：池前 300 只窗口=wzlinker「共301只(显示前300只)」同款。
+- **龙N 徽章=涨幅序前缀，截至第一只「当日涨停状态（f[18] 首板/N连板/N天M板）但
+  涨停原因不属于本板块」的股**：归属匹配词=板块名（去「概念」后缀）∪ 池帧子题材
+  标签（f[30]）；原因取 2203 全文优先（2103 行内 zt_reason 为短标签会误判，如首开
+  「地产链」vs 2203「房地产+宇树机器人」）；原因缺位（未封股无 2203）视为匹配。
+  实证：机器人概念 15:59 第 22 位国光电器（端侧AI）截断→21 徽章、14:40 第 20 位
+  嘉为智能（AI PC）截断→19 徽章，均与 wzlinker 逐位一致；前缀内未封强势股
+  （同星 14.69%）也拿徽章。板块名由前端订阅时传 plate_name，缺省不截断（退化为
+  曾封/当日状态股编号）。
+- **板块「涨停」家数（当前订阅板块）=池内当日涨停状态股数**（机器人概念 26 与
+  wzlinker 一致）；池帧未到流/空帧时回退 2103 曾封归属口径。其余板块维持 2103
+  归属口径（wzlinker 对非选中板块的计数源未定档，数字经济 7 vs wzlinker 20）。
+- 下发：`zt_counts` 事件 counts、`plate_stocks` 事件与 `plate-stocks` 读口附
+  `zt_rank`（当前板块 {stock_id: 位次}）。前端实时态徽章取该编号；无编号数据时
+  回退龙头身位档（三一口径）并提示；历史态仍用三一口径。
+- **页快照=最后帧整页覆盖**（f21 位次实测恒等 0..n-1；稀疏增量帧瞬时出现、3s
+  周期重请求自愈；按位次跨代累积会因池序漂移残留幽灵行——实测回退）。
+  `plate_stocks` 事件附 `merged_items`（采集端装配的显示序全量行），前端直接消费。
+- **列定档补充（实帧逐列）**：[0]概念串（wzlinker 概念列同源）、[17]量比
+  （DefaultDynamicQuota 标注 21 与实帧不符，逐列实测为准；3001 实帧 [17] 同值，
+  Item 同型成立）。

@@ -343,6 +343,42 @@ def plate_tree() -> JSONResponse:
     return JSONResponse(content=_get_service().get_plate_tree())
 
 
+@app.post("/api/kpl/plate-subscriptions")
+async def plate_subscriptions(request: Request) -> JSONResponse:
+    """设置 2501 板块股票池订阅面（body: {"plate_id": "801159"}，空串=清面）。
+
+    App 板块详情页实时态同款（SubPlateStockQuotasList）；换板块重发同 subId
+    新 req；非法 id 结构化拒绝（fail-visible）。
+    """
+    svc = _get_service()
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    result = svc.set_plate_subscription(
+        str((body or {}).get("plate_id") or ""),
+        sort_type=(body or {}).get("sort_type"),
+        quota_type=(body or {}).get("quota_type"),
+        plate_name=(body or {}).get("plate_name"))
+    status_code = 200 if result.get("ok") else 400
+    return JSONResponse(content={**result, **svc.status()}, status_code=status_code)
+
+
+@app.get("/api/kpl/plate-stocks")
+def plate_stocks(plate_id: str = "") -> JSONResponse:
+    """2501 板块股票池快照（最近一帧）：无帧返回结构化降级（fail-visible）。"""
+    return JSONResponse(content=_get_service().plate_stocks_snapshot(plate_id))
+
+
+@app.get("/api/kpl/zt-counts")
+def zt_counts() -> JSONResponse:
+    """板块涨停家数（当日曾封口径=涨停池∪炸板池按 plate_id 并集聚合）。
+
+    无池快照时 counts 空表结构化返回（fail-visible，不伪造零）。
+    """
+    return JSONResponse(content={"ok": True, **_get_service().zt_counts_by_plate()})
+
+
 @app.get("/api/kpl/lhb-forecast")
 def lhb_forecast() -> JSONResponse:
     """2112 会不会上龙虎榜预测快照（task-4）：无快照返回结构化降级（fail-visible）。"""
@@ -403,6 +439,20 @@ async def daban_visible(request: Request) -> JSONResponse:
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"ok": False, "reason": str(exc)})
     return JSONResponse(content={"ok": True, "daban_refresh": face})
+
+
+@app.post("/api/kpl/pool-view")
+async def pool_view(request: Request) -> JSONResponse:
+    """板块行情页可见上报：pid1/pid2 池页提为 3s 重请求优先（板块涨停家数源）。
+
+    body: {"on": bool}；离开板块行情页显式上报 false。"""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    svc = _get_service()
+    return JSONResponse(content={"ok": True,
+                                 "pool_view": svc.set_pool_view(bool((body or {}).get("on")))})
 
 
 @app.post("/api/kpl/subscriptions")

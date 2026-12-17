@@ -346,6 +346,7 @@ function kplViewEnter(){
   const d = new Date();
   KPL.t0 = d.getTime() / 1000;   // 事件回放过滤基线（早于加载的错误不当当下状态）
   KPL.today = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  jpost(KPL_API + '/pool-view', {on: true}).catch(() => {});   // 涨停池页优先刷新（zt_counts 源）
   KPL.date = kplSelDate();   // 日期归口全局：进页按顶部日期对齐实时/历史
   const wantLive = KPL.date === KPL.today;
   if (wantLive && KPL.mode !== 'live') kplBackToLive();
@@ -359,6 +360,7 @@ function kplViewEnter(){
 }
 function kplViewLeave(){
   kplDisconnect();   // 离开页签停 WS（采集服务保持运行）
+  jpost(KPL_API + '/pool-view', {on: false}).catch(() => {});   // 池页回落轮转
   kplSetWsPill('off');
 }
 

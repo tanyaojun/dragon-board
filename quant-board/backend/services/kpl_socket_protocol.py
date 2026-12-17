@@ -37,6 +37,9 @@ CMD_STOCK_LIST = 2303  # Hq.StockSearchListNewResp（version + txtUrl）
 CMD_HK_LIST = 2304
 CMD_GROUP_QUOTAS = 3001  # Hq.GroupStockQuotasResp（板块行情）
 CMD_HQ_ID_LIST = 3006  # Hq.HQStockIdListReq（个股行情订阅，f1 repeated stockIds）
+CMD_PLATE_STOCK_QUOTAS = 2501  # ServiceHqList.PlateStockQuotasListResp（板块股票池实时名单，
+                               # 请求 PlateStockQuotasListReq{f1 plateId,…}；App 板块详情页
+                               # 实时态源，IndexQuotaTLinePresenter D2/k 反编译合同）
 CMD_HQ_REASONS = 2203  # Hq.HQReasonsResp（个股涨停原因实时推送，请求 Hq.HQReq{f1 stockId}）
 CMD_STOCK_RELATED_THEME = 2013  # ServiceHqStock.StockRelatedThemeResp（个股题材库热度推送，
                                 # 请求同 Hq.HQReq{f1 stockId}；2026-11-08 逆向）
@@ -385,6 +388,22 @@ def parse_auth_resp(payload: bytes) -> Dict[str, Any]:
     return {"server_ip": ip}
 
 
+def _parse_quota_items(raw_items: List[Any]) -> List[Dict[str, Any]]:
+    """Hq.GroupStockQuotasResp.Item repeated → 结构化行（3001/2501 共用内层合同）。"""
+    items: List[Dict[str, Any]] = []
+    for raw in raw_items:
+        sub = parse_pb(raw)
+        items.append({
+            "stock_id": (pb_first(sub, 1, b"") or b"").decode("utf-8", "replace"),
+            "name": (pb_first(sub, 2, b"") or b"").decode("utf-8", "replace"),
+            "quotas": [
+                q.decode("utf-8", "replace") if isinstance(q, bytes) else str(q)
+                for q in sub.get(100, [])
+            ],
+        })
+    return items
+
+
 def parse_group_quotas(payload: bytes) -> Dict[str, Any]:
     """GroupStockQuotasResp → 结构化行情（fail-visible：保留 raw 供降级展示）。
 
@@ -393,22 +412,110 @@ def parse_group_quotas(payload: bytes) -> Dict[str, Any]:
     这里原样返回列表，字段级语义在展示层标注为推断。
     """
     pb = parse_pb(payload)
-    items: List[Dict[str, Any]] = []
-    for raw in pb.get(10, []):
-        sub = parse_pb(raw)
-        item: Dict[str, Any] = {
-            "stock_id": (pb_first(sub, 1, b"") or b"").decode("utf-8", "replace"),
-            "name": (pb_first(sub, 2, b"") or b"").decode("utf-8", "replace"),
-            "quotas": [
-                q.decode("utf-8", "replace") if isinstance(q, bytes) else str(q)
-                for q in sub.get(100, [])
-            ],
-        }
-        items.append(item)
     return {
         "timestamp": pb_first(pb, 4, 0),
         "indexes": list(pb.get(9, [])),
-        "items": items,
+        "items": _parse_quota_items(pb.get(10, [])),
+        "raw_len": len(payload),
+    }
+
+
+def build_plate_stock_quotas_req_pb(
+    plate_id: str,
+    *,
+    quota_type: int = 0,
+    sort_type: int = 1,
+    zz_type: int = 0,
+    kzz_type: int = 0,
+    start: int = 0,
+    count: int = 30,
+    filter_type: int = 0,
+    featured_tag_id: int = 0,
+    featured_type: int = 0,
+    log_type: int = 0,
+) -> bytes:
+    """PlateStockQuotasListReq（cmd 2501 请求体，service_hq_list.proto 反编译 descriptor）。
+
+    字段：f1 plateId(str) f2 quotaType f3 sortType f4 zzType f5 kzzType f6 start
+    f7 count f8 filterType f9 featuredTagId f10 featuredType f11 logType。
+    f2 quotaType=排序列（表头配置 DefaultDynamicQuota.serverType：10 价格、6 涨幅、
+    7 涨速…，0=默认序），f3 sortType=排序方向（serverSort，1=降序）。
+    """
+    body = pb_bytes(1, str(plate_id).encode("utf-8"))
+    for field, value in ((2, quota_type), (3, sort_type), (4, zz_type), (5, kzz_type),
+                         (6, start), (7, count), (8, filter_type),
+                         (9, featured_tag_id), (10, featured_type), (11, log_type)):
+        if value:
+            body += pb_varint_field(field, int(value))
+    return body
+
+
+def _decode_packed_u32(vals: List[Any]) -> List[int]:
+    """f21 packed repeated uint32（单 bytes 多 varint）→ int 列表；已解 varint 则原样。"""
+    out: List[int] = []
+    for v in vals:
+        if isinstance(v, bytes):
+            i = 0
+            while i < len(v):
+                shift = 0
+                acc = 0
+                while i < len(v):
+                    b = v[i]
+                    i += 1
+                    acc |= (b & 0x7F) << shift
+                    shift += 7
+                    if not b & 0x80:
+                        break
+                out.append(acc)
+        else:
+            out.append(int(v))
+    return out
+
+
+def _decode_extra(vals: List[Any]) -> List[str]:
+    """未对齐字段原样透传（UTF-8 宽松解码，二进制打点；供逐列定档，不猜语义）。"""
+    out: List[str] = []
+    for v in vals:
+        if isinstance(v, bytes):
+            try:
+                out.append(v.decode("utf-8"))
+            except UnicodeDecodeError:
+                out.append("hex:" + v[:48].hex())
+        else:
+            out.append(str(v))
+    return out
+
+
+def parse_plate_stock_quotas_list(payload: bytes) -> Dict[str, Any]:
+    """PlateStockQuotasListResp（cmd 2501 应答）→ 结构化板块股票池名单。
+
+    字段（反编译 descriptor）：f1 plateId(str) f11 total f12 state f13 days(str[])
+    f20 topStockIds(str[]) f21 indexes(u32[]，quotas 列目录) f22 items
+    （=Hq.GroupStockQuotasResp.Item，与 3001 内层同型）f23 indexNames(str[])。
+    未对齐字段（f2-f9/f50-f53）保留在 raw_fields，不猜语义。
+    """
+    pb = parse_pb(payload)
+    def _s(field: int) -> str:
+        v = pb_first(pb, field, b"")
+        return v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v or "")
+    return {
+        "plate_id": _s(1),
+        "total": pb_first(pb, 11, 0),
+        "state": pb_first(pb, 12, 0),
+        "timestamp": pb_first(pb, 10, 0),
+        "start": pb_first(pb, 6, 0),
+        "count": pb_first(pb, 7, 0),
+        "days": [v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+                 for v in pb.get(13, [])],
+        "top_stock_ids": [v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+                          for v in pb.get(20, [])],
+        "indexes": _decode_packed_u32(pb.get(21, [])),
+        "index_names": [v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+                        for v in pb.get(23, [])],
+        "items": _parse_quota_items(pb.get(22, [])),
+        "extra_fields": {k: _decode_extra(v) for k, v in pb.items()
+                         if k in (2, 3, 4, 5, 8, 9, 50, 51, 52, 53)},
+        "raw_fields": {k: len(v) for k, v in pb.items() if k in (2, 3, 4, 5, 6, 7, 8, 9, 50, 51, 52, 53)},
         "raw_len": len(payload),
     }
 
