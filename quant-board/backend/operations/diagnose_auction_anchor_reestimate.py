@@ -294,7 +294,7 @@ def level_cells(rows: list[dict], level_fn) -> dict[int, dict]:
 
 
 def three_band(level) -> str | None:
-    """三档合并映射（预登记回退口径）：1–3 → LOW；None 透传。"""
+    """三档合并映射（低位三档合并回退口径）：1–3 → LOW；None 透传。"""
     return {5: "L5", 4: "L4", 3: "LOW", 2: "LOW", 1: "LOW"}.get(level)
 
 
@@ -620,7 +620,7 @@ def print_report(rep: dict) -> None:
         print("  G-low 通过 → 五带保留；带键沿用 vlow_lt8/low_8_15/mid_15_35/"
               "high_35_65/vhigh_ge65")
 
-    print("\n── 5 建议刻度表（率=小数三位，供 PM 选型）──")
+    print("\n── 5 建议刻度表（率=小数三位，供选型对照）──")
     for name in ("M1", "M2", "M4"):
         print(f"  [{name}]")
         for lv in ("5", "4", "3", "2", "1"):

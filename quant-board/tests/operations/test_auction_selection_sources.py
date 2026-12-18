@@ -40,11 +40,11 @@ def db():
 def test_registry_three_sources_in_priority_order():
     ids = [s.id for s in ASS.active_sources()]
     assert ids == [ASS.SOURCE_MANUAL, ASS.SOURCE_PUSH, ASS.SOURCE_OPPORTUNITY,
-                   ASS.SOURCE_TOMORROW, ASS.SOURCE_FIRST_BOARD]
+                   ASS.SOURCE_TOMORROW, ASS.SOURCE_FIRST_BOARD, ASS.SOURCE_ZT_BODY]
     badges = {s.id: s.badge for s in ASS.active_sources()}
     assert badges == {ASS.SOURCE_MANUAL: "手动", ASS.SOURCE_PUSH: "直播",
                       ASS.SOURCE_OPPORTUNITY: "机会", ASS.SOURCE_TOMORROW: "明",
-                      ASS.SOURCE_FIRST_BOARD: "首"}
+                      ASS.SOURCE_FIRST_BOARD: "首", ASS.SOURCE_ZT_BODY: "连"}
     kinds = {s.id: s.kind for s in ASS.active_sources()}
     assert kinds[ASS.SOURCE_MANUAL] == "manual"
     assert all(kinds[s.id] == "auto" for s in ASS.active_sources()
@@ -56,9 +56,10 @@ def test_registry_three_sources_in_priority_order():
         and gated[ASS.SOURCE_TOMORROW] and gated[ASS.SOURCE_FIRST_BOARD]
     assert ASS.gated_source_ids() == frozenset({
         ASS.SOURCE_PUSH, ASS.SOURCE_OPPORTUNITY, ASS.SOURCE_TOMORROW,
-        ASS.SOURCE_FIRST_BOARD})
+        ASS.SOURCE_FIRST_BOARD, ASS.SOURCE_ZT_BODY})
     # 徽章文案注册表单源：叙事入选来源行与前端徽章共用
     assert ASS.badge_map()[ASS.SOURCE_FIRST_BOARD] == "首"
+    assert ASS.badge_map()[ASS.SOURCE_ZT_BODY] == "连"
     assert ASS.selection_source_line([ASS.SOURCE_PUSH, ASS.SOURCE_FIRST_BOARD]) \
         == "入选来源：直播、首"
 
@@ -799,13 +800,87 @@ def test_collect_population_union_includes_first_board(db, monkeypatch):
         _jy_stock("600003", "丙股", num="2天2板", time="09:32:00")]}])
     rows, states = ASS.collect_population(db, "2026-12-05", ctx={})
     by = {r["code"]: r for r in rows}
-    assert set(by) == {"600001", "600002"}
+    assert set(by) == {"600001", "600002", "600003"}
     assert by["600001"]["selectionSources"] == ["auction_push", "zt_first_board"]
     assert ASS.primary_source(by["600001"]["selectionSources"]) == "auction_push"
     assert by["600001"]["hints"] == {"auction_push": "机器人",
                                      "zt_first_board": "机器人概念"}
     assert by["600001"]["sources"]["zt_first_board"]["board"] == "机器人概念"
     assert by["600002"]["selectionSources"] == ["zt_first_board"]
+    # 600003 韭研标身位（2天2板）→ 首板源排除、连板源收录（判据互补）
+    assert by["600003"]["selectionSources"] == ["zt_body_board"]
     assert states["zt_first_board"]["state"] == "ok" and states["zt_first_board"]["rowN"] == 2
+    assert states["zt_body_board"]["state"] == "ok" and states["zt_body_board"]["rowN"] == 1
     chips = ASS.source_chips(db, "2026-12-05", ["600001", "600002", "600003"])
-    assert chips == {"600001": ["直播", "首"], "600002": ["首"]}
+    assert chips == {"600001": ["直播", "首"], "600002": ["首"],
+                     "600003": ["连"]}
+
+
+# ── 连板源 provider ─────────────────────────────────────────────────────
+
+def _zt_body(db, codes=None):
+    return ASS._collect_zt_body(db, "2026-12-05", {"prev_dates": [PREV]}, codes)
+
+
+def test_collect_zt_body_marked_candidates_and_payload(monkeypatch):
+    """连板源：T−1 分组内 num 标身位（days≠1）股入二分流程；num 空与「1天1板」
+    让渡首板口径（numUnmarkedN 披露，与首板源人群互不重叠）；炸板未回封剔、
+    收盘回封保留标 resealed；新股分组剔除；载荷与行序同首板源。"""
+    db = FakeDb()
+    _patch_dichotomy(monkeypatch, failed={"600120", "600130"},
+                     prev_failed=set(), reseal={"600120": "sealed"})
+    _jy_final(db, PREV, [
+        {"name": "机器人", "count": 5, "stocks": [
+            _jy_stock("600210", "甲一", num="2天2板", time="09:31:00", price=3.0),
+            _jy_stock("600230", "甲二", num="1天1板", time="09:32:00", price=4.0),
+            _jy_stock("600130", "丁股", num="3天2板", time="10:00:00", price=2.0),
+            _jy_stock("600120", "浙江东方", num="7天3板", time="13:20:00", price=9.1)]},
+        {"name": "新股", "count": 1, "stocks": [
+            _jy_stock("301999", "N新无", num="2天2板", time="09:30:00", price=30.0)]},
+    ])
+    rows, state = _zt_body(db)
+    assert state["state"] == "ok" and state["prevDay"] == PREV
+    assert state["stockN"] == 5
+    assert state["bodyN"] == 4            # 600210 + 600130 + 600120 + 新股（后剔）
+    assert state["numUnmarkedN"] == 1     # 600230「1天1板」让渡首板口径
+    assert state["newStockSkippedN"] == 1
+    assert state["zhabanExcludedN"] == 1 and state["resealedKeptN"] == 1
+    assert state["rowN"] == 2
+    assert [r["code"] for r in rows] == ["600210", "600120"]
+    assert rows[0]["payload"] == {"board": "机器人", "boards": ["机器人"],
+                                  "time": "09:31:00", "price": 3.0,
+                                  "fieldCount": 5.0}
+    assert rows[1]["payload"].get("resealed") is True
+    # 首板模式状态键不在连板模式出现（两模式合同分离）
+    assert "firstBoardN" not in state and "unmarkedExcludedN" not in state
+    # 判据互补：同一名单下首板源人群 = numUnmarked 的二分通过者
+    fb_rows, fb_state = _first_board(db)
+    assert fb_state["numMarkedN"] == 4    # 600210 + 600130 + 600120 + 新股 → 首板源排除
+    assert not ({r["code"] for r in fb_rows} & {r["code"] for r in rows})
+
+
+def test_collect_zt_body_absent_and_empty_states(monkeypatch):
+    """缺席态分型：T−1 final 缺席 / 名单无标身位股 / 连板全炸板未回封——各出独立
+    reason，不伪装空名单成功。"""
+    _patch_dichotomy(monkeypatch, failed={"600002"}, prev_failed=set())
+    db = FakeDb()
+    rows, state = _zt_body(db)
+    assert rows == [] and state["state"] == "absent"
+    assert state["reason"] == "no_prev_jiuyan_final"
+    db = _jy_final(FakeDb(), PREV, [{"name": "机器人", "stocks": [
+        _jy_stock("600001", "甲股")]}])
+    rows, state = _zt_body(db)
+    assert rows == [] and state["reason"] == "no_body_board"
+    db = _jy_final(FakeDb(), PREV, [{"name": "机器人", "stocks": [
+        _jy_stock("600002", "乙股", num="3天2板", time="09:35:00", price=6.0)]}])
+    rows, state = _zt_body(db)
+    assert rows == [] and state["zhabanExcludedN"] == 1
+    assert state["reason"] == "body_all_zhaban"
+
+
+def test_zt_body_source_registered_and_gated():
+    """注册表：连板源为第 6 个登记源（badge「连」、auto、受试盘池门禁）。"""
+    ids = [s.id for s in ASS.active_sources()]
+    assert ASS.SOURCE_ZT_BODY in ids and ASS.SOURCE_FIRST_BOARD in ids
+    assert ASS.SOURCE_ZT_BODY in ASS.gated_source_ids()
+    assert ASS.badge_map()[ASS.SOURCE_ZT_BODY] == "连"

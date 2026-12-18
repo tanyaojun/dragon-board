@@ -41,6 +41,7 @@ SOURCE_PUSH = "auction_push"            # 直播（KPL 09:15 竞价看龙头推�
 SOURCE_OPPORTUNITY = "preopen_opportunity"  # 机会（盘前机会早知道，徽章「机会」）
 SOURCE_TOMORROW = "tomorrow_topic"      # 明天（KPL 热点话题「明天炒什么」，徽章「明」）
 SOURCE_FIRST_BOARD = "zt_first_board"  # 首板（韭研涨停分组未标身位股，徽章「首」）
+SOURCE_ZT_BODY = "zt_body_board"       # 连板（韭研涨停分组已标身位股，徽章「连」）
 # 历史档源（不再产出新人群；锚桶/前端徽章/叙事桥读取用）
 SOURCE_TRIAL_STRENGTH = "auction_trial_strength"
 SOURCE_JIUYAN_DRAGON = "jiuyan_dragon_t1"
@@ -345,16 +346,33 @@ def _finite_num(v: Any) -> float | None:
 
 def _collect_first_board(db: Any, date: str, ctx: dict,
                          codes: set[str] | None) -> tuple[list[dict], dict]:
-    """首板源：T−1 韭研涨停分组内未标身位（num 空）的封板股（纯库读；回封复核读
+    """首板源（共享实现 _collect_zt_group 的首板模式，判据与状态键见彼处）。"""
+    return _collect_zt_group(db, date, ctx, codes, first_board=True)
+
+
+def _collect_zt_body(db: Any, date: str, ctx: dict,
+                     codes: set[str] | None) -> tuple[list[dict], dict]:
+    """连板源：T−1 韭研涨停分组内已标身位（num「N天M板」）的封板股——首板源的
+    镜像人群（韭研口径：连板标身位、首板不标）。与首板源共用读档与触板二分：
+    炸板未回封剔除、收盘回封保留标 resealed、新股分组剔除；「1天1板」与 num 空
+    让渡首板口径（numUnmarkedN 披露）。boardHint/载荷/行序同首板源。"""
+    return _collect_zt_group(db, date, ctx, codes, first_board=False)
+
+
+def _collect_zt_group(db: Any, date: str, ctx: dict, codes: set[str] | None,
+                      *, first_board: bool) -> tuple[list[dict], dict]:
+    """首板/连板共用实现：T−1 韭研涨停分组 + 触板二分（纯库读；回封复核读
     本地通达信日线，本机无该股日线文件时按既有回退走线上行情）。
 
     语料 = jiuyan_action {T−1}:final（收盘定格的涨停题材分组名单）。人群 =
-    分组内 num 为空或「1天1板」（韭研首板口径：首板不标「N天M板」；2026-12-10
-    起上游单日漂移为标「1天1板」，days==1 判据语义防御）且非「新股」分组，再过
-    触板二分（单一事实源 jiuyan_board_info：韭研 final 是盘中曾触板名单，含炸板）：
+    分组内非「新股」股按 num 身位二选一——首板模式取 num 空或「1天1板」（韭研
+    首板口径：首板不标「N天M板」；2026-12-10 起上游单日漂移为标「1天1板」，
+    days==1 判据语义防御）；连板模式取已标身位（days≠1），num 空与「1天1板」
+    让渡首板口径（numUnmarkedN 披露，两源人群互不重叠）。再过触板二分（单一
+    事实源 jiuyan_board_info：韭研 final 是盘中曾触板名单，含炸板）：
     - 当日炸板未回封（炸板池命中且日线未证实尾盘回封）→ 剔除（zhabanExcludedN）；
       炸板池命中但收盘回封 → 保留并标 resealed；
-    - num 空但前一日封板（韭研漏标连板）→ 剔除（unmarkedExcludedN）。
+    - num 空但前一日封板（韭研漏标连板）→ 剔除（unmarkedExcludedN，仅首板模式）。
     炸板池缺席 → 二分不可用，本源整批缺席（不投喂未剔除炸板的名单）。
     检查不可用的结构化披露（人群不变）：unmarkedCheck = 漏标连板检查不可用的原因
     （prev_day_unresolved / prev_jiuyan_final_missing / prev_ths_pool_missing）；
@@ -368,11 +386,19 @@ def _collect_first_board(db: Any, date: str, ctx: dict,
     from backend.operations.jev_label_jiuyan import (
         SLOT_FINAL, bars_source_provenance, jiuyan_board_info)
     prev_day = _prev_day_for_window(db, date, ctx)
-    state: dict = {"state": "absent", "prevDay": prev_day, "stockN": 0,
-                   "numMarkedN": 0, "oneBoardMarkedN": 0, "firstBoardN": 0,
-                   "newStockSkippedN": 0, "infoMissingN": 0, "zhabanExcludedN": 0,
-                   "resealedKeptN": 0, "unmarkedExcludedN": 0, "degradedN": 0,
-                   "rowN": 0}
+    if first_board:
+        state: dict = {"state": "absent", "prevDay": prev_day, "stockN": 0,
+                       "numMarkedN": 0, "oneBoardMarkedN": 0, "firstBoardN": 0,
+                       "newStockSkippedN": 0, "infoMissingN": 0,
+                       "zhabanExcludedN": 0, "resealedKeptN": 0,
+                       "unmarkedExcludedN": 0, "degradedN": 0, "rowN": 0}
+        cand_key = "firstBoardN"
+    else:
+        state = {"state": "absent", "prevDay": prev_day, "stockN": 0,
+                 "bodyN": 0, "numUnmarkedN": 0, "newStockSkippedN": 0,
+                 "infoMissingN": 0, "zhabanExcludedN": 0, "resealedKeptN": 0,
+                 "degradedN": 0, "rowN": 0}
+        cand_key = "bodyN"
     try:
         doc = db[COLLECTION_JIUYAN_ACTION].find_one(
             {"_id": f"{prev_day}:{SLOT_FINAL}"},
@@ -430,16 +456,23 @@ def _collect_first_board(db: Any, date: str, ctx: dict,
         if i is None:
             state["infoMissingN"] += 1   # 名单与二分读不一致（档被重采覆写）：不可判不入人群
             continue
-        if i.get("boards") is not None and i.get("days") != 1:
-            state["numMarkedN"] += 1
-            continue
-        if i.get("boards") is not None:
-            # 「1天1板」= 韭研首板身位标注（跨度 1 天）：与 num 空同走首板二分流程。
-            # 上游口径漂移：首板常态不标 num，2026-12-10 单日改标「1天1板」
-            # （39 只，与 KPL 首板 sealed 39 只全量吻合；12-11 起恢复不标），
-            # 判据按语义防御，不再依赖「首板不标 num」假设。计数单独披露。
-            state["oneBoardMarkedN"] += 1
-        state["firstBoardN"] += 1
+        marked = i.get("boards") is not None and i.get("days") != 1
+        if first_board:
+            if marked:
+                state["numMarkedN"] += 1
+                continue
+            if i.get("boards") is not None:
+                # 「1天1板」= 韭研首板身位标注（跨度 1 天）：与 num 空同走首板二分流程。
+                # 上游口径漂移：首板常态不标 num，2026-12-10 单日改标「1天1板」
+                # （39 只，与 KPL 首板 sealed 39 只全量吻合；12-11 起恢复不标），
+                # 判据按语义防御，不再依赖「首板不标 num」假设。计数单独披露。
+                state["oneBoardMarkedN"] += 1
+        else:
+            # 连板口径：num 空与「1天1板」属首板领地，让渡（计数披露，人群互不重叠）
+            if not marked:
+                state["numUnmarkedN"] += 1
+                continue
+        state[cand_key] += 1
         if s["board"] == JIUYAN_FIELD_NEW_STOCK:
             state["newStockSkippedN"] += 1
             continue
@@ -448,7 +481,7 @@ def _collect_first_board(db: Any, date: str, ctx: dict,
         if i.get("zhaban"):
             state["zhabanExcludedN"] += 1
             continue
-        if i.get("boardUnmarked"):
+        if first_board and i.get("boardUnmarked"):
             state["unmarkedExcludedN"] += 1
             continue
         if i.get("zhabanResealed"):
@@ -473,20 +506,25 @@ def _collect_first_board(db: Any, date: str, ctx: dict,
             last_bar = None
         if last_bar is not None and last_bar < prev_day:
             state["resealCheck"] = "local_bars_stale"   # 回封复核不可用，维持炸板判定
-    kept_n = (state["firstBoardN"] - state["newStockSkippedN"]
-              - state["zhabanExcludedN"] - state["unmarkedExcludedN"])
+    kept_n = (state[cand_key] - state["newStockSkippedN"]
+              - state["zhabanExcludedN"]
+              - (state["unmarkedExcludedN"] if first_board else 0))
     if rows:
         state["state"] = "ok"
-    elif state["infoMissingN"] and not state["firstBoardN"]:
-        state["reason"] = "board_info_missing"   # 名单与二分读不一致，首板不可判
-    elif not state["firstBoardN"]:
-        state["reason"] = "no_first_board"
+    elif state["infoMissingN"] and not state[cand_key]:
+        state["reason"] = "board_info_missing"   # 名单与二分读不一致，候选不可判
+    elif not state[cand_key]:
+        state["reason"] = "no_first_board" if first_board else "no_body_board"
     elif not ths_found:
         state["reason"] = "ths_zhaban_pool_missing"
     elif not kept_n:
-        state["reason"] = ("first_board_all_zhaban" if state["zhabanExcludedN"]
-                           and not state["unmarkedExcludedN"]
-                           else "first_board_all_excluded")
+        if first_board:
+            state["reason"] = ("first_board_all_zhaban" if state["zhabanExcludedN"]
+                               and not state["unmarkedExcludedN"]
+                               else "first_board_all_excluded")
+        else:
+            state["reason"] = ("body_all_zhaban" if state["zhabanExcludedN"]
+                               else "body_all_excluded")
     else:
         state["reason"] = "no_rows_for_codes"
     state["rowN"] = len(rows)
@@ -671,6 +709,8 @@ register(SelectionSource(id=SOURCE_TOMORROW, badge="明", kind="auto",
                          collect=_collect_tomorrow, mbl_gated=True))
 register(SelectionSource(id=SOURCE_FIRST_BOARD, badge="首", kind="auto",
                          collect=_collect_first_board, mbl_gated=True))
+register(SelectionSource(id=SOURCE_ZT_BODY, badge="连", kind="auto",
+                         collect=_collect_zt_body, mbl_gated=True))
 
 
 def gated_source_ids() -> frozenset[str]:

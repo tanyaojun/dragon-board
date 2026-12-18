@@ -147,7 +147,7 @@ def _new_axis_buckets(docs: list[dict]) -> dict:
     """新轴分桶（开盘位/承接厚薄/同板块跟风/炸板风险/封顶轴/板块降档/板块宽度/
     距限制距离/涨停价开盘×板内资金）：只统计带 structFacts.openAtLimit 等新键的
     档，旧档（无该键）自然跳过。breadth* 与 nearLimitDist/limitOpenStrongGe3 为
-    预登记遗留候选的监控桶（详见 vA11 预登记遗留节）。"""
+    遗留候选监控桶（前向验证只监控，不进判档）。"""
     def _ib(v) -> bool:
         return isinstance(v, int) and not isinstance(v, bool)
 
@@ -244,7 +244,7 @@ def _new_axis_buckets(docs: list[dict]) -> dict:
                 else "lt3" if _ib(sn2) else "unknown", []).append(y)
         else:
             axis["limitOpenStrongGe3"].setdefault("na", []).append(y)
-        # 低位区撮合涨幅带（预登记四档候选「3.5%~半限」的监控桶；区域由
+        # 低位区撮合涨幅带（四档候选「3.5%~半限」的监控桶；区域由
         # matchPct/limitPct 派生，不依赖 structFacts.high 是否落库）
         if oal is not None:
             if _nf(lim) is None or _nf(mpc) is None:
