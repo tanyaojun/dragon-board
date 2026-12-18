@@ -783,15 +783,30 @@ death_cause_counts 无升级。
    订阅面=涨停池成员每会话重建（6h 既有逻辑），块发静默 flush 合同不变；
    面成本披露=成员×4 帧/会话（无退订，事件型订阅需长订）。若盘中 rst/1002
    升级按回滚键关闭。
-3. **daban_refresh 收敛 App「单页可见」语义**（supersede §3.13 泛化条目的
-   「订阅即可见=全页签不限时刻重发」）。App 一次只有一个可见页在 3s 重请求
-   （BaseTimerTaskFragment 每 Fragment 一个定时器）。headless 等价三级优先：
-   ① 前端可见页上报（`POST /api/kpl/daban-visible {pid}`，relay 个股行情/试盘
-   页切模式+心跳上报，TTL 90s）> ② 竞价窗 [09:00,09:35) pid=8 无头消费者
-   （竞价链 universe+密度依赖，§3.11）> ③ 单帧轮转（每 3s 一页）。帧数上限：
-   轮转 1 帧/3s≈28.8k/日；可见页=页深×1/3s（动态页深封顶）。旧「12-40 帧/3s
-   随池深放大」作废。status `daban_refresh` 新增 `mode`（visible|auction|rotate）
-   /`visible_pid`；页签集无 pid8 时竞价窗不硬选（轮转兜底）。
+3. **daban_refresh 链通道+显示通道两段式**（12-19 结构化定案，supersede
+   §3.13 泛化条目「订阅即可见=全页签不限时刻重发」及本条 12-03/12-17 两版
+   优先级链）。数据链义务与显示偏好分段，显示旗结构上不可能再挤压竞价链
+   （12-18 实证：池页优先压过 pid=8 致竞价序列断流 136s/266s，试盘个股列表
+   冻结）：
+   - **链通道（窗内必选）**：竞价窗 [09:00,09:35) pid=8 全页每 3s tick 固定
+     重请求（竞价链 universe+密度依赖，§3.11；tick 丢失不可挽回），不参与
+     显示优先级竞争；
+   - **显示通道（可选叠加）**：前端可见页上报（`POST /api/kpl/daban-visible
+     {pid}`，relay 个股行情/试盘页切模式+心跳上报，TTL 90s）> 池页可见
+     （`POST /api/kpl/pool-view {on}`，仅板块行情页进出上报 + 驻留期 20s
+     心跳续期，TTL 90s 停跳自愈；pid1/pid2 zt_counts 家数源，§18）> 窗外
+     单帧轮转兜底（每 3s 一页）。窗内显示附加叠加在链通道之上，帧数
+     `_DISPLAY_LANE_CAP=4` 封顶（溢出 `display_cap_drop_n` 计数留痕，红线 10
+     不静默）；可见页=pid=8 时与链通道去重不重发。
+   - **断流观测（fail-visible 非门控）**：窗内 pid=8 帧到达超 `_CHAIN_STALE_S
+     =15s` 阈 → `chain_stale` 事件（stale_s 透出），恢复 → `chain_recover`
+     （首评即滞留也发，窗中段启动断链不被静默；首评健康静默）；status
+     `daban_refresh` 透出 `chain_last_frame_at`/`chain_stale`/`chain_frames_last`/
+     `display_cap_drop_n`/`pool_view`（TTL 判定后有效态）。试盘页同因异口
+     滞留横幅：09:15:30-09:35 应帧时段内 daban-list 快照 content_ts 年龄
+     >20s 即显式亮横幅（不再安静显示旧时间戳）。
+   - status `mode` 枚举：visible|pool|chain|rotate（chain=窗内纯链通道；
+     旧值 auction 作废）；页签集无 pid8 时窗内不硬选链通道（回落旧语义）。
 4. **会话事件落盘**：`logs/kpl_session_events.jsonl`（env `KPL_EVENT_LOG`，测试
    注入 None 关闭）追加 session_death/session_rebuild/trading_gate JSONL；启动
    回灌当日 `death_cause_counts`（观测跨重启连续，跨日不串档）；写失败计数

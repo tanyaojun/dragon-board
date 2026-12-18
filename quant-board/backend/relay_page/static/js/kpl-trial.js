@@ -302,6 +302,8 @@ function atPollInterval(){
 }
 function atPollTick(){
   if (STATE.view !== 'kpltrial'){ clearInterval(AT.pollTimer); AT.pollTimer = null; return; }
+  atChainStaleRender();   // 滞留横幅复估挂 3s 心跳（atLive 定时器窗后自清，挂它横幅会在窗后挂死）
+  kplDabanReportVisible(8);   // 可见页心跳（内部 25s 节流）：驻留期续期上报，页离停跳 TTL 自愈
   const now = Date.now();
   if (now - atPollLast < atPollInterval()) return;
   atPollLast = now;
@@ -323,6 +325,28 @@ function atLiveEnter(){
   if (!AT.live.timer) AT.live.timer = setInterval(atLiveTick, 5000);
 }
 function atLiveLeave(){ if (AT.live.timer){ clearInterval(AT.live.timer); AT.live.timer = null; } }
+// 竞价序列滞留横幅（B 修复：断流从「安静显示旧时间戳」变显式暴露）：
+// 当日 09:15:30-09:35（应帧时段）内，pid=8 快照内容时刻距今超阈即亮横幅；
+// 数据源=实时过程表同源快照 content_ts（最后一次非空回包），与采集侧
+// status daban_refresh.chain_stale 同因异口（页侧看内容年龄，采集侧看帧到达）
+const AT_CHAIN_STALE_S = 20;   // App 3s 节奏×6 + 采集落库裕量
+function atChainStaleRender(){
+  const el = $('atChainStale');
+  if (!el) return;
+  const now = new Date();
+  const hm = now.getHours() * 60 + now.getMinutes();
+  const inFrameHours = (hm > 9 * 60 + 15 || (hm === 9 * 60 + 15 && now.getSeconds() >= 30)) && hm < 9 * 60 + 35;
+  const weekday = now.getDay() >= 1 && now.getDay() <= 5;   // 周末采集门控不建连，无帧属正常（法定假日无法前端判，误报以横幅文案指引 status 兑底）
+  const r = AT.live.data;
+  const cts = r && Number.isFinite(r.content_ts) ? r.content_ts : null;
+  const age = cts != null ? Date.now() / 1000 - cts : null;
+  const stale = atLiveIsToday() && weekday && inFrameHours && (age == null || age > AT_CHAIN_STALE_S);
+  if (!stale){ el.style.display = 'none'; el.innerHTML = ''; return; }
+  el.style.display = '';
+  el.innerHTML = '● 竞价序列滞留 ' + (age == null ? '未到帧' : Math.round(age) + 's')
+    + ' ——采集链 pid=8 无帧到流（查 :8002 status daban_refresh.chain_stale / 采集进程会话）'
+    + '；列表为末次到帧时的快照，非实时';
+}
 function atLiveIsToday(){
   const sel = kplSelDate();
   if (!sel) return true;

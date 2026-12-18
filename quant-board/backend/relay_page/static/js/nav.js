@@ -29,6 +29,11 @@ function setView(key){
   if (kplGroup.includes(main)){ kplViewEnter(); kplRenderMarketKpi(); kplFetchIndex(); }
   else if (main === 'lianban'){ lbEnter(); scEnter(); wlEnter(); }
   else kplViewLeave();
+  // 池页刷新（zt_counts 家数源）只随板块行情页进出：显示通道旗，进开离关；
+  // 采集侧 TTL 90s + 心跳自愈（下行），窗内仅作 pid8 链通道之上的显示附加，
+  // 不参与链竞争（滞留也不会压过竞价链）
+  if (main === 'kpl' && prevMain !== 'kpl') jpost(KPL_API + '/pool-view', {on: true}).catch(() => {});
+  if (prevMain === 'kpl' && main !== 'kpl') jpost(KPL_API + '/pool-view', {on: false}).catch(() => {});
   if (main === DABAN_PAGE) kplDabanEnter(KPL.dabanView || DABAN_DEFAULT_MODE);
   if (main === DABAN_PAGE) kplFitHeight('#tab-kplstock .kpl-layout');
   if (main === 'kpllhb') kplLhbEnter(); else kplLhbLeave();
@@ -39,6 +44,14 @@ function setView(key){
   if (main !== 'lianban' && SC.pollTimer){ clearInterval(SC.pollTimer); SC.pollTimer = null; }
   if (main !== 'lianban' && WL.pollTimer){ clearInterval(WL.pollTimer); WL.pollTimer = null; }
   if (main === 'kpllive') kplLiveEnter(); else kplLiveLeave();
+}
+
+// 池页心跳：板块行情页驻留期每 20s 续期（采集侧 TTL 90s；页关/崩溃停跳即过期自愈）；
+// 显示旗只决定显示通道，窗内不挤压 pid8 链通道
+if (!window.__poolViewHb){
+  window.__poolViewHb = setInterval(() => {
+    if (STATE.view === 'kpl') jpost(KPL_API + '/pool-view', {on: true}).catch(() => {});
+  }, 20000);
 }
 // 顶部日期变更/全局刷新 → 当前 KPL 页按顶部日期重载（force=true 时穿透在途防重）
 function kplGlobalDateRefresh(force){

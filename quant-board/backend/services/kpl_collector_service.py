@@ -592,13 +592,17 @@ class KplCollectorService:
             # （页数串键 → 周期数）；empty_frames=空帧计数（回包无任何有效条目）
             "cycle_pages": 0, "cycles": 0, "resp_pages_hist": {}, "empty_frames": 0}
         self._daban_last_refresh = 0.0   # 会话重建随 setup 初始 burst 重置（_session）
-        # 2026-12-03 用户裁决「收敛到 App 单页可见语义」：可见页=前端上报
-        # （set_daban_visible，TTL 内该 pid 按 3s 重请求）；无上报时竞价窗
-        # （09:00-09:35）pid=8 为无头消费者（竞价链 universe+密度依赖，§3.11）；
-        # 其余时段单帧轮转（每 3s 一页，App 一次只有一个页签在重请求的保守泛化）。
+        # 重请求目标选择（12-19 结构化修正，链通道+显示通道两段式）：
+        # 链通道=竞价窗（09:00-09:35）pid=8 全页每 tick 固定重请求（竞价链
+        # universe+密度依赖，§3.11；tick 丢失不可挽回），不参与显示优先级竞争；
+        # 显示通道=前端可见页上报（set_daban_visible，TTL 内）> 池页上报
+        # （set_pool_view，TTL 内自愈）> 窗外单帧轮转兑底；窗内显示附加帧帽封顶。
         self._daban_visible_pid: Optional[int] = None
         self._daban_visible_ts = 0.0
-        self._pool_view = False             # 板块行情页可见（zt_counts 源优先刷新）
+        self._pool_view = False             # 板块行情页可见（zt_counts 源显示附加）
+        self._pool_view_ts = 0.0            # 池页上报时刻（TTL 判定，set_pool_view 写）
+        self._chain_last_frame_at: Optional[float] = None   # 最近一帧 pid=8 应答到达时刻（断流观测原料）
+        self._chain_stale_state: Optional[bool] = None      # 断流跃迁态（None=未评估；窗外清回 None）
         self._daban_rotate_cursor = 0
         # 2026-11-20 §3.13：订阅面变更事件驱动 3001/3006 chunk 帧队列
         # （API 线程加锁入队、会话线程单写者发送；面不变不重发防跑步机）
@@ -862,11 +866,14 @@ class KplCollectorService:
 
     _PID8_REFRESH_INTERVAL_S = 3.0   # App BaseTimerTaskFragment 默认 3000ms 同款
     _DABAN_VISIBLE_TTL_S = 90.0      # 前端可见页上报有效期（30s 心跳+裕量）
+    _POOL_VIEW_TTL_S = 90.0          # 池页上报有效期（与可见页同款；前端 20s 心跳维持，停跳自愈）
+    _CHAIN_STALE_S = 15.0            # 竞价窗 pid=8 断流判定阈（App 3s 节奏×5）
+    _DISPLAY_LANE_CAP = 4            # 窗内显示附加帧帽（叠加在 pid=8 链通道之上，预算红线 10）
 
     def _in_auction_refresh_window(self, now: Optional[float] = None) -> bool:
-        """竞价重请求窗 [09:00,09:35) CST：pid=8 无头消费者窗（竞价链 universe
-        与竞价序列密度依赖 pid8 3s 重请求，§3.11；09:35 后若无前端可见上报
-        回落单帧轮转）。仅作用于重请求目标选择，非门控。"""
+        """竞价链通道窗 [09:00,09:35) CST：pid=8 链通道（全页固定重请求，
+        竞价链 universe 与竞价序列密度依赖，§3.11）；窗外 pid=8 仅随可见页/
+        轮转出现。作用于链通道开关，非门控。"""
         dt = datetime.datetime.fromtimestamp(
             now if now is not None else time.time(), tz=TZ_SHANGHAI)
         hm = dt.hour * 60 + dt.minute
@@ -886,48 +893,111 @@ class KplCollectorService:
         return self._daban_refresh_status()
 
     def set_pool_view(self, on: bool) -> Dict[str, Any]:
-        """板块行情页可见上报：pid1/pid2（涨停池/炸板池）提为 3s 重请求优先
-        （板块涨停家数 zt_counts 源，App「页可见才重请求」同语义）；页离开
-        显式上报关。2103 无周期推送，家数新鲜度=重请求节奏；不报则回落轮转。
-        预算不变（仍 1 帧/3s tick，池两页≈2-4 帧/轮）。"""
+        """板块行情页可见上报（显示通道）：pid1/pid2（涨停池/炸板池）提为重请求
+        优先（板块涨停家数 zt_counts 源，App「页可见才重请求」同语义）；TTL 内
+        有效，前端驻留期 20s 心跳续期，页关/崩溃停跳即过期自愈（与可见页上报
+        同款）；竞价窗内只作 pid=8 链通道之上的显示附加（帧帽 _DISPLAY_LANE_CAP），
+        不参与链竞争（见 _daban_refresh_targets）。status pool_view=TTL 判定后
+        有效态，滞留可观测。"""
         self._pool_view = bool(on)
-        self._daban_refresh_stats["pool_view"] = self._pool_view
+        self._pool_view_ts = time.time() if on else 0.0
         return self._daban_refresh_status()
 
-    def _daban_refresh_targets(self, now: float) -> List[Tuple[int, int]]:
-        """本 tick 应重请求的 (pid, page) 集合（2026-12-03 单页可见语义）。
+    def _pool_view_effective(self) -> bool:
+        """池页上报有效态（TTL 判定后；过期=失效，页关/崩溃自愈）。"""
+        return bool(self._pool_view) \
+            and (time.time() - self._pool_view_ts) <= self._POOL_VIEW_TTL_S
 
-        优先级：前端可见页（TTL 内）> 竞价窗 pid=8 > 单帧轮转。旧行为
-        （全部页签×动态页深每 3s 全量重发，强市日 12-40 帧/3s）随本裁决作废。
+    def _daban_refresh_targets(self, now: float) -> List[Tuple[int, int]]:
+        """本 tick 应重请求的 (pid, page) 集合（链通道+显示通道两段式）。
+
+        结构化根因修复（12-18 实证：显示优先旗压过 pid=8 致竞价序列断流
+        136s/266s，试盘个股列表冻结）：数据链义务与显示偏好分段，显示旗
+        不可能再挤压竞价链——
+        - 链通道（窗内必选）：竞价窗 [09:00,09:35) pid=8 全页每 tick 固定重
+          请求（竞价链 universe+密度依赖，§3.11；tick 丢失不可挽回）；
+        - 显示通道（可选叠加）：前端可见页上报（TTL 内）> 池页可见（TTL 内）
+          > 窗外单帧轮转兜底。窗内显示附加叠加在链通道之上，帧数
+          _DISPLAY_LANE_CAP 封顶（溢出 display_cap_drop_n 计数留痕，红线 10
+          不静默）；可见页=pid=8 时与链通道去重（同页集不重复发）。
+        窗内无显示页 → mode=chain（纯链通道）；窗外无显示页 → mode=rotate。
         """
         pages = {pid: list(range(self._daban_pid_pages(pid)))
                  for pid in self._daban_list_pids}
+        in_window = self._in_auction_refresh_window(now) and 8 in pages
+        chain = [(8, pg) for pg in pages[8]] if in_window else []
+        self._daban_refresh_stats["chain_frames_last"] = len(chain)
+        display: List[Tuple[int, int]] = []
         visible: Optional[int] = None
         if (self._daban_visible_pid is not None
                 and now - self._daban_visible_ts <= self._DABAN_VISIBLE_TTL_S
                 and self._daban_visible_pid in pages):
             visible = self._daban_visible_pid
-            self._daban_refresh_stats["mode"] = "visible"
-        elif self._pool_view and (1 in pages or 2 in pages):
-            # 板块行情页可见（用户裁决 2026-12-17）：涨停池/炸板池优先——
-            # zt_counts（板块涨停家数列）数据源，页数=两池页深和（面帽内）
-            self._daban_refresh_stats["mode"] = "pool"
-            return [(pid, pg) for pid in (1, 2) if pid in pages for pg in pages[pid]]
-        elif self._in_auction_refresh_window(now) and 8 in pages:
-            visible = 8
-            self._daban_refresh_stats["mode"] = "auction"
+            mode = "visible"
+            if not (in_window and visible == 8):
+                display = [(visible, pg) for pg in pages[visible]]
+                if in_window and len(display) > self._DISPLAY_LANE_CAP:
+                    # 窗内显示附加统一帧帽（可见页同样适用：深池页深可达
+                    # _daban_pool_pages_cap，无帽则链+可见可达 14 帧/3s）
+                    self._daban_refresh_stats["display_cap_drop_n"] = (
+                        self._daban_refresh_stats.get("display_cap_drop_n", 0)
+                        + len(display) - self._DISPLAY_LANE_CAP)
+                    display = display[:self._DISPLAY_LANE_CAP]
+        elif (self._pool_view
+                and (now - self._pool_view_ts) <= self._POOL_VIEW_TTL_S
+                and (1 in pages or 2 in pages)):
+            mode = "pool"
+            display = [(pid, pg) for pid in (1, 2) if pid in pages
+                       for pg in pages[pid]]
+            if in_window and len(display) > self._DISPLAY_LANE_CAP:
+                # 页级交错排序（同页码两池并列）后再截断：pid1 深池时 pid2
+                # 页仍入帽内，不整窗饥饿
+                display.sort(key=lambda t: (t[1], t[0]))
+                self._daban_refresh_stats["display_cap_drop_n"] = (
+                    self._daban_refresh_stats.get("display_cap_drop_n", 0)
+                    + len(display) - self._DISPLAY_LANE_CAP)
+                display = display[:self._DISPLAY_LANE_CAP]
+        elif in_window:
+            mode = "chain"
         else:
-            self._daban_refresh_stats["mode"] = "rotate"
-        if visible is not None:
-            self._daban_refresh_stats["visible_pid"] = visible
-            return [(visible, pg) for pg in pages[visible]]
-        self._daban_refresh_stats["visible_pid"] = None
-        flat = [(pid, pg) for pid in sorted(pages) for pg in pages[pid]]
-        if not flat:
-            return []
-        cur = self._daban_rotate_cursor % len(flat)
-        self._daban_rotate_cursor = (cur + 1) % len(flat)
-        return [flat[cur]]
+            mode = "rotate"
+            flat = [(pid, pg) for pid in sorted(pages) for pg in pages[pid]]
+            if flat:
+                cur = self._daban_rotate_cursor % len(flat)
+                self._daban_rotate_cursor = (cur + 1) % len(flat)
+                display = [flat[cur]]
+        self._daban_refresh_stats["mode"] = mode
+        self._daban_refresh_stats["visible_pid"] = visible
+        return chain + display
+
+    def _check_chain_stale(self, now: float) -> None:
+        """竞价窗 pid=8 断流跃迁观测（fail-visible，非门控）：窗内帧到达超阈
+        → chain_stale 事件；恢复 → chain_recover；窗外清回未评估。首评即滞留
+        也发（进程窗中段启动即断链不被静默）。"""
+        if not self._in_auction_refresh_window(now):
+            self._chain_stale_state = None
+            return
+        if 8 not in self._daban_list_pids:
+            # 页签集无 pid8（非默认配置）：链通道不存在，观测不适用（与
+            # targets「窗内不硬选」同口径，不假阳性）
+            self._chain_stale_state = None
+            return
+        last = self._chain_last_frame_at
+        stale = last is None or (now - last) > self._CHAIN_STALE_S
+        prev = self._chain_stale_state
+        self._chain_stale_state = stale
+        if prev is not None and prev == stale:
+            return
+        if prev is None and not stale:
+            return   # 首评健康静默（无先前滞留态可恢复，不发 chain_recover）
+        if stale:
+            self._emit(KplEvent(type="chain_stale", ts=time.time(),
+                                lane="daban_refresh",
+                                stale_s=(round(now - last, 1)
+                                         if last is not None else None)))
+        else:
+            self._emit(KplEvent(type="chain_recover", ts=time.time(),
+                                lane="daban_refresh"))
 
     def _daban_pid_pages(self, pid: int) -> int:
         """页深：pid=8 固定 _daban_list_pages；其余页签按缓存 maxSize 动态覆盖全池。
@@ -964,13 +1034,14 @@ class KplCollectorService:
         send 失败 fail-visible 后 fail-fast 上抛重连（ErrResp 1002 既有杀连链）。
         落库联动：2103 pid8 每帧即归档（既有钩子不变）。
 
-        订阅面语义（2026-12-03 用户裁决收敛到 App「单页可见」）：本 tick 目标
-        由 _daban_refresh_targets 决定——前端可见页（TTL 内）> 竞价窗 pid=8 >
-        单帧轮转（每 3s 一页）。帧形态与 setup 6d 完全同款（pkg 0x40 + ext
+        订阅面语义（12-19 链通道+显示通道两段式）：本 tick 目标由
+        _daban_refresh_targets 决定——窗内 pid=8 链通道必选（全页固定重请求，
+        显示旗不可挤压）+ 显示通道（可见页/池页，TTL 内；窗内帧帽封顶）>
+        窗外无显示页时单帧轮转。帧形态与 setup 6d 完全同款（pkg 0x40 + ext
         02 0837）；零节流（裁决 A）；send 失败 fail-visible 后 fail-fast 上抛
         重连（ErrResp 1002 既有杀连链）。落库联动：2103 每帧即归档（既有钩子
-        不变）。帧数观测（非门控）：轮转 1 帧/3s≈28.8k/日上限；可见页=其页深
-        ×1/3s（动态页深封顶）。注册表同 topic 重登记合并更新既有条目。
+        不变）。帧数观测（非门控）：窗内=pid8 页深+显示附加（封顶 4）；窗外=
+        显示页页深×1/3s 或轮转 1 帧/3s。注册表同 topic 重登记合并更新既有条目。
         """
         if not self._daban_refresh or not self._daban_subs:
             return
@@ -981,6 +1052,7 @@ class KplCollectorService:
             return
         self._daban_last_refresh = now
         self._close_refresh_cycle()
+        self._check_chain_stale(now)
         items = []
         for pid, page in self._daban_refresh_targets(now):
             req_pb = daban.build_daban_stock_list_req_pb(
@@ -1026,6 +1098,11 @@ class KplCollectorService:
                 "window_active": self._auction_window_active(),
                 "mode": st["mode"],
                 "visible_pid": st["visible_pid"],
+                "pool_view": self._pool_view_effective(),
+                "chain_frames_last": st.get("chain_frames_last", 0),
+                "display_cap_drop_n": st.get("display_cap_drop_n", 0),
+                "chain_last_frame_at": self._chain_last_frame_at,
+                "chain_stale": self._chain_stale_state,
                 "cycles": st["cycles"],
                 "cycle_open_pages": st["cycle_pages"],
                 "resp_pages_hist": dict(st["resp_pages_hist"]),
@@ -3960,6 +4037,9 @@ class KplCollectorService:
                 try:
                     pid = int(data.get("pid_type", 0))
                     idx = int(data.get("index", 0))
+                    if pid == 8:
+                        # 链通道帧到达时刻（断流跃迁观测原料，_check_chain_stale 消费）
+                        self._chain_last_frame_at = time.time()
                     # 越界页淘汰：池收缩（新帧 maxSize 变小）时，旧代高序页留在缓存
                     # 会与当前代页拼成假完整 burst，把已掉出成员当在池（空帧抑制
                     # 在淘汰之后判定，不阻断淘汰）。

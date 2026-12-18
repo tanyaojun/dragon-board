@@ -219,11 +219,211 @@ def test_visible_pid_report(svc, out_window):
     assert svc._daban_refresh_status()["visible_pid"] is None
 
 
+def test_chain_lane_only_in_window(svc, in_window):
+    """窗内无显示旗 → mode=chain：pid=8 链通道全页固定重请求（数据链义务，
+    不随显示旗缺席而缺席——12-18 断流根因的结构化消除）。"""
+    sock = FakeSock()
+    svc._daban_last_refresh = 1000.0
+    svc._drain_daban_refresh(sock, _seq(), now=1003.0)
+    st = svc._daban_refresh_status()
+    assert st["mode"] == "chain" and st["visible_pid"] is None
+    assert len(sock.frames) == 7 and st["chain_frames_last"] == 7
+
+
+def test_chain_lane_fixed_with_pool_display(svc, in_window):
+    """窗内池页上报（TTL 内）→ 链通道 7 页不变 + 池页作显示附加叠加；
+    显示旗存在与否不改变链通道帧数（结构化根因消除的钉子）。"""
+    svc.set_pool_view(True)   # ts=真实钟，now=1003 → 差值为负，TTL 内新鲜
+    sock = FakeSock()
+    svc._daban_last_refresh = 1000.0
+    svc._drain_daban_refresh(sock, _seq(), now=1003.0)
+    st = svc._daban_refresh_status()
+    assert st["mode"] == "pool" and st["chain_frames_last"] == 7
+    assert len(sock.frames) == 9, "pid8 7 页链通道 + pid1/pid2 各 1 页显示附加"
+    for fr, idx in zip(sock.frames[:7], [i * 30 for i in range(7)]):
+        assert fr[15:] == daban.build_daban_stock_list_req_pb(8, index=idx, count=30), \
+            "链通道帧序与形态不随显示旗变化"
+    assert sock.frames[7][15:] == daban.build_daban_stock_list_req_pb(1, index=0, count=30)
+    assert sock.frames[8][15:] == daban.build_daban_stock_list_req_pb(2, index=0, count=30)
+
+
+def test_chain_lane_fixed_with_visible_display(svc, in_window):
+    """窗内可见页上报 pid≠8 → 链通道照发 + 可见页作显示附加。"""
+    svc.set_daban_visible(1)
+    svc._daban_visible_ts = 1000.0
+    sock = FakeSock()
+    svc._daban_last_refresh = 1000.0
+    svc._drain_daban_refresh(sock, _seq(), now=1003.0)
+    st = svc._daban_refresh_status()
+    assert st["mode"] == "visible" and st["visible_pid"] == 1
+    assert len(sock.frames) == 8, "pid8 7 页链通道 + pid1 1 页显示附加"
+
+
+def test_visible_pid8_dedup_with_chain(svc, in_window):
+    """窗内可见页=pid8 → 与链通道同页集去重，不重复发（7 页不翻倍）。"""
+    svc.set_daban_visible(8)
+    svc._daban_visible_ts = 1000.0
+    sock = FakeSock()
+    svc._daban_last_refresh = 1000.0
+    svc._drain_daban_refresh(sock, _seq(), now=1003.0)
+    st = svc._daban_refresh_status()
+    assert st["mode"] == "visible" and st["visible_pid"] == 8
+    assert len(sock.frames) == 7, "链通道已覆盖可见页，去重不重发"
+
+
+def test_display_lane_capped_in_window(svc, in_window):
+    """窗内显示附加帧帽 _DISPLAY_LANE_CAP=4：池页超帽截断，溢出
+    display_cap_drop_n 计数留痕（红线 10 不静默）；链通道 7 页不受影响。"""
+    svc._daban_lists[1] = {i: {"max_size": 200, "items": []} for i in range(7)}
+    svc.set_pool_view(True)
+    sock = FakeSock()
+    svc._daban_last_refresh = 1000.0
+    svc._drain_daban_refresh(sock, _seq(), now=1003.0)
+    st = svc._daban_refresh_status()
+    assert st["chain_frames_last"] == 7, "链通道不受显示帧帽影响"
+    assert len(sock.frames) == 11, "7 链页 + 显示附加恰 4 帧（候选 8 页截断）"
+    assert st["display_cap_drop_n"] == 4
+
+
+def test_pool_ttl_expiry_self_heals(svc, in_window):
+    """池页上报 TTL 过期（页关/崩溃停跳）→ 显示通道消失，链通道照常；
+    窗外同态回落轮转（滞留旗自愈，不永久占通道）。"""
+    svc.set_pool_view(True)
+    svc._pool_view_ts = 0.0   # now=1003 → 1003s > 90s TTL → 过期
+    sock = FakeSock()
+    svc._daban_last_refresh = 1000.0
+    svc._drain_daban_refresh(sock, _seq(), now=1003.0)
+    st = svc._daban_refresh_status()
+    assert st["mode"] == "chain" and st["pool_view"] is False
+    assert len(sock.frames) == 7, "过期旗不再占显示通道，链通道不受任何影响"
+    sock2 = FakeSock()
+    svc._in_auction_refresh_window = lambda self, now=None: False   # 窗外同旗
+    svc._daban_last_refresh = 2000.0
+    svc._drain_daban_refresh(sock2, _seq(), now=2003.0)
+    assert svc._daban_refresh_status()["mode"] == "rotate"
+
+
+def test_pool_view_priority_out_of_window(svc, out_window):
+    """窗外（新鲜上报）：板块行情页 → pid1/pid2 全页重请求（显示通道）。"""
+    svc.set_pool_view(True)
+    sock = FakeSock()
+    svc._daban_last_refresh = 1000.0
+    svc._drain_daban_refresh(sock, _seq(), now=1003.0)
+    st = svc._daban_refresh_status()
+    assert st["mode"] == "pool"
+    assert len(sock.frames) == 2, "pid1+pid2 各 1 页（maxSize 缓存 0 → 动态页深 1）"
+
+
+def test_pool_view_off_back_to_rotate(svc, out_window):
+    """池页显式上报关（页离开）→ 回落单帧轮转。"""
+    svc.set_pool_view(True)
+    svc.set_pool_view(False)
+    sock = FakeSock()
+    svc._drain_daban_refresh(sock, _seq(), now=1000.0)
+    assert svc._daban_refresh_status()["mode"] == "rotate"
+    assert len(sock.frames) == 1
+
+
+def test_visible_report_wins_over_pool(svc, out_window):
+    """显示通道内：可见页上报（TTL 内）> 池页可见。"""
+    svc.set_pool_view(True)
+    svc.set_daban_visible(8)
+    svc._daban_visible_ts = 1000.0
+    sock = FakeSock()
+    svc._drain_daban_refresh(sock, _seq(), now=1000.0)
+    st = svc._daban_refresh_status()
+    assert st["mode"] == "visible" and st["visible_pid"] == 8
+
+
+def test_chain_stale_transition_events(svc, in_window):
+    """断流跃迁观测：窗内帧到达超阈 → chain_stale 事件（首评即滞留也发，
+    窗中段启动断链不被静默）；帧恢复 → chain_recover。"""
+    svc._chain_last_frame_at = 985.0
+    sock = FakeSock()
+    svc._daban_last_refresh = 1000.0
+    svc._drain_daban_refresh(sock, _seq(), now=1003.0)   # 18s > 15s 阈
+    assert svc._chain_stale_state is True
+    assert any(e.get("type") == "chain_stale" and e.get("lane") == "daban_refresh"
+               and e.get("stale_s") == 18.0 for e in svc._history)
+    svc._chain_last_frame_at = 1004.5   # 帧到达
+    svc._drain_daban_refresh(sock, _seq(), now=1006.0)
+    assert svc._chain_stale_state is False
+    assert any(e.get("type") == "chain_recover" and e.get("lane") == "daban_refresh"
+               for e in svc._history)
+
+
+def test_chain_stale_silent_when_fresh(svc, in_window):
+    """窗内帧新鲜（≤15s）→ 无事件，状态 False。"""
+    svc._chain_last_frame_at = 1001.0
+    svc._drain_daban_refresh(FakeSock(), _seq(), now=1003.0)
+    assert svc._chain_stale_state is False
+    assert not any(e.get("type") in ("chain_stale", "chain_recover")
+                   for e in svc._history)
+
+
+def test_chain_stale_state_cleared_out_of_window(svc, out_window):
+    """窗外断流态清回未评估（不残留昨日窗内态）。"""
+    svc._chain_stale_state = True
+    svc._drain_daban_refresh(FakeSock(), _seq(), now=1000.0)
+    assert svc._chain_stale_state is None
+
+
+def test_pid8_frame_timestamp_recorded(svc, in_window, monkeypatch):
+    """pid=8 应答到达 → _chain_last_frame_at 写入（断流观测原料）。"""
+    assert svc._chain_last_frame_at is None
+    _feed_daban_page(svc, monkeypatch, items=[{"stock_id": "300001", "name": "a"}])
+    assert svc._chain_last_frame_at is not None
+
+
+def test_visible_display_capped_in_window(svc, in_window):
+    """窗内可见页显示附加同样帧帽：深池页深可达 7，无帽则链+可见可达
+    14 帧/3s（P1-1：帽与计数适用于全部窗内显示附加，非池页专属）。"""
+    svc._daban_lists[1] = {i: {"max_size": 200, "items": []} for i in range(7)}
+    svc.set_daban_visible(1)
+    svc._daban_visible_ts = 1000.0
+    sock = FakeSock()
+    svc._daban_last_refresh = 1000.0
+    svc._drain_daban_refresh(sock, _seq(), now=1003.0)
+    st = svc._daban_refresh_status()
+    assert st["mode"] == "visible" and st["chain_frames_last"] == 7
+    assert len(sock.frames) == 11, "7 链页 + 可见页附加恰 4 帧（7 页候选截断）"
+    assert st["display_cap_drop_n"] == 3
+
+
+def test_pool_display_interleaved_cap_keeps_pid2(svc, in_window):
+    """池页截断前按页级交错排序（同页码两池并列）：pid1 深池时 pid2 页仍
+    入帽内，不整窗饥饿（P2-1）。"""
+    svc._daban_lists[1] = {i: {"max_size": 200, "items": []} for i in range(7)}
+    svc.set_pool_view(True)
+    sock = FakeSock()
+    svc._daban_last_refresh = 1000.0
+    svc._drain_daban_refresh(sock, _seq(), now=1003.0)
+    assert len(sock.frames) == 11
+    # 显示附加 4 帧：交错后 = (1,p0),(2,p0),(1,p1),(1,p2) —— pid2 不缺席
+    reqs = [daban.build_daban_stock_list_req_pb(pid, index=pg * 30, count=30)
+            for pid, pg in [(1, 0), (2, 0), (1, 1), (1, 2)]]
+    assert [fr[15:] for fr in sock.frames[7:]] == reqs, "帽内帧序=页级交错排序"
+
+
+def test_chain_stale_skipped_when_no_pid8_face(monkeypatch):
+    """页签集无 pid8（非默认配置）：链通道不存在，断流观测不适用不发事件
+    （P2-3：与 targets「窗内不硬选」同口径）。"""
+    s = K(Codec(), pid8_refresh=True, daban_list_pids=(1, 2, 3))
+    monkeypatch.setattr(K, "_in_auction_refresh_window", lambda self, now=None: True)
+    sock = FakeSock()
+    s._drain_daban_refresh(sock, _seq(), now=1000.0)
+    assert s._chain_stale_state is None
+    assert not any(e.get("type") in ("chain_stale", "chain_recover")
+                   for e in s._history)
+
+
 def test_status_exposes_lane(svc):
     st = svc.status()["daban_refresh"]
     assert set(st.keys()) == {"enabled", "frames_sent", "last_ts",
                               "send_drops", "window_active", "pages_by_pid",
-                              "mode", "visible_pid",
+                              "mode", "visible_pid", "pool_view",
+                              "chain_frames_last", "display_cap_drop_n",
+                              "chain_last_frame_at", "chain_stale",
                               "cycles", "cycle_open_pages", "resp_pages_hist",
                               "empty_frames"}
     assert st["enabled"] is True

@@ -110,7 +110,7 @@ async def zt_counts() -> JSONResponse:
 
 @router.post("/pool-view")
 async def pool_view(request: Request) -> JSONResponse:
-    """板块行情页可见上报（pid1/pid2 池页优先刷新）：透传 :8002。"""
+    """板块行情页可见上报（显示通道旗，TTL 自愈）：透传 :8002。"""
     try:
         body = await request.json()
     except Exception:

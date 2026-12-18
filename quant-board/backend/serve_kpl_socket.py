@@ -443,9 +443,11 @@ async def daban_visible(request: Request) -> JSONResponse:
 
 @app.post("/api/kpl/pool-view")
 async def pool_view(request: Request) -> JSONResponse:
-    """板块行情页可见上报：pid1/pid2 池页提为 3s 重请求优先（板块涨停家数源）。
+    """板块行情页可见上报（显示通道旗）：池页（pid1/pid2 zt_counts 家数源）
+    提为重请求优先，TTL 内有效（前端驻留期 20s 心跳续期，停跳自愈）；
+    竞价窗内仅作 pid=8 链通道之上的显示附加（帧帽封顶），不参与链竞争。
 
-    body: {"on": bool}；离开板块行情页显式上报 false。"""
+    body: {"on": bool}；进/离板块行情页由前端 scoped 上报。"""
     try:
         body = await request.json()
     except Exception:
