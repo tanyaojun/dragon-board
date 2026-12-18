@@ -270,8 +270,8 @@ async function kplFetchBreadthHist(date){
 
 // jj_percent=09:25 开盘涨幅终值权威（撮合后冻结快照）
 // circulated_value 流通值≠bid 通道 real_float，禁止跨源派生
-// 10≤v≤30 且竞价成交额>2000万 红
-// 全程在池（end_time=09:25:00）黄；其他黑
+// 成交消耗率/剩余封单读接口字段 consume_pct/residual_queue（与龙头读口同实现）
+// 剩余封单占实际流通≥1% 红；全程在池（end_time=09:25:00）黄；其他黑
 // 「只看MBL在池」默认关；竞价成交额>3000万/最终额>2000万筛选默认关
 const AT = {doc: null, dates: [], nameMiss: 0, boardMiss: 0, boardMeta: null, unmapped: [], rootMeta: null,
             nodesRows: {}, nodesFb: null, auctionRows: {}, auctionState: null, auctionDegraded: null,
@@ -634,26 +634,25 @@ function atRenderBoardFilter(){
   atDDMount('board', 'atBoardDD', '板块', opts, AT.boardSel, false);
 }
 function atAccBandOf(r){
-  const a = (atNum(r.jj_amount) != null && atNum(r.max_amount) > 0)
-    ? atNum(r.jj_amount) / atNum(r.max_amount) * 100 : null;
-  return a == null ? 'na' : a < 10 ? 'lt10' : a < 30 ? '10_30' : a < 60 ? '30_60' : 'ge60';
+  const a = atNum(r.consume_pct);
+  return a == null ? 'na' : a < 20 ? 'lt20' : a < 50 ? '20_50' : a < 80 ? '50_80' : 'ge80';
 }
 function atOpenBandOf(r){
   const v = atNum(r.pct0925);
   return v == null ? 'na' : v < 0 ? 'lt0' : v < 3 ? '0_3' : v < 6 ? '3_6' : v < 9 ? '6_9' : 'ge9';
 }
 function atRenderAccFilter(){
-  const cnt = {lt10: 0, '10_30': 0, '30_60': 0, ge60: 0, na: 0};
+  const cnt = {lt20: 0, '20_50': 0, '50_80': 0, ge80: 0, na: 0};
   for (const r of atRows()) cnt[atAccBandOf(r)]++;
   const opts = [
-    {v: 'lt10', label: '<10%', cnt: cnt.lt10},
-    {v: '10_30', label: '10%~30%', cnt: cnt['10_30']},
-    {v: '30_60', label: '30%~60%', cnt: cnt['30_60']},
-    {v: 'ge60', label: '>60%', cnt: cnt.ge60},
+    {v: 'lt20', label: '<20%', cnt: cnt.lt20},
+    {v: '20_50', label: '20%~50%', cnt: cnt['20_50']},
+    {v: '50_80', label: '50%~80%', cnt: cnt['50_80']},
+    {v: 'ge80', label: '≥80%', cnt: cnt.ge80},
     {v: 'na', label: '无数据', cnt: cnt.na},
   ];
-  const tip = '承接度＝竞价成交额÷峰值额×100%；无数据＝成交额或峰值额缺失，仅出现在「无数据」档';
-  atDDMount('acc', 'atAccDD', '承接度', opts.map(o => ({...o, title: tip})), AT.accBands, false);
+  const tip = '成交消耗率＝竞价成交额÷撮合时涨停委买额×100%；无数据＝撮合时涨停委买额或竞价成交额缺失，仅出现在「无数据」档';
+  atDDMount('acc', 'atAccDD', '成交消耗率', opts.map(o => ({...o, title: tip})), AT.accBands, false);
 }
 function atRenderOpenFilter(){
   const cnt = {lt0: 0, '0_3': 0, '3_6': 0, '6_9': 0, ge9: 0, na: 0};
@@ -689,7 +688,7 @@ function atRenderSrcFilter(){
   const vals = Object.keys(cnt).sort((a, b) => (order.indexOf(a) + 99) - (order.indexOf(b) + 99) || a.localeCompare(b, 'zh'));
   if (AT.srcSel.length) AT.srcSel = AT.srcSel.filter(v => vals.includes(v));   // 换日后已无该来源时剔除
   const opts = vals.map(v => ({v, label: v === '--' ? '--（无来源）' : (AT_SRC_CN[v] || v), cnt: cnt[v] || 0,
-                              title: '竞价龙头选股源命中（播＝09:15 竞价看龙头直播推送；手动＝已勾选；机＝盘前机会早知道文章；明＝KPL 热点话题「明天炒什么」；首＝昨日涨停首板）'}));
+                              title: '竞价龙头选股源命中（播＝09:15 竞价看龙头直播推送；手动＝已勾选；机＝盘前机会早知道文章；明＝KPL 热点话题「明天炒什么」；首＝昨日涨停首板；连＝昨日连板）'}));
   atDDMount('src', 'atSrcDD', '来源', opts, AT.srcSel, false);
 }
 // 来源徽章显示精简映射：筛选值/后端芯片保持注册表徽章原文案（语料与读口不变），仅展示层缩短
@@ -707,7 +706,7 @@ function atClearFilters(){
 }
 function atAcceptCls(v, r){
   if (v == null) return '';
-  if (v >= 10 && v <= 30 && r.jjAmtN != null && r.jjAmtN > 20000000) return 'kpl-up';
+  if (atNum(r.residual_float_pct) >= 1) return 'kpl-up';
   if (atMblInPool(r)) return 'at-accept-inpool';
   return '';
 }
@@ -955,8 +954,9 @@ function atRender(){
     return {...r, jjPctN: atNum(r.jj_percent), jjTurN: atNum(r.jj_turnover),
             boardStr: (AT.codeBoards[r.code6] || []).join('·'),
             jjAmtN: atNum(r.jj_amount), priceN: atNum(r.price),
-            acceptN: (atNum(r.jj_amount) != null && atNum(r.max_amount) > 0)
-              ? atNum(r.jj_amount) / atNum(r.max_amount) * 100 : null,
+            acceptN: atNum(r.consume_pct),
+            residualN: atNum(r.residual_queue),
+            residualFloatPctN: atNum(r.residual_float_pct),
             aucPctN: atNum(r.pct0915),
             openPctN: atNum(r.pct0925), openPrN: atNum(r.p0925),
             openSrc: r.open0925Src,
@@ -1010,7 +1010,8 @@ function atRender(){
     + lbThSort('开盘涨幅', 'openPctN', AT.stockSort, 'atStockSortBy')
     + lbThSort('竞价换手', 'jjTurN', AT.stockSort, 'atStockSortBy')
     + lbThSort('竞价成交额', 'jjAmtN', AT.stockSort, 'atStockSortBy')
-    + lbThSort('承接度', 'acceptN', AT.stockSort, 'atStockSortBy', '承接度＝竞价成交额÷峰值额×100%；无数据显 --。色档：10-30 且竞价成交额>2000万 红／全程在池至 09:25 撮合黄／其他黑。')
+    + lbThSort('成交消耗率', 'acceptN', AT.stockSort, 'atStockSortBy', '成交消耗率＝竞价成交额÷撮合时涨停委买额×100%；无数据显 --。色档：剩余封单占实际流通≥1% 红／全程在池至 09:25 撮合黄／其他黑。')
+    + lbThSort('剩余封单', 'residualN', AT.stockSort, 'atStockSortBy', '剩余封单＝撮合时涨停委买额−竞价成交额（元）；括号内为占实际流通比。')
     + lbThSort('试盘开始', 'start', AT.stockSort, 'atStockSortBy')
     + lbThSort('试盘结束', 'end', AT.stockSort, 'atStockSortBy')
     + lbThSort('首开额', 'firstN', AT.stockSort, 'atStockSortBy')
@@ -1022,7 +1023,7 @@ function atRender(){
     + lbThSort('昨涨幅', 'prePctN', AT.stockSort, 'atStockSortBy')
     + lbThSort('流通值', 'floatN', AT.stockSort, 'atStockSortBy')
     + lbThSort('KPL题材', 'bk', AT.stockSort, 'atStockSortBy')
-    + '<th title="竞价龙头选股源命中（播＝09:15 竞价看龙头直播推送；手动＝已勾选；机＝盘前机会早知道文章；明＝KPL 热点话题「明天炒什么」；首＝昨日涨停首板）">来源</th>'
+    + '<th title="竞价龙头选股源命中（播＝09:15 竞价看龙头直播推送；手动＝已勾选；机＝盘前机会早知道文章；明＝KPL 热点话题「明天炒什么」；首＝昨日涨停首板；连＝昨日连板）">来源</th>'
     + '</tr></thead><tbody>';
   const pickDiff = atPicksDiff();
   const pickBar = $('atPickBar');
@@ -1038,7 +1039,7 @@ function atRender(){
       : '名称无数据。';
     const picked = !!(AT.picks || {})[r.code6];
     const chips = (AT.sourceChips || {})[r.code6] || [];
-    const chipCls = { '手动': 'b-purple', '直播': 'b-blue', '机会': 'b-amber', '明': 'b-teal', '首': 'b-orange' };
+    const chipCls = { '手动': 'b-purple', '直播': 'b-blue', '机会': 'b-amber', '明': 'b-teal', '首': 'b-orange', '连': 'b-red' };
     const chipHtml = chips.length
       ? chips.map(b => `<span class="badge ${chipCls[b] || 'b-gray'}">${esc(AT_SRC_CN[b] || b)}</span>`).join(' ')
       : '<span style="color:var(--muted2)">--</span>';
@@ -1051,7 +1052,8 @@ function atRender(){
       + `<td class="kpl-uni ${kcls(r.openPctN)}" title="${atOpenTip(r)}">${atPct(r.openPctN)}${r.openSrc === 'tencent_live' || r.openSrc === 'series_last' ? '*' : ''}</td>`
       + `<td class="kpl-uni" title="${atDerived ? '竞价换手＝09:25 撮合成交量占流通股本比例；无撮合公布时按成交额÷流通市值估算' : '竞价换手＝试盘结束时点的撮合换手率'}">${atPct(r.jjTurN)}</td>`
       + `<td class="kpl-uni" title="${atDerived ? '竞价成交额＝09:25 撮合成交金额；掉池股为掉池前最后观测值' : '竞价成交额＝试盘结束时点的撮合成交金额'}">${r.jjAmtN != null ? kfmtAmt(r.jjAmtN) : '--'}</td>`
-      + `<td class="kpl-uni ${r.acceptCls}" title="承接度＝竞价成交额÷峰值额×100%（峰值额＝竞价期间委买金额最高值）；无数据显 --，可超 100%。色档：10-30 且竞价成交额>2000万 红；全程在池至 09:25 撮合黄；其他黑。">${atPct(r.acceptN)}</td>`
+      + `<td class="kpl-uni ${r.acceptCls}" title="成交消耗率＝竞价成交额÷撮合时涨停委买额×100%（撮合时涨停委买额取试盘结束前最后一帧）；无数据显 --，可超 100%。色档：剩余封单占实际流通≥1% 红；全程在池至 09:25 撮合黄；其他黑。">${atPct(r.acceptN)}</td>`
+      + `<td class="kpl-uni" title="剩余封单＝撮合时涨停委买额−竞价成交额（元）；括号内为占实际流通比">${r.residualN != null ? kfmtAmt(r.residualN) + (r.residualFloatPctN != null ? '（' + r.residualFloatPctN.toFixed(2) + '%）' : '') : '--'}</td>`
       + `<td class="kpl-uni"${atDerived ? ' title="试盘开始＝首次观测到试盘单的时间"' : ''}>${esc(String(r.start_time || '--'))}</td>`
       + `<td class="kpl-uni"${atDerived ? ' title="试盘结束＝最后观测到试盘单的时间（09:25 为在池至撮合）"' : ''}>${esc(String(r.end_time || '--'))}</td>`
       + `<td class="kpl-uni" title="${esc(amtTip('firstN'))}">${r.firstN != null ? kfmtAmt(r.firstN) : '--'}</td>`

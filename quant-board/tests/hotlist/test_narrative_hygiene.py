@@ -576,6 +576,88 @@ def test_hygiene_auction_leader_vA1_lines():
     _assert_clean(sec, "build_auction_sector_narrative")
 
 
+def test_hygiene_auction_absorb_and_sector_follow_lines():
+    """竞价承接行/板块竞价跟风行接入 §1.2-8 强制黑名单回归；行序=竞价行之后、
+    昨日结构行之前（先承接后跟风）。"""
+    from backend.analysis.hotlist import auction_leader_ammo as AL
+    _assert_clean(AL.auction_absorb_line(
+        {"jj_amount": 2.047e7, "last_amount": 5.28e8, "circulated_value": 1.8e9,
+         "amt0920": 6.5e7, "end_time": "09:25:00"}), "auction_absorb_line")
+    _assert_clean(AL.auction_absorb_line(
+        {"jj_amount": 2e6, "last_amount": 4.22e7, "end_time": "09:21:43"}),
+        "auction_absorb_line(离池)")
+    _assert_clean(AL.auction_absorb_line(
+        {"jj_amount": 2e6, "last_amount": 1e7, "end_time": "09:25:00"}),
+        "auction_absorb_line(流通缺)")
+    _assert_absent(AL.auction_absorb_line({"end_time": "09:25:00"}),
+                   "auction_absorb_line(委买额+成交额双缺)")
+    _assert_absent(AL.auction_absorb_line(None), "auction_absorb_line(缺行)")
+    _assert_clean(AL.auction_sector_follow_line(
+        {"follow_n": 3, "state": "counted",
+         "follow": [("600003", 5.2), ("600004", 5.1), ("600002", 5.0)]}),
+        "auction_sector_follow_line")
+    _assert_clean(AL.auction_sector_follow_line(
+        {"follow_n": 4, "state": "counted",
+         "follow": [("600003", 5.2), ("600004", 5.1), ("600002", 5.0),
+                    ("600008", 5.0)]}),
+        "auction_sector_follow_line(多于3只)")
+    _assert_clean(AL.auction_sector_follow_line(
+        {"follow_n": 0, "follow": [], "state": "counted"}),
+        "auction_sector_follow_line(0只)")
+    _assert_clean(AL.auction_sector_follow_line(
+        {"follow_n": None, "follow": [], "state": "no_board"}),
+        "auction_sector_follow_line(无板块归属)")
+    _assert_absent(AL.auction_sector_follow_line(
+        {"follow_n": None, "follow": [], "state": "missing"}),
+        "auction_sector_follow_line(missing)")
+    _assert_absent(AL.auction_sector_follow_line(None),
+                   "auction_sector_follow_line(缺载荷)")
+    _sb = {"poolN": 61, "nearN": 0, "strongN": 8, "amtRank": 3}
+    _assert_clean(AL.auction_sector_follow_line(
+        {"follow_n": 2, "state": "counted",
+         "follow": [("600100", 10.0), ("600101", 9.9)]}, _sb),
+        "auction_sector_follow_line(宽度全段)")
+    _assert_clean(AL.auction_sector_follow_line(
+        {"follow_n": 0, "follow": [], "state": "counted"},
+        {"poolN": 61, "nearN": None, "strongN": None, "amtRank": None}),
+        "auction_sector_follow_line(0只+部分宽度段)")
+    _assert_clean(AL.auction_sector_follow_line(
+        {"follow_n": 1, "state": "counted", "follow": [("600100", 10.0)]},
+        {"poolN": 1, "nearN": None, "strongN": None, "amtRank": 1}),
+        "auction_sector_follow_line(单板宽度)")
+    _wide = AL.auction_sector_follow_line(
+        {"follow_n": 2, "state": "counted",
+         "follow": [("600100", 10.0), ("600101", 9.9)]}, _sb)
+    assert "板内试盘 61 只、板内涨停价开盘 0 只、" \
+           "峰值额不低于 2000 万 8 只、本股竞价成交额板内第 3" in _wide
+    # 宽度载荷缺席/形状不合法 → 行与原版一致（宽度段不出，各段缺席不占位）
+    assert AL.auction_sector_follow_line(
+        {"follow_n": 0, "follow": [], "state": "counted"}, None) == \
+        "板块竞价跟风：同板块撮合涨幅不低于限制一半 0 只。"
+    assert AL.auction_sector_follow_line(
+        {"follow_n": 0, "follow": [], "state": "counted"}, "bad") == \
+        "板块竞价跟风：同板块撮合涨幅不低于限制一半 0 只。"
+    absorb = AL.auction_absorb_line(
+        {"jj_amount": 2e6, "last_amount": 1e7, "circulated_value": 5e8,
+         "end_time": "09:25:00"})
+    follow = AL.auction_sector_follow_line({"follow_n": 0, "follow": [],
+                                            "state": "counted"})
+    narr = AL.build_auction_leader_narrative(
+        date="2026-12-18", prev_date="2026-12-17", leader_name="中重科技",
+        leader_code="603135", board="机器人", push_line=None,
+        bid_line="竞价（09:25 匹配价）：中重科技 竞价涨幅 +4.78%",
+        absorb_line=absorb, sector_follow_line=follow,
+        structure="昨日（2026-12-17）结构：连板 2 板，昨日封板",
+        evidence_block="题材证据块：测试")
+    _assert_clean(narr, "build_auction_leader_narrative(承接+跟风)")
+    lines = narr.split("\n")
+    i_bid = lines.index("竞价（09:25 匹配价）：中重科技 竞价涨幅 +4.78%")
+    i_absorb = lines.index(absorb)
+    i_follow = lines.index(follow)
+    i_struct = lines.index("昨日（2026-12-17）结构：连板 2 板，昨日封板")
+    assert i_bid < i_absorb < i_follow < i_struct
+
+
 def test_hygiene_board_belong_push_concept_suffix():
     """2026-11-13 裁决：板块归属=韭研板块名 + 推送概念事实并列（非开发注释）。"""
     from backend.analysis.hotlist import auction_leader_ammo as AL
@@ -942,11 +1024,18 @@ def test_hygiene_auction_struct_anchor_line():
         structure_line="昨日（2026-12-03）结构：昨日封板",
         gene_line="涨停基因：涨停5次", popularity_rank_line="热度排名：28/5575"))
     _assert_clean(l3, "auction_struct_anchor_line(L3)")
-    assert l3.startswith("结构锚档：L3 中；")
+    assert l3.startswith("结构锚档：L3 低；"), "低位 L1–L3 同属低档且不带括注"
     l4 = AL.auction_struct_anchor_line(AL.struct_anchor(
         code="600120", matched_pct=9.0, first_pct=12.5,
         matched_src="tencent_open"))
     _assert_clean(l4, "auction_struct_anchor_line(L4)")
+    l5 = AL.auction_struct_anchor_line(AL.struct_anchor(
+        code="600120", matched_pct=9.9, first_pct=9.95, matched_src="mbl_terminal",
+        trial_row={"start_time": "09:15:00", "end_time": "09:25:00",
+                   "jj_amount": 1e6, "last_amount": 1e7, "amt0920": 2e6,
+                   "circulated_value": 5e8}))
+    _assert_clean(l5, "auction_struct_anchor_line(封单不稳)")
+    assert l5.startswith("结构锚档：L4 高（涨停价开盘、承接厚、封单不稳）；")
     # 档位缺席（撮合涨幅缺席/限制不可得）→ 整行缺席
     _assert_absent(AL.auction_struct_anchor_line(None),
                    "auction_struct_anchor_line(缺席)")

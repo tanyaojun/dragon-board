@@ -50,9 +50,11 @@ from backend.analysis.hotlist.auction_leader_ammo import (
     auction_base_rate_line,
     auction_bid_line,
     auction_board_structure_line,
+    auction_absorb_line,
     auction_opportunity_line,
     auction_push_line,
     auction_limit_line,
+    auction_sector_follow_line,
     auction_structure_line,
     auction_struct_anchor_line,
     auction_trial_line,
@@ -60,6 +62,9 @@ from backend.analysis.hotlist.auction_leader_ammo import (
     auction_theme_library_line,
     build_auction_leader_narrative,
     build_auction_sector_narrative,
+    price_limit_pct,
+    sector_breadth,
+    sector_follow_count,
     struct_anchor,
     terminal_match_view,
     seal_anchor_gap,
@@ -191,7 +196,11 @@ def _trial_peer_payloads(db: Any, date: str, trial_rows: dict, rows: list[dict],
 
     板归属 = board_attribution 多归属（韭研粗桶单源）；排位池 = 当日全试盘行
     （撮合涨幅 pct0925 / 竞价成交额 jj_amount 各自独立降序序位，并列取最小）；
-    缺值行不计入池（缺位披露，不烘 0）。rows 中无试盘行的 code 不产载荷。"""
+    缺值行不计入池（缺位披露，不烘 0）。rows 中无试盘行的 code 不产载荷。
+    同板跟风家数载荷（followN/followState/sectorFollow）= sector_follow_count
+    产物：state 三态 counted（follow_n 可为 0，真 0 是事实）/ no_board（无板块
+    归属）/ missing（无可数撮合涨幅），前两态之外不伪装 0。板块宽度四读数
+    （sectorBreadth）= sector_breadth 产物（并集口径，披露用，不进判档）。"""
     from backend.services.jev.jiuyan_board import board_attribution, membership_boards
     if not trial_rows or not rows:
         return {}
@@ -199,11 +208,20 @@ def _trial_peer_payloads(db: Any, date: str, trial_rows: dict, rows: list[dict],
     pct_pool: dict[str, list[float]] = {}
     amt_pool: dict[str, list[float]] = {}
     member_n: dict[str, int] = {}
+    boards_of: dict[str, list[str]] = {}
+    open_pcts: dict[str, float | None] = {}
+
+    def _limit_half(c: str) -> float | None:
+        lp = price_limit_pct(c)
+        return lp / 2 if lp is not None else None
+
     for c, raw in trial_rows.items():
         c6 = str(c)[-6:]
         p = _fnum((raw or {}).get("pct0925"))
         ja = _fnum((raw or {}).get("jj_amount"))
         boards = membership_boards(attr.get(c6, {}))
+        boards_of[c6] = boards
+        open_pcts[c6] = p
         for b in boards:
             member_n[b] = member_n.get(b, 0) + 1
             if p is not None:
@@ -226,6 +244,7 @@ def _trial_peer_payloads(db: Any, date: str, trial_rows: dict, rows: list[dict],
         aa = amt_sorted.get(board) or []
         _mean = (sum(pct_pool[board]) / len(pct_pool[board])
                  if board and pct_pool.get(board) else None)
+        follow = sector_follow_count(c6, boards_of, open_pcts, _limit_half)
         out[c6] = {"board": board,
                    "boardTrialN": member_n.get(board, 0),
                    "pct0925": p,
@@ -235,7 +254,11 @@ def _trial_peer_payloads(db: Any, date: str, trial_rows: dict, rows: list[dict],
                    "amtRank": (aa.index(ja) + 1) if ja is not None and ja in aa else None,
                    "amtBoardN": len(aa),
                    "boardOpenMean": round(_mean, 4) if _mean is not None else None,
-                   "lastAmount": _fnum(raw.get("last_amount"))}
+                   "lastAmount": _fnum(raw.get("last_amount")),
+                   "followN": follow["follow_n"],
+                   "followState": follow["state"],
+                   "sectorFollow": follow,
+                   "sectorBreadth": sector_breadth(c6, boards_of, trial_rows)}
     return out
 
 
@@ -731,7 +754,8 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
     # 首帧涨幅（竞价过程事实首帧；序列档缺席/该股无帧 → None，过程轴按未回落读）
     _sf_all = ((series_facts or (None, {}))[0] or {}) if series_facts else {}
     first_pct = (((_sf_all.get(code[-6:]) or {}).get("first") or {}).get("bidding_pct"))
-    # 结构锚档（程序直算五级；撮合涨幅缺席 → anchorState=no_matched_pct 整行缺席）
+    # 结构锚档（程序直算；撮合涨幅缺席 → anchorState=no_matched_pct 整行缺席）
+    _ts = trial_strength or {}
     _anchor = struct_anchor(
         code=code, matched_pct=matched_pct, matched_src=matched_src,
         first_pct=first_pct, sealed_prev=facts.get("sealedPrev"),
@@ -739,8 +763,12 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
         popularity_rank_line=popularity_txt, notice_count_line=notice_txt,
         trial_row=(trial or {}).get("row"),
         zt_buy_amount=(bid_item or {}).get("zt_buy_amount"),
-        rank=(trial_strength or {}).get("pctRank"),
-        rank_n=(trial_strength or {}).get("pctBoardN"))
+        rank=_ts.get("pctRank"),
+        rank_n=_ts.get("pctBoardN"),
+        prev_close=((basis_map or {}).get(code) or {}).get("prev_close"),
+        sector_follow_n=_ts.get("followN"),
+        sector_follow_state=_ts.get("followState"),
+        sector_breadth=_ts.get("sectorBreadth"))
     struct_line = auction_struct_anchor_line(_anchor)
     narrative = build_auction_leader_narrative(
         date=date, prev_date=prev_date,
@@ -759,6 +787,9 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
                                             head="明天炒什么："),
         push_line=None,   # 推送行由 run() 注入（全日共用 entries，个股级只列自身）
         bid_line=bid_line_txt,
+        absorb_line=auction_absorb_line((trial or {}).get("row")),
+        sector_follow_line=auction_sector_follow_line(_ts.get("sectorFollow"),
+                                                      _ts.get("sectorBreadth")),
         # 撮合涨幅单主链=竞价行；竞价行未出该段时试盘行承载
         trial_line=auction_trial_line(
             (trial or {}).get("row"),
@@ -1046,7 +1077,7 @@ def _label_one(db, col, date: str, built: dict, *,
         # 档位×形态方向审计：现行题集不按形态方向审计（恒 None）；历史代际档由读口
         # 对无落库值的档即时回算
         "sealShapeMismatch": None,
-        # 封板五档审计（随每次判答重算，不入冻结清单；板块档一律 None）：
+        # 封板档位审计（随每次判答重算，不入冻结清单；板块档一律 None）：
         # gap=判答档−锚档档序；prohibition=是否触锚档禁令；moveSupported=移档是否有
         # ≥2 条同向清单证据；shapeRuleMismatch=形态判答与程序两轴读数是否相左
         "sealAnchorGap": None if doc_kind != DOC_KIND_LEADER else seal_anchor_gap(
@@ -1057,7 +1088,7 @@ def _label_one(db, col, date: str, built: dict, *,
             seal.get("choice"), (_sa or {}).get("level"), _sa),
         "shapeRuleMismatch": None if doc_kind != DOC_KIND_LEADER else shape_rule_mismatch(
             pshape.get("choice"), _sa),
-        # 结构锚档（程序直算五级，撮合截面事实；板块档一律 None）：
+        # 结构锚档（程序直算，撮合截面事实；板块档一律 None）：
         # structFacts=判档完整载荷（两轴/在池/活跃四项/微调证据读数）供审计
         "structAnchorLevel": (_sa or {}).get("level"),
         "structAnchorRate": (_sa or {}).get("rate"),

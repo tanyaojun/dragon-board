@@ -27,16 +27,22 @@ from backend.analysis.hotlist.theme_leader_ammo import (
     _qnum,
     _questions_hash,
 )
+# 涨停价=前收×(1+板籍比例) 四舍五入到分（Decimal ROUND_HALF_UP，勿用内置 round——
+# 见 _limit_price docstring）；pct 兜底判定线含 0.2pp 容差（core 单源）
+from backend.analysis.hotlist.jev_driver_ammo import _limit_price
+from backend.core.limit_rules import is_limit_up_pct
 
 # 题集代际（跨代不可比）：个股四题 = 竞价过程形态四格 / 续板基础 / 催化硬度 /
-# 当日封板五档锚定；封板题以「结构锚档」行定概率中枢、只允许凭清单证据移一档。
-QUESTION_SET_VERSION_AUCTION_LEADER = "vA10"
+# 当日封板三档锚定；封板题以「结构锚档」行定概率中枢、只允许凭清单证据移一档。
+QUESTION_SET_VERSION_AUCTION_LEADER = "vA11"
 # 语料代际（跨代不可比）：个股档龙虎榜行只保留待判龙头自身段，板内同伴上榜
 # 折为「板内相关个股 N 只上榜」计数（同伴条目非本股证据）；监管风险行只留
 # 待判龙头自身条目；「盘前机会早知道」摘录取锚所在段（待判龙头股名优先、
-# 板块锚次之、正文无锚维持开头摘录），不再取文章开头；个股档新增「结构锚档」行
-# （五级档位 + 撮合位/过程轴/在池/昨日活跃派生标记 + 同档历史当日封板率）。
-AMMO_VERSION_AUCTION_LEADER = "2026-12-05d"
+# 板块锚次之、正文无锚维持开头摘录），不再取文章开头；个股档「结构锚档」行=
+# 五级档位 + 撮合位/过程轴/在池/昨日活跃派生标记 + 高位区括注（开盘位/承接/
+# 同板块跟风，已计入锚档）+ 同档历史当日封板率；另出「竞价承接」「板块竞价跟风」
+# 两行（封板题只作 confidence 证据，不作移档证据）。
+AMMO_VERSION_AUCTION_LEADER = "2026-12-18b"
 
 # 板块级子集（原文复用 v17，一字不改）
 AUCTION_SECTOR_QUESTIONS = ("theme_speculation_depth", "theme_continuation")
@@ -48,10 +54,11 @@ QUESTIONS_AUCTION_LEADER = {
         "type": "choice",
         "instructions": "仅依据所给证据，判断该竞价龙头在**当日**（本交易日）封板"
                         "（涨停）的概率落在哪一档。只判概率档位，不预测价格、不给买卖"
-                        "建议。硬规则：①锚定：概率中枢=「结构锚档」行的锚档（L1 极低～"
-                        "L5 极高，行内给出同档历史当日封板率），默认判锚档所在档；锚档行"
-                        "缺席时以「竞价封板基础率」行的历史封板率所在档为中枢（该行也"
-                        "缺席则按在场证据判档），confidence ≤0.6；②移档：只允许相对锚档"
+                        "建议。硬规则：①锚定：概率中枢=「结构锚档」行的锚档（L1–L3 低、"
+                        "L4 高、L5 极高，行内给出同档历史当日封板率；锚档行括注的开盘位、"
+                        "承接、同板块跟风、封单稳定性已计入锚档），默认判锚档所在档；锚档行缺席时以"
+                        "「竞价封板基础率」行的历史封板率所在档为中枢（该行也缺席则按"
+                        "在场证据判档），confidence ≤0.6；②移档：只允许相对锚档所在档"
                         "上移或下移一档，且须至少 2 条同方向的清单证据同时在场——上调"
                         "证据：「竞价」行涨停委买额 ≥1 亿、「同板试盘对比」行撮合涨幅"
                         "排位前 1/4（板内排名 ≤ 板内只数的四分之一）；下调证据：「竞价」"
@@ -59,23 +66,21 @@ QUESTIONS_AUCTION_LEADER = {
                         "（板内排名 > 板内只数的四分之三）、「昨日结构」行昨日未封板；"
                         "同向证据不足 2 条时判锚档所在档；清单外证据（竞价净额、竞价"
                         "换手、题材、同板均值、整体行情等）只调 confidence，不移档；"
-                        "行缺席时不得以该行为由移档，也不得自行补 0；③禁令：锚档 L1、"
-                        "L2 不得判 high_35_65 或 vhigh_ge65；锚档 L5 不得判 vlow_lt8 或 "
-                        "low_8_15；④一字分支：09:25 匹配价≈当日涨跌幅限制且竞价成交/"
-                        "换手为零时按硬一字读法，竞价零值是「无对手盘」而非抛压，不得"
-                        "作负证据或据此下移，涨停委买额作封队强度证据；⑤背景披露："
-                        "「竞价封板基础率」行与题材证据块只作背景，不得作移档依据；"
-                        "⑥缺失门：「竞价」行、「竞价试盘」行、竞价过程事实行全部缺席判 "
+                        "「竞价承接」行与「板块竞价跟风」行只调 confidence，不作移档"
+                        "证据；行缺席时不得以该行为由移档，也不得自行补 0；③禁令：锚档 "
+                        "L1、L2、L3 不得判 vhigh_ge65；锚档 L5 不得判 low_lt15；"
+                        "④一字分支：09:25 匹配价≈当日涨跌幅限制且竞价成交/换手为零时"
+                        "按硬一字读法，竞价零值是「无对手盘」而非抛压，不得作负证据或"
+                        "据此下移，涨停委买额作封队强度证据；⑤背景披露：「竞价封板"
+                        "基础率」行与题材证据块只作背景，不得作移档依据；⑥缺失门："
+                        "「竞价」行、「竞价试盘」行、竞价过程事实行全部缺席判 "
                         "insufficient；锚档行缺席本身不是 insufficient 的理由。",
         "criteria": {
-            "vhigh_ge65": "极高 ≥65%：锚档 L5；或锚档 L4 且两条上调证据同时在场",
-            "high_35_65": "高 35%–65%：锚档 L4；或锚档 L3 且两条上调证据同时在场；"
-                          "或锚档 L5 且至少两条下调证据同时在场",
-            "mid_15_35": "中 15%–35%：锚档 L3；或锚档 L2 且两条上调证据同时在场；"
-                         "或锚档 L4 且至少两条下调证据同时在场",
-            "low_8_15": "低 8%–15%：锚档 L2；或锚档 L1 且两条上调证据同时在场；"
-                        "或锚档 L3 且至少两条下调证据同时在场",
-            "vlow_lt8": "极低 <8%：锚档 L1；或锚档 L2 且至少两条下调证据同时在场",
+            "vhigh_ge65": "极高 ≥65%：锚档 L5（未触发移档时）；或锚档 L4 且两条上调证据同时在场",
+            "high_35_65": "高 35%–65%：锚档 L4（未触发移档时）；或锚档 L5 且至少两条下调证据"
+                          "同时在场；或锚档 L1–L3 且两条上调证据同时在场",
+            "low_lt15": "低 <15%：锚档 L1、L2、L3（未触发移档时）；或锚档 L4 且至少两条下调"
+                        "证据同时在场",
             "insufficient": "证据不足：「竞价」行、「竞价试盘」行、竞价过程事实行"
                             "全部缺席；锚档行缺席本身不是 insufficient 理由",
         },
@@ -673,17 +678,24 @@ def auction_base_rate_line(stats: dict | None, bucket_badge: str | None = None) 
 
 # ── 结构锚档（程序直算五级锚档，零模型；刻度常量不随日滚动） ─────────────
 
-# 五级刻度：级 → 档位标签/中文名/档位键/历史当日封板率/样本数（率与样本数取自
-# 历史已结算档，是固定常量：只随版本重估更新，不做每日滚动）
-STRUCT_ANCHOR_LEVELS = {
+# 上一代五档刻度（冻结）：历史档同档历史封板率对照与重估诊断基线，不参与现行判档
+STRUCT_ANCHOR_LEVELS_VA10 = {
     5: {"label": "L5", "name": "极高", "bandKey": "vhigh_ge65", "rate": 0.789, "n": 19},
     4: {"label": "L4", "name": "高", "bandKey": "high_35_65", "rate": 0.375, "n": 8},
     3: {"label": "L3", "name": "中", "bandKey": "mid_15_35", "rate": 0.280, "n": 25},
     2: {"label": "L2", "name": "低", "bandKey": "low_8_15", "rate": 0.095, "n": 63},
     1: {"label": "L1", "name": "极低", "bandKey": "vlow_lt8", "rate": 0.049, "n": 41},
 }
-# 封板五档（自低至高；档序 0–4 对应结构锚档 L1–L5）
-SEAL_BANDS_AUCTION_LEADER = ("vlow_lt8", "low_8_15", "mid_15_35", "high_35_65", "vhigh_ge65")
+# 封板三档（自低至高；档序 0–2）
+SEAL_BANDS_AUCTION_LEADER = ("low_lt15", "high_35_65", "vhigh_ge65")
+# 结构锚档刻度：level → 档位键/名义当日封板率/样本数（封板题锚定法与叙事行的单一来源）；低位区 L1–L3 同属「低」档
+STRUCT_ANCHOR_LEVELS = {
+    5: {"label": "L5", "name": "极高", "bandKey": "vhigh_ge65", "rate": 0.824, "n": 17},
+    4: {"label": "L4", "name": "高", "bandKey": "high_35_65", "rate": 0.500, "n": 74},
+    3: {"label": "L3", "name": "低", "bandKey": "low_lt15", "rate": 0.072, "n": 346},
+    2: {"label": "L2", "name": "低", "bandKey": "low_lt15", "rate": 0.072, "n": 346},
+    1: {"label": "L1", "name": "低", "bandKey": "low_lt15", "rate": 0.072, "n": 346},
+}
 # 阈值：首帧→撮合回落（百分点）、昨日活跃项下限、板内排位四分位可判下限（板内
 # 只数）、涨停委买额上调/下调候选阈值（元）
 STRUCT_FADE_PP = 3.0
@@ -713,21 +725,31 @@ def struct_anchor(*, code: Any, matched_pct: Any, matched_src: Any = None,
                   popularity_rank_line: str | None = None,
                   notice_count_line: str | None = None,
                   trial_row: dict | None = None, zt_buy_amount: Any = None,
-                  rank: Any = None, rank_n: Any = None) -> dict:
+                  rank: Any = None, rank_n: Any = None,
+                  prev_close: Any = None, sector_follow_n: Any = None,
+                  sector_follow_state: Any = None,
+                  sector_breadth: dict | None = None) -> dict:
     """结构锚档判档（纯函数，入参=原始事实，零 IO）：形态四格两轴 + 在池 +
-    T−1 活跃项 + 试盘存续 + 微调证据读数（涨停委买额/板内排位，不进判档）。
+    T−1 活跃项 + 试盘存续 + 高位区四轴（开盘位/承接/同板块跟风/封单稳定性）+ 微调证据读数
+    （涨停委买额/板内排位，不进判档）。
 
     主轴 high = 撮合涨幅 ≥ 当日限制一半；过程轴 faded = 首帧涨幅 − 撮合涨幅
     ≥ 3 个百分点（首帧缺席按未回落读且 fadeKnown=False）；在池 inPool 按撮合
     终值来源判（竞价榜内外：MBL 竞价榜成员，非试盘池——试盘池存续是另一轴
     trialSurvive）；T−1 活跃四项=昨日结构行含「昨日封板」（sealedPrev 为真且昨日
-    结构行在场）/涨停基因行/热度排名行/公告计数行在场。锚档自上而下取首个命中：
-    L5=不低于一半且未回落；L4=不低于一半且回落；L3=低于一半且昨日活跃 ≥3 且在池；
-    L2=低于一半且（在池且活跃<3 或 不在池且活跃≥3）；L1=低于一半且不在池且
-    活跃<3。撮合涨幅缺席 → level=None、anchorState="no_matched_pct"；限制值
-    不可得 → anchorState="no_limit"；两态 shapeRule 均 insufficient（四格两轴
-    不齐不可判）。数值缺席一律 None，不补 0。prevNotSealed=昨日结构行在场且明示
-    昨日未封板（封板题移档下调证据判读原料）。
+    结构行在场）/涨停基因行/热度排名行/公告计数行在场。高位区基础档=未回落 L5/
+    回落 L4；四轴只降不升、未知（None）不触发：未到涨停价开盘、承接薄、封单不稳
+    （09:20 后队列重建 ≥3 倍）各封顶 L4，
+    同板块跟风 0 只由 L5 降 L4（caps/sectorDemoted 留痕）；低位区=低于一半按
+    在池 × 昨日活跃判 L3/L2/L1，不受新轴影响。开盘位原料=试盘行 p0925 + 前收
+    （open_at_limit 三级来源）；承接原料=试盘行（absorb_metrics 三读数原值透传）；
+    同板块跟风入参=sector_follow_count 产物，仅 state=counted（或 state 缺省且
+    家数为整数）参与判档，no_board/missing 不触发（不可判不伪装 0）。撮合涨幅
+    缺席 → level=None、anchorState="no_matched_pct"；限制值不可得 →
+    anchorState="no_limit"；两态均不判档（caps=[]、sectorDemoted=False）且
+    shapeRule=insufficient（四格两轴不齐不可判）。数值缺席一律 None，不补 0。
+    prevNotSealed=昨日结构行在场且明示昨日未封板（封板题移档下调证据判读原料）。
+    sectorBreadth=板块宽度四读数（sector_breadth 产物原样透传，披露用，不进判档）。
     """
     limit_pct = price_limit_pct(code)
     mp = _finite_num(matched_pct)
@@ -771,18 +793,26 @@ def struct_anchor(*, code: Any, matched_pct: Any, matched_src: Any = None,
     rank_top_q = rk <= rn / 4 if rank_computable else None
     rank_bottom_q = rk > rn * 3 / 4 if rank_computable else None
     zb = _finite_num(zt_buy_amount)
-    # 锚档自上而下取首个命中；来源不可判时 L1–L3 条件均不命中 → level=None
-    level = None
+    _abs = absorb_metrics(trial_row)
+    open_price = trial_row.get("p0925") if isinstance(trial_row, dict) else None
+    oal, oal_src = open_at_limit(code, open_price, mp, prev_close=prev_close)
+    # 同板块跟风轴：仅可数（state=counted，或 state 缺省且家数为整数）参与判档；
+    # no_board/missing/形状不合法 → 不触发（不可判不伪装 0 只）
+    sf_counted = (sector_follow_state == "counted"
+                  or (sector_follow_state is None
+                      and isinstance(sector_follow_n, int)
+                      and not isinstance(sector_follow_n, bool)))
+    sf_n = sector_follow_n if sf_counted else None
+    # 锚档判档单一实现=reanchor_level（高位区四轴封顶/降档，低位区同规）；
+    # 锚档状态非 ok 时概不判档（level=None、caps=[]、sectorDemoted=False）
+    ra = {"level": None, "caps": [], "sector_demoted": False}
     if state == "ok":
-        if high:
-            level = 4 if faded else 5
-        elif in_pool is True and t1_active >= STRUCT_T1_ACTIVE_MIN:
-            level = 3
-        elif ((in_pool is True and t1_active < STRUCT_T1_ACTIVE_MIN)
-              or (in_pool is False and t1_active >= STRUCT_T1_ACTIVE_MIN)):
-            level = 2
-        elif in_pool is False and t1_active < STRUCT_T1_ACTIVE_MIN:
-            level = 1
+        ra = reanchor_level(high=high, faded=faded, in_pool=in_pool,
+                            t1_active=t1_active, open_at_limit=oal,
+                            absorb_thin=_abs.get("absorb_thin"),
+                            sector_follow_n=sf_n,
+                            break_risk=_abs.get("break_risk_level"))
+    level = ra["level"]
     meta = STRUCT_ANCHOR_LEVELS.get(level)
     shape = "insufficient" if state != "ok" else (
         ("high_fade" if faded else "steady_strong") if high
@@ -806,30 +836,268 @@ def struct_anchor(*, code: Any, matched_pct: Any, matched_src: Any = None,
             "rankBottomQ": rank_bottom_q,
             "ztBuyYi": round(zb / 1e8, 4) if zb is not None else None,
             "ztBuyGe1Yi": None if zb is None else zb >= STRUCT_ZT_BUY_GE,
-            "ztBuyLt01Yi": None if zb is None else zb < STRUCT_ZT_BUY_LT}
+            "ztBuyLt01Yi": None if zb is None else zb < STRUCT_ZT_BUY_LT,
+            "openAtLimit": oal, "openAtLimitSrc": oal_src,
+            "consumePct": _abs.get("consume_pct"),
+            "residualQueue": _abs.get("residual_queue"),
+            "residualFloatPct": _abs.get("residual_float_pct"),
+            "queueStale": _abs.get("queue_stale"),
+            "queueRebuildX": _abs.get("queue_rebuild_x"),
+            "absorbThin": _abs.get("absorb_thin"),
+            "breakRiskLevel": _abs.get("break_risk_level"),
+            "sectorFollowN": sf_n, "sectorFollowState": sector_follow_state,
+            "sectorBreadth": sector_breadth if isinstance(sector_breadth, dict) else None,
+            "caps": ra["caps"], "sectorDemoted": ra["sector_demoted"]}
+
+
+# ── 承接/开盘位/同板跟风/重锚判档（纯函数；struct_anchor 判档与叙事行共用） ──
+
+# 成交消耗率承接薄阈值（%）：竞价成交额占撮合时涨停委买额比例达到即判薄
+ABSORB_CONSUME_THIN_PCT = 50.0
+# 剩余封单薄阈值（%）：(撮合时涨停委买额−竞价成交额)÷实际流通 低于即判薄
+ABSORB_RESIDUAL_THIN_FLOAT_PCT = 0.3
+# 09:20 后队列重建倍数阈值（撮合时涨停委买额÷09:20 后首帧委买额）：≥HIGH 封单
+# 不稳、≥MID 封单波动（离池行倍数只是下界，仅 high 可判）
+BREAK_RISK_MID_X = 1.25
+BREAK_RISK_HIGH_X = 3.0
+# 开盘价与涨停价比较容差（元）：只吸收 tick 浮点噪声，不承担取整方向
+OPEN_AT_LIMIT_TOL = 1e-6
+
+
+def absorb_metrics(trial_row: dict | None) -> dict:
+    """竞价承接三读数（撮合时点队列口径，纯函数）：成交消耗率 / 剩余封单 /
+    队列重建倍数 + 承接薄旗 + 封单稳定档。
+
+    trial_row = 试盘冻结档派生行（jj_amount 竞价成交额 元、last_amount 撮合时
+    涨停委买额 元、amt0920 09:20 后首帧委买额 元、circulated_value 实际流通 元、
+    end_time 观测止点 hh:mm(:ss)）。缺席纪律：任一原料缺/非有限数值（布尔同缺）
+    → 对应读数 None，不补 0；委买额 ≤0 按缺席（试盘侧 0=缺席）；amt0920 合法 0
+    → queue_rebuild_x=None（不做 inf）。剩余封单 = 撮合时涨停委买额 − 竞价
+    成交额，负值按 0（队列不可为负）。
+    queue_stale = end_time 规范且早于 09:25:00（撮合前离开试盘池，last_amount
+    为离池前读数=下界）；判据与 trial_exit_before_match 同一实现。
+    absorb_thin：consume ≥ 50% 或 residual_float < 0.3% → True；两读数至少其一
+    可算且均未触发 → False；双双不可算 → None。
+    break_risk_level：重建倍数 ≥3 → "high"、≥1.25 → "mid"、否则 "low"；
+    离池行（下界）<3 → None（仅 high 可判）。
+    """
+    row = trial_row if isinstance(trial_row, dict) else {}
+    jj = _finite_num(row.get("jj_amount"))
+    last = _finite_num(row.get("last_amount"))
+    amt0920 = _finite_num(row.get("amt0920"))
+    circ = _finite_num(row.get("circulated_value"))
+    queue_stale = trial_exit_before_match(row)
+    has_queue = last is not None and last > 0
+    consume_pct = (jj / last * 100) if (has_queue and jj is not None) else None
+    residual_queue = max(last - jj, 0.0) if (has_queue and jj is not None) else None
+    residual_float_pct = (residual_queue / circ * 100) \
+        if (residual_queue is not None and circ is not None and circ > 0) else None
+    queue_rebuild_x = (last / amt0920) \
+        if (has_queue and amt0920 is not None and amt0920 > 0) else None
+    thin_c = None if consume_pct is None else consume_pct >= ABSORB_CONSUME_THIN_PCT
+    thin_r = None if residual_float_pct is None \
+        else residual_float_pct < ABSORB_RESIDUAL_THIN_FLOAT_PCT
+    absorb_thin = None if (thin_c is None and thin_r is None) else bool(thin_c or thin_r)
+    if queue_rebuild_x is None:
+        break_risk = None
+    elif queue_rebuild_x >= BREAK_RISK_HIGH_X:
+        break_risk = "high"
+    elif queue_stale is True:
+        break_risk = None   # 下界未达 high 线：中/低不可判
+    elif queue_rebuild_x >= BREAK_RISK_MID_X:
+        break_risk = "mid"
+    else:
+        break_risk = "low"
+    return {"queue_stale": queue_stale, "consume_pct": consume_pct,
+            "residual_queue": residual_queue,
+            "residual_float_pct": residual_float_pct,
+            "queue_rebuild_x": queue_rebuild_x,
+            "absorb_thin": absorb_thin, "break_risk_level": break_risk}
+
+
+def open_at_limit(code: Any, open_price: Any, matched_pct: Any,
+                  prev_close: Any = None) -> tuple[bool | None, str | None]:
+    """开盘位置判读（开盘价是否落在涨停价，纯函数）：三级来源自上而下。
+
+    开盘价+撮合涨幅在场 → 反推前收盘 round(open/(1+pct/100), 2) 后按交易所涨停价
+    比较（Decimal 四舍五入到分，_limit_price），source="price_derived"——反推前收
+    与撮合涨幅同源自洽（除权日外部昨收不是交易所涨停价基准）；两者不全且
+    prev_close（>0）+开盘价在场 → 同判，source="price_basis"（兜底）；仅撮合涨幅
+    在场 → 涨停判定线（含 0.2pp 容差，core 单源），source="pct_threshold"；
+    原料不足 → (None, None)。容差 −1e-6 只吸收浮点噪声，不承担取整方向。
+    """
+    op = _finite_num(open_price)
+    mp = _finite_num(matched_pct)
+    if op is not None and mp is not None and 1 + mp / 100 > 0:
+        derived = round(op / (1 + mp / 100), 2)
+        if derived > 0:
+            return op >= _limit_price(str(code), derived) - OPEN_AT_LIMIT_TOL, "price_derived"
+        return None, None
+    pc = _finite_num(prev_close)
+    if pc is not None and pc > 0 and op is not None:
+        return op >= _limit_price(str(code), pc) - OPEN_AT_LIMIT_TOL, "price_basis"
+    if mp is not None:
+        return is_limit_up_pct(mp, code), "pct_threshold"
+    return None, None
+
+
+def sector_follow_count(leader_code: Any, boards_of: dict[str, list[str]],
+                        open_pcts: dict[str, float | None],
+                        limit_half_of: Any) -> dict:
+    """同板高开跟风家数（纯函数）：与待判龙头共享 ≥1 板块（多归属并集口径，
+    jiuyan membership_boards 产物）且撮合涨幅 ≥ 当日限制一半的其他家数。
+
+    boards_of = code6 → 板块名列表；open_pcts = code6 → 撮合涨幅%（None=缺席
+    不计）；limit_half_of = code → 限制一半（百分点；不可判返回 None，该股不计）。
+    龙头自身排除、每股计一次；follow 按涨幅降序（同分按代码升序，稳定排序）。
+    state 三态：龙头无板块归属 → "no_board"；有板块但除龙头自身外无任何可数
+    撮合涨幅（open_pcts 空/仅龙头自身/全缺）→ "missing"；可数 → "counted"
+    （follow_n=int，可为 0）。前两态 follow_n=None（不可判不伪装 0）。
+    """
+    c6 = str(leader_code or "").strip()[-6:]
+    bset = {b for b in (boards_of.get(c6) or []) if b}
+    if not bset:
+        return {"follow_n": None, "follow": [], "state": "no_board"}
+
+    def _num(v: Any) -> float | None:
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    usable = any(_num(p) is not None for c, p in (open_pcts or {}).items()
+                 if str(c)[-6:] != c6)
+    if not usable:
+        return {"follow_n": None, "follow": [], "state": "missing"}
+    hits: list[tuple[str, float]] = []
+    for code, pct in (open_pcts or {}).items():
+        p = _num(pct)
+        if p is None:
+            continue
+        k = str(code)[-6:]
+        if k == c6 or not (bset & {b for b in (boards_of.get(k) or []) if b}):
+            continue
+        half = limit_half_of(k)
+        if half is None:
+            continue
+        if p >= half:
+            hits.append((k, float(p)))
+    hits.sort(key=lambda x: (-x[1], x[0]))
+    return {"follow_n": len(hits), "follow": hits, "state": "counted"}
+
+
+# 板内峰值额计数阈值（元）：板内其他成员竞价期间委买峰值达到即计入宽度读数
+SECTOR_STRONG_AMOUNT_TH = 2e7
+
+
+def sector_breadth(leader_code: Any, boards_of: dict[str, list[str]],
+                   trial_rows: dict) -> dict | None:
+    """板块宽度四读数（纯函数，披露用，不进判档）：并集口径与 sector_follow_count
+    同池（与待判龙头共享 ≥1 板块即同板，jiuyan membership_boards 产物）。
+
+    boards_of = code6 → 板块名列表；trial_rows = code6 → 试盘冻结行（读 pct0925
+    撮合涨幅%、max_amount 竞价期间委买峰值 元、jj_amount 竞价成交额 元）。
+    返回四键，各读数独立缺席 None（不补 0）：poolN=同板其他行数+1（含自身）；
+    nearN=板内其他成员撮合涨幅达涨停判定线（is_limit_up_pct，含容差）的家数，
+    成员全缺 → None；strongN=板内其他成员峰值额 ≥ 2000 万的家数，成员全缺 →
+    None；amtRank=本股成交额在并集池（含自身）降序序位（并列取最小，序位自 1
+    起；自身缺 → None）。龙头无板块归属 → None（无板块则宽度不可定义）。
+    """
+    c6 = str(leader_code or "").strip()[-6:]
+    bset = {b for b in (boards_of.get(c6) or []) if b}
+    if not bset:
+        return None
+    rows_by_c6 = {str(k)[-6:]: (raw or {}) for k, raw in (trial_rows or {}).items()}
+    members = [k for k in rows_by_c6
+               if k != c6 and bset & {b for b in (boards_of.get(k) or []) if b}]
+    pool = members + [c6]
+    near_seen = near_hits = strong_seen = strong_hits = 0
+    for k in members:
+        p = _finite_num(rows_by_c6[k].get("pct0925"))
+        if p is not None:
+            near_seen += 1
+            if is_limit_up_pct(p, k) is True:
+                near_hits += 1
+        m = _finite_num(rows_by_c6[k].get("max_amount"))
+        if m is not None:
+            strong_seen += 1
+            if m >= SECTOR_STRONG_AMOUNT_TH:
+                strong_hits += 1
+    own_amt = _finite_num(rows_by_c6.get(c6, {}).get("jj_amount"))
+    amts = sorted([a for a in (_finite_num(rows_by_c6[k].get("jj_amount"))
+                               for k in pool) if a is not None], reverse=True)
+    return {"poolN": len(pool),
+            "nearN": near_hits if near_seen else None,
+            "strongN": strong_hits if strong_seen else None,
+            "amtRank": (amts.index(own_amt) + 1) if own_amt is not None else None}
+
+
+def reanchor_level(*, high: Any, faded: Any, in_pool: Any, t1_active: Any,
+                   open_at_limit: Any, absorb_thin: Any,
+                   sector_follow_n: Any, use_sector: bool = True,
+                   break_risk: Any = None) -> dict:
+    """结构锚档判档（纯函数，struct_anchor 的判档单一实现）：高位区加新轴封顶，
+    低位区按在池与昨日活跃判档。
+
+    high=True（撮合位不低于限制一半）：基础档 = 未回落 5 / 回落 4；封顶轴只降
+    不升、未知（None）不触发——open_at_limit=False → min(档,4) cap "below_limit"；
+    absorb_thin=True → min(档,4) cap "absorb_thin"；break_risk="high"（09:20 后
+    队列重建 ≥3 倍）→ min(档,4) cap "queue_rebuilt"；板块跟风轴只在 use_sector
+    且 sector_follow_n==0 且当前档仍为 5 时降 4（sector_demoted=True，非封顶）。
+    high 非 True：低位区按在池 × 昨日活跃判 1–3，in_pool 或活跃项
+    不可判 → None；新轴不参与低位判档。返回 {"level", "caps", "sector_demoted"}。
+    """
+    caps: list[str] = []
+    demoted = False
+    ta = t1_active if isinstance(t1_active, int) and not isinstance(t1_active, bool) \
+        else None
+    if high is not True:
+        level = None
+        if in_pool is not None and ta is not None:
+            if in_pool is True and ta >= STRUCT_T1_ACTIVE_MIN:
+                level = 3
+            elif ((in_pool is True and ta < STRUCT_T1_ACTIVE_MIN)
+                  or (in_pool is False and ta >= STRUCT_T1_ACTIVE_MIN)):
+                level = 2
+            elif in_pool is False and ta < STRUCT_T1_ACTIVE_MIN:
+                level = 1
+        return {"level": level, "caps": caps, "sector_demoted": demoted}
+    level = 4 if faded else 5
+    if open_at_limit is False:
+        level = min(level, 4)
+        caps.append("below_limit")
+    if absorb_thin is True:
+        level = min(level, 4)
+        caps.append("absorb_thin")
+    if break_risk == "high":
+        level = min(level, 4)
+        caps.append("queue_rebuilt")
+    if use_sector and sector_follow_n == 0 and level == 5:
+        level = 4
+        demoted = True
+    return {"level": level, "caps": caps, "sector_demoted": demoted}
 
 
 def seal_anchor_gap(seal_choice: Any, anchor_level: Any) -> int | None:
-    """封板判答档相对结构锚档的档位偏移（判答档序 − 锚档档序，封板五档自低至高
-    档序 0–4）：判答不在五档（insufficient/缺位/旧代际键）或锚档非 L1–L5 → None
-    （不可判，不伪装同档）。"""
+    """封板判答档相对结构锚档的档位偏移（判答档序 − 锚档档序，封板三档自低至高
+    档序 0–2，锚档档序按 STRUCT_ANCHOR_LEVELS 同档 bandKey 取）：判答不在三档
+    （insufficient/缺位/其他代际键）或锚档非 L1–L5 → None（不可判，不伪装同档）。"""
     if seal_choice not in SEAL_BANDS_AUCTION_LEADER:
         return None
     if not (isinstance(anchor_level, int) and not isinstance(anchor_level, bool)
             and 1 <= anchor_level <= 5):
         return None
-    return SEAL_BANDS_AUCTION_LEADER.index(seal_choice) - (anchor_level - 1)
+    anchor_band = STRUCT_ANCHOR_LEVELS[anchor_level]["bandKey"]
+    return SEAL_BANDS_AUCTION_LEADER.index(seal_choice) \
+        - SEAL_BANDS_AUCTION_LEADER.index(anchor_band)
 
 
 def seal_anchor_prohibition(seal_choice: Any, anchor_level: Any) -> bool | None:
-    """封板判答是否触题面禁令：锚档 L1/L2 判 high_35_65/vhigh_ge65，或锚档 L5 判
-    vlow_lt8/low_8_15 → True；可判且未触禁令 → False；判答不在五档或锚档非
-    L1–L5 → None（不可判）。"""
+    """封板判答是否触题面禁令：锚档 L1/L2/L3 判 vhigh_ge65，或锚档 L5 判
+    low_lt15 → True；可判且未触禁令 → False；判答不在三档或锚档非 L1–L5 →
+    None（不可判）。"""
     gap = seal_anchor_gap(seal_choice, anchor_level)
     if gap is None:
         return None
-    return ((anchor_level in (1, 2) and seal_choice in ("high_35_65", "vhigh_ge65"))
-            or (anchor_level == 5 and seal_choice in ("vlow_lt8", "low_8_15")))
+    return ((anchor_level in (1, 2, 3) and seal_choice == "vhigh_ge65")
+            or (anchor_level == 5 and seal_choice == "low_lt15"))
 
 
 def seal_move_supported(seal_choice: Any, anchor_level: Any,
@@ -870,12 +1138,33 @@ def shape_rule_mismatch(shape_choice: Any, facts: dict | None) -> bool | None:
 def auction_struct_anchor_line(anchor: dict | None) -> str | None:
     """结构锚档叙事行（纯渲染）：锚档缺席/不可判 → None 整行缺席（状态只在
     structFacts 结构化字段）。只放事实与派生标记，不写回落具体数字（数字已在
-    竞价过程事实行）、不写涨停委买额与板内排位（已在竞价/同板试盘对比行）。"""
+    竞价过程事实行）、不写涨停委买额与板内排位（已在竞价/同板试盘对比行）。
+    高位区（L4/L5）行头括注只列可判项（开盘位/承接厚薄/同板块跟风家数/封单
+    稳定性），各轴
+    全不可判不加括注；低位区（L1–L3）不加括注。"""
     if not isinstance(anchor, dict) or anchor.get("anchorState") != "ok":
         return None
     meta = STRUCT_ANCHOR_LEVELS.get(anchor.get("level"))
     if not meta:
         return None
+    head = f"{meta['label']} {meta['name']}"
+    if anchor.get("level") in (4, 5):
+        notes = []
+        oal = anchor.get("openAtLimit")
+        if oal is not None:
+            notes.append("涨停价开盘" if oal else "未到涨停价开盘")
+        thin = anchor.get("absorbThin")
+        if thin is not None:
+            notes.append("承接薄" if thin else "承接厚")
+        fs = anchor.get("sectorFollowState")
+        if fs == "counted":
+            notes.append(f"同板块跟风 {anchor.get('sectorFollowN')} 只")
+        elif fs == "no_board":
+            notes.append("无板块归属")
+        if anchor.get("breakRiskLevel") == "high":
+            notes.append("封单不稳")
+        if notes:
+            head += f"（{'、'.join(notes)}）"
     pos = "不低于" if anchor.get("high") else "低于"
     if anchor.get("faded"):
         fade_seg = f"首帧→撮合回落达 {STRUCT_FADE_PP:g} 个百分点"
@@ -888,8 +1177,84 @@ def auction_struct_anchor_line(anchor: dict | None) -> str | None:
     if in_pool is not None:
         segs.append("撮合时竞价榜内" if in_pool else "撮合时竞价榜外")
     segs.append(f"昨日活跃 {anchor.get('t1Active')}/4")
-    return (f"结构锚档：{meta['label']} {meta['name']}；" + "、".join(segs)
+    return (f"结构锚档：{head}；" + "、".join(segs)
             + f"；同档历史当日封板率 {meta['rate'] * 100:.1f}%（{meta['n']} 样本）")
+
+
+def auction_absorb_line(trial_row: dict | None) -> str | None:
+    """竞价承接行（纯渲染）：承接三读数 + 离池标注（absorb_metrics 同一实现）。
+
+    trial_row = 试盘冻结档派生行。撮合时涨停委买额（可读且>0）与竞价成交额
+    （可读）双双缺席 → None 整行缺席；其余各段只出可算项，段序固定：委买额、
+    成交额、成交消耗率、剩余封单（占实际流通比不可算只出金额）、离池标注、
+    09:20 后队列重建倍数。
+    """
+    row = trial_row if isinstance(trial_row, dict) else {}
+    last = _finite_num(row.get("last_amount"))
+    jj = _finite_num(row.get("jj_amount"))
+    m = absorb_metrics(trial_row)
+    segs = []
+    last_seg = (f"撮合时涨停委买额 {_auction_amount(last)}"
+                if last is not None and last > 0 else None)
+    jj_seg = (f"竞价成交额 {_auction_amount(jj)}"
+              if jj is not None else None)
+    if not last_seg and not jj_seg:
+        return None
+    segs.extend(s for s in (last_seg, jj_seg) if s)
+    if m.get("consume_pct") is not None:
+        segs.append(f"成交消耗率 {m['consume_pct']:.1f}%")
+    if m.get("residual_queue") is not None:
+        rfp = m.get("residual_float_pct")
+        segs.append(f"剩余封单 {_auction_amount(m['residual_queue'])}"
+                    + (f"（占实际流通 {rfp:.2f}%）" if rfp is not None else ""))
+    if m.get("queue_stale") is True:
+        segs.append("撮合前离开试盘池，涨停委买额为离池前读数")
+    if m.get("queue_rebuild_x") is not None:
+        segs.append(f"09:20 后队列重建 {m['queue_rebuild_x']:.2f} 倍")
+    return "竞价承接：" + "、".join(segs)
+
+
+def auction_sector_follow_line(follow: dict | None,
+                               breadth: dict | None = None) -> str | None:
+    """板块竞价跟风行（纯渲染）：sector_follow_count 产物 + sector_breadth 宽度
+    披露（宽度段仅 counted 态追加，各段只出可算项，缺者整段不出）。
+
+    counted 且家数 ≥1 → 家数 + 前 3 只（代码 +涨幅%，多于 3 只括注末尾加「等」）；
+    counted 且 0 只 → 0 只；no_board → 无板块归属；missing/None/形状不合法 →
+    None 整行缺席（不可判不占位）。宽度段（板内试盘/板内涨停价开盘/峰值额不低于
+    2000 万/本股竞价成交额板内排位）以「；」附在家数段之后。
+    """
+    if not isinstance(follow, dict):
+        return None
+    state = follow.get("state")
+    if state == "no_board":
+        return "板块竞价跟风：无板块归属。"
+    n = follow.get("follow_n")
+    if state != "counted" or not (isinstance(n, int) and not isinstance(n, bool)):
+        return None
+    br = breadth if isinstance(breadth, dict) else {}
+    b_segs = []
+    if br.get("poolN") is not None:
+        b_segs.append(f"板内试盘 {br['poolN']} 只")
+    if br.get("nearN") is not None:
+        b_segs.append(f"板内涨停价开盘 {br['nearN']} 只")
+    if br.get("strongN") is not None:
+        b_segs.append(f"峰值额不低于 2000 万 {br['strongN']} 只")
+    if br.get("amtRank") is not None:
+        b_segs.append(f"本股竞价成交额板内第 {br['amtRank']}")
+    b_txt = ("；" + "、".join(b_segs)) if b_segs else ""
+    head = f"板块竞价跟风：同板块撮合涨幅不低于限制一半 {n} 只"
+    if n <= 0:
+        return head + b_txt + "。"
+    hits = follow.get("follow")
+    if not isinstance(hits, list):
+        return None
+    shown = [(str(c)[-6:], float(p)) for c, p in hits[:3]
+             if isinstance(p, (int, float)) and not isinstance(p, bool)]
+    if not shown:
+        return None
+    tail = " 等" if n > 3 else ""
+    return f"{head}（{'、'.join(f'{c} +{p:.2f}%' for c, p in shown)}{tail}）{b_txt}"
 
 
 def build_auction_leader_narrative(*, date: str, prev_date: str,
@@ -904,6 +1269,8 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
                                    bidding_series_line: str | None = None,
                                    peer_line: str | None = None,
                                    limit_line: str | None = None,
+                                   absorb_line: str | None = None,
+                                   sector_follow_line: str | None = None,
                                    ladder_line: str | None = None,
                                    struct_anchor_line: str | None = None,
                                    base_rate: str | None = None,
@@ -935,6 +1302,9 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
     同源 reason_corpus，零新采集；None 不出行。
     `seal_quality_line` = 昨日封板质量行（T−1 池档直读，与题材链封板质量行同源
     同口径）；纯语料补行，题面 hash 不动，None 不出行。
+    `absorb_line`（竞价承接行）与 `sector_follow_line`（板块竞价跟风行）= 当日
+    队列读数与同板块跟风家数（封板题 confidence 证据，不作移档证据）；行序在
+    竞价行之后、昨日结构行之前；None 不出行。
     """
     belong = f"板块归属：{board}" if board else None
     lines = [f"{date} 交易日 · 竞价龙头盘前投喂"]
@@ -957,7 +1327,8 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
     if theme_library_line:
         lines.append(theme_library_line)
     for ln in (source_line, push_line, opportunity_line, topic_line, limit_line,
-               trial_line, bidding_series_line, peer_line, bid_line, structure,
+               trial_line, bidding_series_line, peer_line, bid_line,
+               absorb_line, sector_follow_line, structure,
                seal_quality_line, ladder_line, struct_anchor_line,
                base_rate, sector_judgment, theme_heat_line, gene_line, reason_line,
                popularity_rank_line, notice_count_line, regulatory_line, lhb_facts_line):

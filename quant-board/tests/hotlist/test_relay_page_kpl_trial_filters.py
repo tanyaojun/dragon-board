@@ -26,7 +26,7 @@ def test_band_filters_are_multiselect_dropdowns(html):
     assert "function atDDPick(" in html, "勾选改值单入口"
     assert "atDDToggle('${key}', event)" in html, "五下拉共用的开合入口"
     for key, cid, label in (("tab", "atTabDD", "页签"), ("src", "atSrcDD", "来源"),
-                            ("acc", "atAccDD", "承接度"), ("open", "atOpenDD", "开盘涨幅"),
+                            ("acc", "atAccDD", "成交消耗率"), ("open", "atOpenDD", "开盘涨幅"),
                             ("lb", "atLbDD", "连板")):
         assert f"atDDMount('{key}', '{cid}', '{label}'" in html, f"下拉 {label} 挂载在册"
 
@@ -74,3 +74,18 @@ def test_pick_header_select_all_then_invert(html):
     assert "pickHead.indeterminate" in html, "部分勾选呈半选态"
     assert "if (AT.pickBusy) return;" in html, "提交中禁点表头"
     assert "AT.lastDecorated = []" in html, "换日清空全选基准，防旧日行混入新日 picks"
+
+
+def test_consume_rate_column_reads_api_field(html):
+    """成交消耗率/剩余封单两列读接口字段（与龙头读口同一实现），页面不再自算；
+    旧「竞价成交额÷峰值额」口径与色档退役。"""
+    assert "acceptN: atNum(r.consume_pct)," in html
+    assert "residualN: atNum(r.residual_queue)," in html
+    assert "atNum(r.residual_float_pct) >= 1" in html, "色档：剩余封单占实际流通≥1% 红"
+    assert "lbThSort('成交消耗率', 'acceptN'" in html and "lbThSort('剩余封单', 'residualN'" in html
+    assert "承接度" not in html and "atNum(r.max_amount) * 100" not in html
+    assert "jjAmtN > 20000000) return 'kpl-up'" not in html, "旧红档规则退役"
+    for key, label in (("lt20", "<20%"), ("20_50", "20%~50%"), ("50_80", "50%~80%"),
+                       ("ge80", "≥80%")):
+        assert f"{{v: '{key}', label: '{label}'" in html, f"消耗率档位 {label}"
+    assert "竞价成交额÷撮合时涨停委买额×100%" in html

@@ -144,11 +144,11 @@ def test_auction_leader_vA5_dedicated_stamps():
     import inspect
     from backend.analysis.hotlist import auction_leader_ammo as al
     from backend.operations import auction_leader_label as ops
-    assert al.QUESTION_SET_VERSION_AUCTION_LEADER == "vA10"
-    assert al.AMMO_VERSION_AUCTION_LEADER == "2026-12-05d"
-    assert al.QUESTION_SET_HASH_AUCTION_LEADER == "a35e642115e4"   # 前代 1fe00dc38c83 = vA9（跨代不可比）
+    assert al.QUESTION_SET_VERSION_AUCTION_LEADER == "vA11"
+    assert al.AMMO_VERSION_AUCTION_LEADER == "2026-12-18b"
+    assert al.QUESTION_SET_HASH_AUCTION_LEADER == "fd6cad90f292"   # 前代 a35e642115e4 = vA10、9c7ed0e3149a = vA11 题面校准前（跨代不可比）
     assert al.QUESTION_SET_HASH_AUCTION_LEADER == al._questions_hash(al.QUESTIONS_AUCTION_LEADER)
-    # vA10 题目结构：个股 4 题，两面证据题在前、封板档位合读在后；偏离依据题退场
+    # 题目结构：个股 4 题，两面证据题在前、封板档位合读在后；偏离依据题退场
     assert al.AUCTION_LEADER_QUESTIONS == (
         "auction_process_shape", "leader_carry_base", "leader_catalyst_hardness",
         "auction_leader_seal_today")
@@ -165,19 +165,22 @@ def test_auction_leader_vA5_dedicated_stamps():
     assert set(carry["criteria"]) == {"carry_strong", "carry_normal", "carry_weak", "insufficient"}
     assert "待判龙头" in carry["instructions"] and "板内相关个股" in carry["instructions"], \
         "续板基础只读待判龙头自身事实（同伴折计数）"
-    # ── vA10 封板五档锚定：结构锚档行定概率中枢、只允许凭清单证据移一档 ──
+    # ── 封板三档锚定：结构锚档行定概率中枢、只允许凭清单证据移一档 ──
     seal = al.QUESTIONS_AUCTION_LEADER["auction_leader_seal_today"]
     assert "概率中枢=「结构锚档」行" in seal["instructions"], "封板题锚定结构锚档"
-    assert "只允许相对锚档上移或下移一档" in seal["instructions"]
+    assert "L1–L3 低、L4 高、L5 极高" in seal["instructions"], "低位三档合并刻度进题面"
+    assert "只允许相对锚档所在档上移或下移一档" in seal["instructions"]
     assert "涨停委买额" in seal["instructions"], "六件套字段进移档证据清单"
     assert "「同板试盘对比」行" in seal["instructions"], "同板试盘对比行进移档证据清单"
     assert "「昨日结构」行昨日未封板" in seal["instructions"], "昨日未封板进下调证据清单"
+    assert "「竞价承接」行与「板块竞价跟风」行只调 confidence" in seal["instructions"], \
+        "两新行只作 confidence 证据"
     assert "「竞价」行、「竞价试盘」行、竞价过程事实行全部缺席" in seal["instructions"]
-    assert list(seal["criteria"]) == ["vhigh_ge65", "high_35_65", "mid_15_35",
-                                      "low_8_15", "vlow_lt8", "insufficient"], \
-        "封板五档档序自低至高（high_ge65 等旧四档键退役）"
-    assert al.SEAL_BANDS_AUCTION_LEADER == ("vlow_lt8", "low_8_15", "mid_15_35",
-                                            "high_35_65", "vhigh_ge65")
+    assert list(seal["criteria"]) == ["vhigh_ge65", "high_35_65", "low_lt15",
+                                      "insufficient"], \
+        "封板三档档序自高至低（mid_15_35/low_8_15/vlow_lt8 五档键退役）"
+    assert al.SEAL_BANDS_AUCTION_LEADER == ("low_lt15", "high_35_65", "vhigh_ge65")
+    assert "不得判 vhigh_ge65" in seal["instructions"] and "不得判 low_lt15" in seal["instructions"]
     # 协议事实：choice 题独立判答，题面不得引用其他题的判答
     for other in ("「过程形态」题判答", "「续板基础」题判答", "「催化硬度」题判答"):
         assert other not in seal["instructions"], other

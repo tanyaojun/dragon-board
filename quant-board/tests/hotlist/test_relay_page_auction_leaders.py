@@ -110,22 +110,40 @@ def test_flash_badge_removed_20261115(html):
 
 
 def test_choice_cn_and_midpoints(html):
-    """AL_MIDPOINTS 单一事实源锁：五档键值逐一等于后端 STRUCT_ANCHOR_LEVELS 同档
-    历史当日封板率；历史四档键中值保持既有刻度；alProb 加权消费该常量。"""
-    from backend.analysis.hotlist.auction_leader_ammo import STRUCT_ANCHOR_LEVELS
-    assert "AL_CHOICE_CN" in html and "AL_MIDPOINTS" in html
-    m = re.search(r"const AL_MIDPOINTS = \{([^}]+)\}", html)
-    assert m, "AL_MIDPOINTS 常量必须在场（单行 const 形式）"
+    """档位代表概率单一事实源锁（按题集代际取表）：现行表三档键值逐一等于后端
+    STRUCT_ANCHOR_LEVELS 同档历史当日封板率；上一代表逐一等于
+    STRUCT_ANCHOR_LEVELS_VA10；更早代际四档中值保持既有刻度；alProb 加权按行代际取表。"""
     import json
-    front = json.loads("{" + re.sub(r"([A-Za-z_][A-Za-z0-9_]*):", r'"\1":', m.group(1)) + "}")
+
+    from backend.analysis.hotlist.auction_leader_ammo import (
+        STRUCT_ANCHOR_LEVELS, STRUCT_ANCHOR_LEVELS_VA10)
+    assert "AL_CHOICE_CN" in html and "AL_MIDPOINTS" in html
+
+    def _table(name):
+        m = re.search(r"const " + name + r" = \{([^}]+)\}", html)
+        assert m, f"{name} 常量必须在场（单行 const 形式）"
+        return json.loads("{" + re.sub(r"([A-Za-z_][A-Za-z0-9_]*):", r'"\1":', m.group(1)) + "}")
+
+    front = _table("AL_MIDPOINTS")
     for level, meta in STRUCT_ANCHOR_LEVELS.items():
         band = meta["bandKey"]
-        assert band in front, f"AL_MIDPOINTS 缺五档键 {band}"
+        assert band in front, f"AL_MIDPOINTS 缺档键 {band}"
         assert front[band] == meta["rate"], \
             f"AL_MIDPOINTS[{band}] 必须等于 STRUCT_ANCHOR_LEVELS[{level}]['rate']（单一事实源）"
-    assert front["high_ge65"] == 0.75 and front["mid_45_65"] == 0.55
-    assert front["low_25_45"] == 0.35 and front["verylow_lt25"] == 0.125
-    assert "AL_MIDPOINTS" in _fn(html, "alProb")
+    assert set(front) == {meta["bandKey"] for meta in STRUCT_ANCHOR_LEVELS.values()}
+    v10 = _table("AL_MIDPOINTS_VA10")
+    for level, meta in STRUCT_ANCHOR_LEVELS_VA10.items():
+        assert v10[meta["bandKey"]] == meta["rate"], "上一代表与后端冻结五档表逐一相等"
+    assert v10["vhigh_ge65"] != front["vhigh_ge65"], "同名档键跨代际费率不同，禁共用一张表"
+    old4 = _table("AL_MIDPOINTS_LEGACY4")
+    assert old4 == {"high_ge65": 0.75, "mid_45_65": 0.55, "low_25_45": 0.35,
+                    "verylow_lt25": 0.125}
+    assert "alMidpointsOf(row)" in _fn(html, "alProb")
+    mid = _fn(html, "alMidpointsOf")
+    assert "row.questionSetVersion === AL_QS_VA10" in mid
+    assert "AL_MIDPOINTS_VA10, ...AL_MIDPOINTS_LEGACY4" in mid
+    assert "AL_MIDPOINTS, ...AL_MIDPOINTS_LEGACY4" in mid
+    assert "low_lt15: '低'" in html and "low_lt15: '<15%'" in html
     # 档位筛选=复选下拉（AL_CHOICE_DD_KEYS 生成，不散落拼接）；旧档四键
     # 已退出候选项（行内徽章/概率加权仍消费 AL_CHOICE_CN/RANGE/MIDPOINTS）
     assert "AL_CHOICE_DD_KEYS.concat(['--'])" in html, "候选须经 AL_CHOICE_DD_KEYS 生成"
@@ -134,8 +152,10 @@ def test_choice_cn_and_midpoints(html):
     assert "（旧档）" not in html and "AL_LEGACY_CHOICE_KEYS" not in html, "旧档候选/后缀已删"
     dd = re.search(r"const AL_CHOICE_DD_KEYS = \[([^\]]*)\]", html)
     assert dd, "AL_CHOICE_DD_KEYS 常量必须在场"
-    for k in ("high_ge65", "mid_45_65", "low_25_45", "verylow_lt25"):
+    for k in ("high_ge65", "mid_45_65", "low_25_45", "verylow_lt25",
+              "mid_15_35", "low_8_15", "vlow_lt8"):
         assert f"'{k}'" not in dd.group(1), f"旧档键 {k} 不在候选项"
+    assert "'low_lt15'" in dd.group(1), "现行低档键在候选项"
 
 
 def test_choice_filter_multiselect_dd(html):
@@ -200,6 +220,8 @@ def test_filter_bar_all_multiselect_dd(html):
         ('hard', 'alHardDD', '催化'),
         ('outcome', 'alOutcomeDD', '结局'),
         ('openVs', 'alOpenVsDD', '开盘涨幅'),
+        ('absorb', 'alAbsorbDD', '承接'),
+        ('follow', 'alFollowDD', '跟风'),
     ]
     for key, box, label in expect:
         assert f"{key}: {{\n    box: '{box}'," in html, f"{label}下拉在 AL_DD 注册"
@@ -209,6 +231,10 @@ def test_filter_bar_all_multiselect_dd(html):
         assert f"alPickOn(f.{key})" in matches, f"{key} 复选并集语义"
     assert "alPickOn(f.choice)" in matches and "alPickOn(f.evid)" in matches
     assert "alPickOn(f.openVs)" in matches
+    assert "alPickOn(f.absorb)" in matches and "alAbsorbKey(row)" in matches
+    assert "alPickOn(f.follow)" in matches and "alFollowKey(row)" in matches
+    core_src = open(RELAY_DIR.joinpath("static", "js", "core.js"), encoding="utf-8").read()
+    assert "absorb: [], absorbDDOpen: false, follow: [], followDDOpen: false" in core_src
     clear_fn = _fn(html, "alClear")
     assert "Object.keys(AL_DD)" in clear_fn and "u[key] = []" in clear_fn, "alClear 泛化数组化"
     assert "alSel(" not in html and "alSet(" not in html, "单选实现（alSel/alSet）退役"
@@ -291,11 +317,11 @@ def test_max_amount_column_replicates_trial(html):
     tooltip 首句与试盘页峰值额逐字同文；默认排序=峰值额降序。"""
     head = _fn(html, "alRenderRows")
     assert "th('峰值额', 'max')" in head
-    assert "承接" not in head, "承接列退场（防回潮）"
+    assert "th('承接" not in head, "承接列退场（防回潮）"
     body = _fn(html, "alRowHtml")
     assert "atNum(r.maxAmount)" in body, "峰值额格读 maxAmount（试盘页同源字段）"
     assert "alMaxAmtTxt(maxV)" in body, "峰值额格经同一格式化出口"
-    assert "承接" not in body and "alAccept" not in html, "承接计算链退役"
+    assert "alAccept" not in html, "承接计算链退役（承接读数由读口透传，页面不自算）"
     tip = "峰值额＝竞价期间委买金额的最高观测值（元）。"
     assert tip in body and tip in _fn(html, "atRender"), "tooltip 首句与试盘页峰值额同文"
     assert "无数据显 -" in body, "缺值显示口径披露"
@@ -332,9 +358,9 @@ def test_seal_bands_and_shapes_cn_kept_with_legacy(html):
     结构锚档五级中文名表在场。"""
     for band, cn in (
         ("vhigh_ge65", "极高"), ("high_35_65", "高"), ("mid_15_35", "中"),
-        ("low_8_15", "低"), ("vlow_lt8", "极低"),
+        ("low_8_15", "低"), ("vlow_lt8", "极低"), ("low_lt15", "低"),
     ):
-        assert f"{band}: '{cn}'" in html, f"五档新键 {band} 中文名必须在场"
+        assert f"{band}: '{cn}'" in html, f"档键 {band} 中文名必须在场"
     for band, cn in (
         ("high_ge65", "高"), ("mid_45_65", "中"), ("low_25_45", "低"), ("verylow_lt25", "极低"),
     ):
@@ -346,8 +372,8 @@ def test_seal_bands_and_shapes_cn_kept_with_legacy(html):
         assert f"{shape}: '{cn}'" in html, f"四格新键 {shape} 中文名必须在场"
     for shape in ("spike_fade: '冲高回落'", "weak_open: '弱开'", "oneword_seal: '一字封板'"):
         assert shape in html, f"历史形态键 {shape} 必须保留"
-    for rng in ("≥65%", "35-65%", "15-35%", "8-15%", "<8%"):
-        assert rng in html, f"五档区间文案 {rng} 必须在场"
+    for rng in ("≥65%", "35-65%", "15-35%", "8-15%", "<8%", "<15%"):
+        assert rng in html, f"档位区间文案 {rng} 必须在场"
 
 
 def test_anchor_gap_columns_filters_absent(html):
@@ -369,10 +395,16 @@ def test_anchor_audit_rules_and_row_badges(html):
     （规则形态不一致）；行内「已重建」「撮合档缺席」徽章。"""
     audit = _fn(html, "alChoiceAudit")
     assert "structAnchorLevel != null" in audit or "r.structAnchorLevel != null" in audit
-    assert "questionSetVersion === 'vA10'" in audit
+    # 是否带锚只看落库锚档，不写死题集代际；代际字符串只在常量定义处出现
+    assert "questionSetVersion === 'vA" not in audit
+    assert "r.questionSetVersion === AL_QS_VA10" in audit
+    literals = re.findall(r"'vA\d+'", html)
+    assert literals.count("'vA10'") == 1 and literals.count("'vA11'") == 1,         "版本字面量只允许出现在常量定义处"
+    assert "const AL_CURRENT_QS = 'vA11'" in html and "const AL_QS_VA10 = 'vA10'" in html
     assert "sealShapeMismatch === true" in audit, "历史代仍按档位×形态方向审计"
     assert "sealAnchorProhibition === true" in audit
     assert "触犯禁令：锚档 L1/L2 不得判高/极高，锚档 L5 不得判极低/低" in audit
+    assert "触犯禁令：锚档 L1–L3 不得判极高，锚档 L5 不得判低" in audit
     assert "相对锚档偏移两档及以上" in audit
     assert "sealMoveSupported === false" in audit
     assert "移档清单证据不足：上调须 2 条（涨停委买额≥1亿、板内排位前1/4）" in audit
@@ -382,6 +414,17 @@ def test_anchor_audit_rules_and_row_badges(html):
     assert "撮合位×首帧→撮合是否回落≥3个百分点" in row
     assert "已重建" in row and "rebuiltAt" in row and "rebuildReason" in row
     assert "撮合档缺席" in row and "matchedReady === false" in row
+    # 结构锚档四轴轴标触发条件仍在档位格渲染函数（一字轴标，alGlyph 单一出口）
+    risk = re.sub(r"\s+", "", _fn(html, "alRiskBadges"))
+    for cond in (
+        "r.absorbThin===true",
+        "r.sectorFollowState==='counted'&&r.sectorFollowN===0",
+        "r.sectorFollowState==='no_board'",
+        "r.breakRiskLevel==='high'",
+        "r.breakRiskLevel==='mid'",
+    ):
+        assert cond in risk, cond
+    assert "alGlyph(" in risk
 
 
 def test_anchor_row_cells_absent(html):
@@ -689,6 +732,19 @@ def test_first_board_badge(html, relay_page_source):
     assert "'首': 'b-orange'" in _fn(html, "atRender"), "试盘页来源芯片配色查表含首板源"
     assert ".b-orange{background:#ffedd5;color:#c2410c}" in relay_page_source, \
         "b-orange 徽章色类在样式表定义"
+
+
+def test_zt_body_badge(html, relay_page_source):
+    """第6源「昨日连板」（徽章「连」）：龙头页徽章/配色查表入册；试盘页芯片配色
+    查表含「连」；色类 b-red 复用样式表既有红系（语义=连板强身份，与档位红不冲突：
+    分列不同区块）；来源列 tooltip 补释义；来源筛选选项随行 selectionSources 动态
+    生成（AL_SOURCE_CN 供文案），无需登记。"""
+    assert "zt_body_board: '连'" in html
+    assert "zt_body_board: 'b-red'" in html
+    assert "'连': 'b-red'" in _fn(html, "atRender"), "试盘页来源芯片配色查表含连板源"
+    assert "连＝昨日连板" in html, "来源列表头 tooltip 补连板源释义"
+    assert ".b-red{background:var(--red-bg);color:var(--red)}" in relay_page_source, \
+        "b-red 徽章色类在样式表定义"
     assert "首＝昨日涨停首板" in html, "来源列 tooltip 标注首板源语义"
     # 两页「来源」表头共用一份五源图例（手动/直播/机会/明天/首板）：龙头页表头 1 处 +
     # 试盘页筛选标签与表头 2 处，图例正文逐字同文（龙头页仅多「主来源在前」前缀）
@@ -760,3 +816,48 @@ def test_morning_narrative_block_in_detail(html):
     assert "morningTxt != null && morningTxt !== curTxt" in detail
     # 块位于叙事面板区之前
     assert detail.index("morningHtml") < detail.index("body +")
+
+
+def test_absorb_follow_glyphs_and_filters(html, relay_page_source):
+    """承接/开盘位/同板块跟风/封单稳定性读口的展示面：一字轴标替代胶囊徽章
+    （无底色单字，不撑行高、不盖开盘涨幅文本；悬停出全称与读数）；「未到涨停价」
+    默认态不出字，开盘位事实并入开盘涨幅格 title；承接、跟风复选筛选带轴标前缀；
+    表仍 16 列（不新增列）。"""
+    row = _fn(html, "alRowHtml")
+    assert "alOpenLimitTag(r)" in row and "alRiskBadges(r)" in row
+    assert "alChoiceAudit(r) +" in row and row.index("alChoiceAudit(r) +") < row.index("alRiskBadges(r)")
+    # 轴标常量表五字（开盘位/承接/同板块跟风/板块归属/封单）+ 渲染走单一 alGlyph 出口
+    assert ("const AL_GLYPH = { limit: '板', thin: '薄', followNone: '孤', "
+            "noBoard: '散', queue: '虚' }") in html
+    assert "alGlyph('limit'" in _fn(html, "alOpenLimitTag"), "开盘涨幅格走 alGlyph"
+    assert "alGlyph(" in _fn(html, "alRiskBadges"), "档位格走 alGlyph"
+    # 悬停全文仍含五轴全称与读数（重建倍数 toFixed(2) 不带百分号沿用既有写法）
+    risk = _fn(html, "alRiskBadges")
+    for text in ("承接薄：成交消耗率 ", "剩余封单占实际流通 ",
+                 "无跟风：同板块撮合涨幅不低于限制一半 0 只",
+                 "无板块归属，同板块跟风不可判",
+                 "封单不稳：09:20 后队列重建 ", "封单波动：09:20 后队列重建 "):
+        assert text in risk, text
+    assert "（读口现算）" in risk and "（该档为旧规则判档）" in risk
+    assert "r.questionSetVersion !== AL_CURRENT_QS" in risk
+    # 「未到涨停价」不再作为页面文字出现，只在开盘涨幅格 title 留「开盘价低于当日涨停价」
+    assert "未到涨停价" not in html
+    assert "开盘价＝当日涨停价" in row and "开盘价低于当日涨停价" in row
+    assert "r.absorbOnRead ? '（读口现算）' : ''" in row, "未到态 title 保留读口现算后缀"
+    # 旧胶囊写法不残留（开盘位小标 + 五个风险徽章）
+    for old in ("badge('涨停价'", "badge('未到涨停价'", "badge('承接薄'", "badge('无跟风'",
+                "badge('无板块'", "badge('封单不稳'", "badge('封单波动'"):
+        assert old not in html, old
+    # 轴标样式类在样式表定义（最小类+颜色类，不复用 .badge）
+    assert ".al-glyph{display:inline-block" in relay_page_source
+    for cls in (".al-glyph-blue{color:var(--blue)}", ".al-glyph-amber{color:var(--amber)}",
+                ".al-glyph-red{color:var(--red)}", ".al-glyph-muted{color:var(--muted)}"):
+        assert cls in relay_page_source, cls
+    # 筛选下拉标签带轴标前缀（键与其余项不变，筛选逻辑不变）
+    assert "thin: '薄 承接薄', thick: '承接厚', na: '无数据'" in html
+    assert ("none: '孤 无跟风（0 只）', some: '有跟风（≥1 只）', "
+            "noboard: '散 无板块归属', na: '无数据'") in html
+    absorb = _fn(html, "alAbsorbKey")
+    assert "r.absorbThin === true ? 'thin' : r.absorbThin === false ? 'thick' : 'na'" in absorb
+    follow = _fn(html, "alFollowKey")
+    assert "r.sectorFollowState === 'counted') return r.sectorFollowN === 0 ? 'none' : 'some'" in follow

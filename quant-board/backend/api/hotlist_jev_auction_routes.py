@@ -23,7 +23,8 @@ from typing import Any
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from backend.analysis.hotlist.auction_leader_ammo import seal_shape_mismatch
+from backend.analysis.hotlist.auction_leader_ammo import (
+    absorb_metrics, open_at_limit, seal_shape_mismatch)
 from backend.data.repositories import repository_factory
 
 router = APIRouter(prefix="/api/hotlist-jev", tags=["hotlist-jev-auction"])
@@ -169,7 +170,7 @@ def _row_of(d: dict, sector: dict | None, with_narrative: bool,
         "sealShapeMismatch": (d["sealShapeMismatch"] if "sealShapeMismatch" in d
                               else seal_shape_mismatch(d.get("auctionSealToday"),
                                                        d.get("auctionProcessShape"))),
-        # 结构锚档（程序直算五级与判档载荷；历史档缺 → None，不改写历史档）
+        # 结构锚档（程序直算档位与判档载荷；历史档缺 → None，不改写历史档）
         "structAnchorLevel": d.get("structAnchorLevel"),
         "structAnchorRate": d.get("structAnchorRate"),
         "structAnchorN": d.get("structAnchorN"),
@@ -179,7 +180,7 @@ def _row_of(d: dict, sector: dict | None, with_narrative: bool,
         "shapeRule": d.get("shapeRule"),
         "structAnchorState": d.get("structAnchorState"),
         "structFacts": d.get("structFacts"),
-        # 封板五档审计四字段（随判答落库；历史档缺 → None）+ 叙事重建留痕
+        # 封板档位审计四字段（随判答落库；历史档缺 → None）+ 叙事重建留痕
         # （重建链已写在档上，这里只读透传）
         "sealAnchorGap": d.get("sealAnchorGap"),
         "sealAnchorProhibition": d.get("sealAnchorProhibition"),
@@ -229,6 +230,48 @@ def _row_of(d: dict, sector: dict | None, with_narrative: bool,
         row["questionsRaw"] = d.get("questionsRaw")
         row["responseRaw"] = d.get("responseRaw")
     return row
+
+
+def _apply_absorb(row: dict, trial_row: dict | None) -> None:
+    """行内承接/开盘位/同板块跟风读数（逐行写回）：新规则判档档直读落库判档
+    载荷 structFacts（absorbOnRead=False）；旧档按当日试盘行现算承接读数与开盘位
+    （absorbOnRead=True；同板块跟风与封顶标记旧档不可判，None）；无试盘行全 None。
+    读口不改写历史档。"""
+    facts = row.get("structFacts")
+    facts = facts if isinstance(facts, dict) else {}
+    ts = row.get("trialStrength")
+    ts = ts if isinstance(ts, dict) else {}
+    on_read = False
+    if "absorbThin" in facts:
+        m = {k: facts.get(k) for k in (
+            "openAtLimit", "openAtLimitSrc", "consumePct", "residualQueue",
+            "residualFloatPct", "queueStale", "queueRebuildX", "absorbThin",
+            "breakRiskLevel", "caps", "sectorDemoted")}
+        m["sectorFollowN"] = (facts.get("sectorFollowN")
+                              if facts.get("sectorFollowN") is not None else ts.get("followN"))
+        m["sectorFollowState"] = (facts.get("sectorFollowState")
+                                  if facts.get("sectorFollowState") is not None
+                                  else ts.get("followState"))
+    elif isinstance(trial_row, dict):
+        am = absorb_metrics(trial_row)
+        oal, src = open_at_limit(row.get("code"), trial_row.get("p0925"),
+                                 row.get("auctionPct"))
+        m = {"openAtLimit": oal, "openAtLimitSrc": src,
+             "consumePct": am["consume_pct"], "residualQueue": am["residual_queue"],
+             "residualFloatPct": am["residual_float_pct"],
+             "queueStale": am["queue_stale"], "queueRebuildX": am["queue_rebuild_x"],
+             "absorbThin": am["absorb_thin"], "breakRiskLevel": am["break_risk_level"],
+             "caps": None, "sectorDemoted": None,
+             "sectorFollowN": None, "sectorFollowState": None}
+        on_read = True
+    else:
+        m = {k: None for k in (
+            "openAtLimit", "openAtLimitSrc", "consumePct", "residualQueue",
+            "residualFloatPct", "queueStale", "queueRebuildX", "absorbThin",
+            "breakRiskLevel", "caps", "sectorDemoted", "sectorFollowN",
+            "sectorFollowState")}
+    row.update(m)
+    row["absorbOnRead"] = on_read
 
 
 @router.get("/auction-leaders")
@@ -390,6 +433,7 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
         r["jjAmount"] = (tr0 or {}).get("jj_amount")
         r["maxAmount"] = (tr0 or {}).get("max_amount")
         r["endTime"] = (tr0 or {}).get("end_time")
+        _apply_absorb(r, tr0)
     rows.sort(key=lambda r: (str(r.get("tradingDate") or ""), str(r.get("board") or ""),
                              str(r.get("code") or "")), reverse=False)
     rows.sort(key=lambda r: str(r.get("tradingDate") or ""), reverse=True)
@@ -818,6 +862,13 @@ def get_auction_trial(date: str | None = None) -> dict[str, Any]:
                 r["boardHist"] = a["boardHist"]
             if a.get("labelGroups"):
                 r["labelGroups"] = a["labelGroups"]
+            am = absorb_metrics(row)
+            r["consume_pct"] = am["consume_pct"]
+            r["residual_queue"] = am["residual_queue"]
+            r["residual_float_pct"] = am["residual_float_pct"]
+            r["queue_stale"] = am["queue_stale"]
+            r["queue_rebuild_x"] = am["queue_rebuild_x"]
+            r["break_risk_level"] = am["break_risk_level"]
             named_rows[str(code)] = r
         unmapped_bk: set[str] = set()
         try:   # 事件桶词表单源（review minor-4）：与 _bridge_hist/_root_event_buckets 同用 VOTE_EXCLUDE

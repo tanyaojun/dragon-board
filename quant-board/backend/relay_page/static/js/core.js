@@ -86,7 +86,8 @@ const STATE = { series: [], day: null, slots: [], rawSlots: [], eod: null, label
           choice: [], choiceDDOpen: false, evid: [], evidDDOpen: false,
           shape: [], shapeDDOpen: false, carry: [], carryDDOpen: false,
           hard: [], hardDDOpen: false, outcome: [], outcomeDDOpen: false,
-          openVs: [], openVsDDOpen: false },
+          openVs: [], openVsDDOpen: false,
+          absorb: [], absorbDDOpen: false, follow: [], followDDOpen: false },
   alSort: { key: 'max', dir: -1 },
   alNarr: {},
   alSeries: {},   // [date]→{loading}|{doc}|{error} 缓存

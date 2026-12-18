@@ -10,7 +10,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from backend.analysis.hotlist.auction_leader_ammo import STRUCT_ANCHOR_LEVELS
+from backend.analysis.hotlist.auction_leader_ammo import (
+    QUESTION_SET_VERSION_AUCTION_LEADER,
+    STRUCT_ANCHOR_LEVELS,
+    STRUCT_ANCHOR_LEVELS_VA10)
 
 
 def _load_eval_module():
@@ -37,20 +40,30 @@ def _doc(**over):
 
 # ── 代表概率单一事实源 ─────────────────────────────────────────────────────
 
-def test_midpoints_five_bands_come_from_struct_anchor_levels():
-    """五档代表概率=结构锚档同档历史封板率（bandKey 映射导入，不重抄数字）。"""
-    for meta in STRUCT_ANCHOR_LEVELS.values():
-        assert E.MIDPOINTS[meta["bandKey"]] == meta["rate"]
-    assert E.MIDPOINTS["vlow_lt8"] == 0.049
-    assert E.MIDPOINTS["vhigh_ge65"] == 0.789
+def test_midpoints_current_generation_come_from_struct_anchor_levels():
+    """现行代代表概率=结构锚档同档历史封板率（bandKey 映射导入，不重抄数字）；
+    同名档键与 vA10 冻结表费率不同，两表不得混用。"""
+    cur = E._midpoints_for(QUESTION_SET_VERSION_AUCTION_LEADER)
+    assert {k: cur[k] for k in cur} == \
+        {m["bandKey"]: m["rate"] for m in STRUCT_ANCHOR_LEVELS.values()}
+    va10 = E._midpoints_for("vA10")
+    assert {k: va10[k] for k in va10} == \
+        {m["bandKey"]: m["rate"] for m in STRUCT_ANCHOR_LEVELS_VA10.values()}
+    # 同名档键跨代际费率不同（混表即错）
+    assert cur["vhigh_ge65"] == STRUCT_ANCHOR_LEVELS[5]["rate"] \
+        != STRUCT_ANCHOR_LEVELS_VA10[5]["rate"] == va10["vhigh_ge65"]
+    assert cur["high_35_65"] == STRUCT_ANCHOR_LEVELS[4]["rate"] \
+        != STRUCT_ANCHOR_LEVELS_VA10[4]["rate"] == va10["high_35_65"]
 
 
 def test_midpoints_legacy_four_bands_unchanged():
-    """历史代际四档=旧中点常量（旧档回算口径不变）。"""
-    assert E.MIDPOINTS["high_ge65"] == 0.75
-    assert E.MIDPOINTS["mid_45_65"] == 0.55
-    assert E.MIDPOINTS["low_25_45"] == 0.35
-    assert E.MIDPOINTS["verylow_lt25"] == 0.125
+    """历史代际四档=旧中点常量（旧档回算口径不变）；缺省/未知代际回落旧表。"""
+    assert E.LEGACY_MIDPOINTS["high_ge65"] == 0.75
+    assert E.LEGACY_MIDPOINTS["mid_45_65"] == 0.55
+    assert E.LEGACY_MIDPOINTS["low_25_45"] == 0.35
+    assert E.LEGACY_MIDPOINTS["verylow_lt25"] == 0.125
+    for qs in (None, "vA9", "unknown_gen"):
+        assert E._midpoints_for(qs) == E.LEGACY_MIDPOINTS
 
 
 # ── _metrics：锚档桶与审计计数 ─────────────────────────────────────────────
@@ -136,6 +149,104 @@ def test_baseline_skips_unsettled_and_unknown_distribution():
     assert bl["anchor"] == {"brier": None, "n": 0}
     assert bl["baseRate"] == {"brier": None, "n": 0}
     assert bl["looDay"] is False
+
+
+# ── 代际取表：混代各取各表；新轴分桶 ───────────────────────────────────────
+
+def test_mixed_generations_use_own_tables():
+    """vA10 档与现行代档混算时各取各表（同名档键费率不同不混用）；锚档
+    level→bandKey 同样按代际取表（vA10 的 L3=mid_15_35）；代际缺省回落旧
+    四档表（未知档键代表概率 None 不计入 Brier，不抛异常）。"""
+    cur = QUESTION_SET_VERSION_AUCTION_LEADER
+    assert E._anchor_band(3, "vA10") == "mid_15_35"
+    assert E._anchor_band(3, cur) == "low_lt15"
+    assert E._anchor_band(3, None) is None
+    assert E._anchor_band("bad", "vA10") is None
+    docs = [
+        _doc(_id="a", questionSetVersion="vA10", structAnchorLevel=3,
+             sealAnchorGap=0,
+             auctionSealProbabilities={"vlow_lt8": 1.0}, outcomeSealedToday=False),
+        _doc(_id="b", questionSetVersion=cur, auctionSealToday="vhigh_ge65",
+             structAnchorLevel=5, sealAnchorGap=0,
+             auctionSealProbabilities={"vhigh_ge65": 1.0}, outcomeSealedToday=True),
+        _doc(_id="c", questionSetVersion=None, auctionSealToday="high_ge65",
+             auctionSealProbabilities={"vhigh_ge65": 1.0}, outcomeSealedToday=False),
+    ]
+    m = E._metrics(docs)
+    # model Brier：a 用 vA10 表 0.049、b 用现行表 0.824；c 旧表无 vhigh_ge65
+    # 键 → p=None 不计入（n=2）
+    assert m["brier"] == round(((0.049 - 0) ** 2 + (0.824 - 1) ** 2) / 2, 4)
+    assert m["baselines"]["model"]["n"] == 2
+    # anchor：a L3 → vA10 mid_15_35=0.28；b L5 → 现行 0.824；c 无锚档表回落
+    # baseRate（单日全样本 1/3）
+    bl = m["baselines"]
+    assert bl["anchor"]["brier"] == round(
+        ((0.28 - 0) ** 2 + (0.824 - 1) ** 2 + (1 / 3 - 0) ** 2) / 3, 4)
+
+
+def test_new_axis_buckets_skip_old_and_group_new():
+    """新轴分桶只统计带 structFacts.openAtLimit 新键的档（旧档/无载荷档跳过）；
+    开盘位/承接厚薄/同板块跟风/炸板风险/封顶轴/板块降档各出 n/封板数/封板率。"""
+    new_fa = {"openAtLimit": True, "absorbThin": False,
+              "sectorFollowState": "counted", "sectorFollowN": 4,
+              "breakRiskLevel": "mid", "caps": [], "sectorDemoted": False}
+    docs = [
+        _doc(_id="old", structAnchorLevel=1),
+        _doc(_id="s1", structFacts=dict(new_fa), outcomeSealedToday=True),
+        _doc(_id="s2", structFacts={**new_fa, "openAtLimit": False,
+                                    "absorbThin": True,
+                                    "sectorFollowN": 0,
+                                    "breakRiskLevel": None,
+                                    "caps": ["below_limit", "absorb_thin"],
+                                    "sectorDemoted": True},
+             outcomeSealedToday=False),
+        _doc(_id="s3", structFacts={**new_fa, "sectorFollowState": "no_board",
+                                    "sectorFollowN": None},
+             outcomeSealedToday=False),
+    ]
+    ax = E._metrics(docs)["newAxisBuckets"]
+    assert ax["openAtLimit"] == {
+        "at_limit": {"n": 2, "sealedN": 1, "sealedRate": 50.0},
+        "below_limit": {"n": 1, "sealedN": 0, "sealedRate": 0.0}}
+    assert ax["absorbThin"] == {
+        "thick": {"n": 2, "sealedN": 1, "sealedRate": 50.0},
+        "thin": {"n": 1, "sealedN": 0, "sealedRate": 0.0}}
+    assert ax["sectorFollow"] == {
+        "3_5": {"n": 1, "sealedN": 1, "sealedRate": 100.0},
+        "0": {"n": 1, "sealedN": 0, "sealedRate": 0.0},
+        "no_board": {"n": 1, "sealedN": 0, "sealedRate": 0.0}}
+    assert ax["breakRiskLevel"] == {
+        "mid": {"n": 2, "sealedN": 1, "sealedRate": 50.0},
+        "unknown": {"n": 1, "sealedN": 0, "sealedRate": 0.0}}
+    assert ax["caps"] == {
+        "none": {"n": 2, "sealedN": 1, "sealedRate": 50.0},
+        "below_limit": {"n": 1, "sealedN": 0, "sealedRate": 0.0},
+        "absorb_thin": {"n": 1, "sealedN": 0, "sealedRate": 0.0}}
+    assert ax["sectorDemoted"] == {
+        "false": {"n": 2, "sealedN": 1, "sealedRate": 50.0},
+        "true": {"n": 1, "sealedN": 0, "sealedRate": 0.0}}
+    # 宽度四轴与遗留候选监控桶：带 sectorBreadth 的档分组，旧载荷档 unknown/na
+    docs.append(_doc(_id="s4", structFacts={**new_fa, "openAtLimit": False,
+                                            "limitPct": 10.0, "matchPct": 4.22,
+                                            "sectorBreadth": {"poolN": 61,
+                                                              "nearN": 0,
+                                                              "strongN": 8,
+                                                              "amtRank": 3}},
+                     outcomeSealedToday=True))
+    ax = E._metrics(docs)["newAxisBuckets"]
+    assert ax["breadthPoolN"]["31_plus"]["sealedN"] == 1
+    assert ax["breadthPoolN"]["unknown"]["n"] == 3
+    assert ax["breadthNearN"]["0"]["sealedRate"] == 100.0
+    assert ax["breadthStrongN"]["6_plus"]["n"] == 1
+    assert ax["breadthAmtRank"]["top_quarter"]["n"] == 1
+    assert ax["nearLimitDist"]["gt1p5"]["n"] == 1
+    assert ax["nearLimitDist"]["unknown"]["n"] == 1
+    assert ax["nearLimitDist"]["na"]["n"] == 2
+    assert ax["limitOpenStrongGe3"]["na"]["n"] == 2
+    # 撮合涨幅带监控桶：s1/s2/s3 无 matchPct → unknown；s4 撮合 4.22<半限 → 候选带
+    assert ax["matchedBand"]["3p5_to_half"]["n"] == 1
+    assert ax["matchedBand"]["3p5_to_half"]["sealedN"] == 1
+    assert ax["matchedBand"]["unknown"]["n"] == 3
 
 
 # ── 区间评估：分代分组与代际过滤 ───────────────────────────────────────────

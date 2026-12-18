@@ -749,6 +749,13 @@ error, days, logPath, artifactPath, logTail}`。产物先写临时文件、成�
   并集徽章，登记序）；试盘读失败 → `trialReadError` 留痕。
 - `GET /api/hotlist-jev/auction-leaders`：行源 = labels ∪ 冻结人群档（缺档行
   `labelMissing`）∪ picks（`status=pending`）；顶层 `sourceMeta`=注册表徽章/排序。
+  行内承接/开盘位/同板块跟风读数：`openAtLimit / openAtLimitSrc / consumePct / residualQueue /
+  residualFloatPct / queueStale / queueRebuildX / absorbThin / breakRiskLevel / sectorFollowN /
+  sectorFollowState / sectorDemoted / caps`；新规则判档档直读落库判档载荷，旧档按当日试盘行现算
+  承接读数与开盘位（`absorbOnRead=true`，跟风与封顶标记为 `null`），无试盘行全 `null`。
+- `GET /api/hotlist-jev/auction-trial`：试盘行新增 `consume_pct / residual_queue /
+  residual_float_pct / queue_stale / queue_rebuild_x / break_risk_level`（成交消耗率=竞价成交额÷
+  撮合时涨停委买额；与龙头读口同一实现，冻结档不回写）。
 
 ### `GET /api/hotlist-jev/dieban-review`
 

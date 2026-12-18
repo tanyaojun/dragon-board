@@ -157,22 +157,56 @@ def test_seal_question_anchor_locked_bands():
     ins = AL.QUESTIONS_AUCTION_LEADER["auction_leader_seal_today"]["instructions"]
     assert "偏离依据" not in ins, "偏离依据题退场后不得留悬空引用"
     assert "概率中枢=「结构锚档」行的锚档" in ins, "封板题以结构锚档定中枢"
-    assert "只允许相对锚档上移或下移一档" in ins
+    assert "L1–L3 低、L4 高、L5 极高" in ins, "低位三档合并刻度进题面"
+    assert "只允许相对锚档所在档上移或下移一档" in ins
     assert "清单外证据" in ins and "只调 confidence，不移档" in ins
-    assert "不得判 high_35_65 或 vhigh_ge65" in ins and "不得判 vlow_lt8 或 low_8_15" in ins
+    assert "「竞价承接」行与「板块竞价跟风」行只调 confidence，不作移档证据" in ins
+    assert "锚档 L1、L2、L3 不得判 vhigh_ge65" in ins and "锚档 L5 不得判 low_lt15" in ins
     assert "「昨日结构」行昨日未封板" in ins
     assert "硬一字" in ins, "一字板分支保留（零值=无对手盘非抛压）"
     # 协议事实：choice 题对同一叙事独立判答，题面不得引用其他题的判答
     for other in ("「过程形态」题判答", "「续板基础」题判答", "「催化硬度」题判答"):
         assert other not in ins, other
     crit = AL.QUESTIONS_AUCTION_LEADER["auction_leader_seal_today"]["criteria"]
-    assert list(crit) == ["vhigh_ge65", "high_35_65", "mid_15_35", "low_8_15",
-                          "vlow_lt8", "insufficient"]
-    assert AL.SEAL_BANDS_AUCTION_LEADER == ("vlow_lt8", "low_8_15", "mid_15_35",
-                                            "high_35_65", "vhigh_ge65")
-    # 五档刻度单一事实源：封板档位键 = 结构锚档 bandKey 全集
+    assert list(crit) == ["vhigh_ge65", "high_35_65", "low_lt15", "insufficient"]
+    assert AL.SEAL_BANDS_AUCTION_LEADER == ("low_lt15", "high_35_65", "vhigh_ge65")
+    # 三档刻度单一事实源：封板档位键 = 结构锚档 bandKey 全集（低位三档同键）
     assert set(crit) - {"insufficient"} == {
         m["bandKey"] for m in AL.STRUCT_ANCHOR_LEVELS.values()}
+
+
+def test_seal_criteria_matches_seal_audit_functions():
+    """三档 criteria 与 seal_anchor_gap/prohibition/move_supported 逐格一致：
+    同档不偏移；可判移档恰 ±1 且需 ≥2 条同向清单证据；L1–L3→vhigh、L5→low
+    触禁令（criteria 不列该路径、move_supported 判 False）。"""
+    crit = AL.QUESTIONS_AUCTION_LEADER["auction_leader_seal_today"]["criteria"]
+    assert crit["vhigh_ge65"] == "极高 ≥65%：锚档 L5（未触发移档时）；或锚档 L4 且两条上调证据同时在场"
+    assert crit["high_35_65"] == ("高 35%–65%：锚档 L4（未触发移档时）；或锚档 L5 且至少两条下调证据"
+                                  "同时在场；或锚档 L1–L3 且两条上调证据同时在场")
+    assert crit["low_lt15"] == ("低 <15%：锚档 L1、L2、L3（未触发移档时）；或锚档 L4 且至少两条下调"
+                                "证据同时在场")
+    up2 = {"ztBuyGe1Yi": True, "rankTopQ": True}
+    up1 = {"ztBuyGe1Yi": True, "rankTopQ": None}
+    down2 = {"ztBuyLt01Yi": True, "rankBottomQ": True, "prevNotSealed": False}
+    for lv in range(1, 6):
+        band = AL.STRUCT_ANCHOR_LEVELS[lv]["bandKey"]
+        assert AL.seal_anchor_gap(band, lv) == 0
+        assert AL.seal_anchor_prohibition(band, lv) is False
+        assert AL.seal_move_supported(band, lv, up2) is None
+        for choice in AL.SEAL_BANDS_AUCTION_LEADER:
+            gap = AL.seal_anchor_gap(choice, lv)
+            proh = AL.seal_anchor_prohibition(choice, lv)
+            assert proh == ((lv in (1, 2, 3) and choice == "vhigh_ge65")
+                            or (lv == 5 and choice == "low_lt15"))
+            if proh:
+                assert abs(gap) == 2
+                assert AL.seal_move_supported(choice, lv, up2) is False
+            elif gap == 1:
+                assert AL.seal_move_supported(choice, lv, up2) is True
+                assert AL.seal_move_supported(choice, lv, up1) is False
+            elif gap == -1:
+                assert AL.seal_move_supported(choice, lv, down2) is True
+                assert AL.seal_move_supported(choice, lv, up1) is False
 
 
 def test_carry_question_cites_only_lines_the_narrative_emits():

@@ -8,6 +8,7 @@ const AL_CHOICE_CN = {
   mid_15_35: '中',
   low_8_15: '低',
   vlow_lt8: '极低',
+  low_lt15: '低',
   insufficient: '证据不足',
 }
 const AL_CHOICE_RANGE = {
@@ -20,9 +21,10 @@ const AL_CHOICE_RANGE = {
   mid_15_35: '15-35%',
   low_8_15: '8-15%',
   vlow_lt8: '<8%',
+  low_lt15: '<15%',
 }
 // 旧档筛选项退役（旧四档键不再入选；行内徽章/概率加权仍消费 CN/RANGE/MIDPOINTS）
-const AL_CHOICE_DD_KEYS = ['vhigh_ge65', 'high_35_65', 'mid_15_35', 'low_8_15', 'vlow_lt8', 'insufficient']
+const AL_CHOICE_DD_KEYS = ['vhigh_ge65', 'high_35_65', 'low_lt15', 'insufficient']
 const AL_HARD_CN = {
   hard_fact: '硬催化',
   sector_story: '板块叙事',
@@ -69,7 +71,18 @@ const AL_CARRY_BADGE = {
   carry_weak: 'b-blue',
   insufficient: 'b-gray',
 }
-const AL_MIDPOINTS = { vhigh_ge65: 0.789, high_35_65: 0.375, mid_15_35: 0.28, low_8_15: 0.095, vlow_lt8: 0.049, high_ge65: 0.75, mid_45_65: 0.55, low_25_45: 0.35, verylow_lt25: 0.125 }
+// 档位代表概率（与后端结构锚档刻度表同源，按题集代际取表）：现行代三档；
+// 上一代五档；更早代际四档（历史档概率加权仍按其所属代际的中点换算）
+const AL_CURRENT_QS = 'vA11'
+const AL_QS_VA10 = 'vA10'
+const AL_MIDPOINTS = { vhigh_ge65: 0.824, high_35_65: 0.5, low_lt15: 0.072 }
+const AL_MIDPOINTS_VA10 = { vhigh_ge65: 0.789, high_35_65: 0.375, mid_15_35: 0.28, low_8_15: 0.095, vlow_lt8: 0.049 }
+const AL_MIDPOINTS_LEGACY4 = { high_ge65: 0.75, mid_45_65: 0.55, low_25_45: 0.35, verylow_lt25: 0.125 }
+function alMidpointsOf(row) {
+  return row.questionSetVersion === AL_QS_VA10
+    ? { ...AL_MIDPOINTS_VA10, ...AL_MIDPOINTS_LEGACY4 }
+    : { ...AL_MIDPOINTS, ...AL_MIDPOINTS_LEGACY4 }
+}
 // 选股源徽章（多源选股：selectionSources 首位=主来源；历史档源殿后）
 // 展示文案精简（播/机）；读口注册表徽章保持原文案（语料不变）
 const AL_SOURCE_CN = {
@@ -78,6 +91,7 @@ const AL_SOURCE_CN = {
   preopen_opportunity: '机',
   tomorrow_topic: '明',
   zt_first_board: '首',
+  zt_body_board: '连',
   auction_trial_strength: '试盘强度',
   jiuyan_dragon_t1: '龙序',
 }
@@ -87,6 +101,7 @@ const AL_SOURCE_BADGE = {
   preopen_opportunity: 'b-amber',
   tomorrow_topic: 'b-teal',
   zt_first_board: 'b-orange',
+  zt_body_board: 'b-red',
   auction_trial_strength: 'b-gray',
   jiuyan_dragon_t1: 'b-gray',
 }
@@ -132,7 +147,7 @@ function alMaxAmtTxt(v) {
 }
 function alProb(row) {
   const p = row.probabilities || {}
-  const parts = Object.entries(AL_MIDPOINTS).map((kv) => [Number(p[kv[0]] || 0), kv[1]])
+  const parts = Object.entries(alMidpointsOf(row)).map((kv) => [Number(p[kv[0]] || 0), kv[1]])
   const total = parts.reduce((a, kv) => a + kv[0], 0)
   if (total <= 0.0001) return { text: '-', val: null }
   const est = parts.reduce((a, kv) => a + kv[0] * kv[1], 0) / total
@@ -146,7 +161,7 @@ function alPctTxt(v) {
 }
 // 档位审计 ⚠（只披露不覆盖档位）：历史代=档位×形态方向；结构锚档代=禁令/偏移两档/移档证据不足
 function alChoiceAudit(r) {
-  const isAnchored = r.structAnchorLevel != null || r.questionSetVersion === 'vA10'
+  const isAnchored = r.structAnchorLevel != null
   if (!isAnchored) {
     return r.sealShapeMismatch === true
       ? '<span class="badge b-amber" title="档位与形态方向不一致：档位判高而形态非稳强，或档位判低而形态稳强（只披露，不覆盖模型档位）">⚠</span>'
@@ -155,7 +170,10 @@ function alChoiceAudit(r) {
   const g = r.sealAnchorGap
   let tip = ''
   if (r.sealAnchorProhibition === true)
-    tip = '触犯禁令：锚档 L1/L2 不得判高/极高，锚档 L5 不得判极低/低'
+    tip =
+      r.questionSetVersion === AL_QS_VA10
+        ? '触犯禁令：锚档 L1/L2 不得判高/极高，锚档 L5 不得判极低/低'
+        : '触犯禁令：锚档 L1–L3 不得判极高，锚档 L5 不得判低'
   else if (g != null && Math.abs(g) >= 2)
     tip = '相对锚档偏移两档及以上'
   else if ((g === 1 || g === -1) && r.sealMoveSupported === false)
@@ -165,6 +183,49 @@ function alChoiceAudit(r) {
   return tip
     ? '<span class="badge b-amber" title="' + esc(tip) + '">⚠</span>'
     : ''
+}
+// 一字轴标（结构锚档四轴 + 开盘位）：无底色单字，悬停出全称与读数；改字只动本表
+const AL_GLYPH = { limit: '板', thin: '薄', followNone: '孤', noBoard: '散', queue: '虚' }
+function alGlyph(key, cls, tip) {
+  return (
+    '<span class="al-glyph ' + cls + '" title="' + esc(tip) + '">' + esc(AL_GLYPH[key]) + '</span>'
+  )
+}
+// 开盘位轴标（开盘涨幅格）：涨停价开盘出「板」；未到为默认态不出字，
+// 开盘位事实由行渲染并入开盘涨幅格 title；不可判不出
+function alOpenLimitTag(r) {
+  if (r.openAtLimit === true) return alGlyph('limit', 'al-glyph-blue', '开盘价＝当日涨停价')
+  return ''
+}
+// 结构锚档四轴轴标（档位格，审计 ⚠ 之后；承接/同板块跟风/板块归属/封单，只披露判档载荷读数，不覆盖档位）
+function alRiskBadges(r) {
+  const tail =
+    (r.absorbOnRead ? '（读口现算）' : '') +
+    (r.questionSetVersion !== AL_CURRENT_QS ? '（该档为旧规则判档）' : '')
+  const pct = (v, d) => (typeof v === 'number' && isFinite(v) ? v.toFixed(d) + '%' : '-')
+  const mult = (v) => (typeof v === 'number' && isFinite(v) ? v.toFixed(2) : '不可判')
+  const out = []
+  if (r.absorbThin === true)
+    out.push(
+      alGlyph(
+        'thin',
+        'al-glyph-amber',
+        '承接薄：成交消耗率 ' + pct(r.consumePct, 1) + '；剩余封单占实际流通 ' + pct(r.residualFloatPct, 2) + tail,
+      ),
+    )
+  if (r.sectorFollowState === 'counted' && r.sectorFollowN === 0)
+    out.push(alGlyph('followNone', 'al-glyph-amber', '无跟风：同板块撮合涨幅不低于限制一半 0 只' + tail))
+  if (r.sectorFollowState === 'no_board')
+    out.push(alGlyph('noBoard', 'al-glyph-muted', '无板块归属，同板块跟风不可判' + tail))
+  if (r.breakRiskLevel === 'high')
+    out.push(
+      alGlyph('queue', 'al-glyph-red',
+        '封单不稳：09:20 后队列重建 ' + mult(r.queueRebuildX) + ' 倍' + tail),
+    )
+  else if (r.breakRiskLevel === 'mid')
+    out.push(alGlyph('queue', 'al-glyph-amber',
+        '封单波动：09:20 后队列重建 ' + mult(r.queueRebuildX) + ' 倍' + tail))
+  return out.join('')
 }
 function alConfTip(r, key) {
   if (r.gate && r.gate.applied && (r.gate.forcedKeys || []).includes(key))
@@ -200,6 +261,8 @@ function alMatches(row, f) {
   if (alPickOn(f.hard) && !f.hard.includes(row.leaderCatalystHardness || '')) return false
   if (alPickOn(f.outcome) && !f.outcome.includes(alOutcomeKey(row))) return false
   if (alPickOn(f.openVs) && !f.openVs.includes(alOpenVsKey(row))) return false
+  if (alPickOn(f.absorb) && !f.absorb.includes(alAbsorbKey(row))) return false
+  if (alPickOn(f.follow) && !f.follow.includes(alFollowKey(row))) return false
   if (f.q) {
     const q = f.q.toLowerCase()
     // 名称/代码/拼音首字母走 kplStockHit 统一出口（首字母映射缺席退回名称/代码）；板块仅包含匹配
@@ -452,6 +515,33 @@ function alOpenVsCnt() {
   }
   return cnt
 }
+// 承接/同板块跟风筛选键（读判档载荷读数：承接薄=成交消耗率≥50% 或剩余封单占实际流通<0.3%；
+// 跟风=同板块撮合涨幅不低于限制一半的家数；不可判归「无数据」）
+const AL_ABSORB_CN = { thin: '薄 承接薄', thick: '承接厚', na: '无数据' }
+function alAbsorbKey(r) {
+  return r.absorbThin === true ? 'thin' : r.absorbThin === false ? 'thick' : 'na'
+}
+function alAbsorbCnt() {
+  const cnt = {}
+  for (const r of alRows()) {
+    const k = alAbsorbKey(r)
+    cnt[k] = (cnt[k] || 0) + 1
+  }
+  return cnt
+}
+const AL_FOLLOW_CN = { none: '孤 无跟风（0 只）', some: '有跟风（≥1 只）', noboard: '散 无板块归属', na: '无数据' }
+function alFollowKey(r) {
+  if (r.sectorFollowState === 'counted') return r.sectorFollowN === 0 ? 'none' : 'some'
+  return r.sectorFollowState === 'no_board' ? 'noboard' : 'na'
+}
+function alFollowCnt() {
+  const cnt = {}
+  for (const r of alRows()) {
+    const k = alFollowKey(r)
+    cnt[k] = (cnt[k] || 0) + 1
+  }
+  return cnt
+}
 const AL_DD = {
   board: {
     box: 'alBoardDD',
@@ -516,6 +606,18 @@ const AL_DD = {
     label: '开盘涨幅',
     cnt: alOpenVsCnt,
     opts: () => alMapOpts(AL_OPEN_VS_CN),
+  },
+  absorb: {
+    box: 'alAbsorbDD',
+    label: '承接',
+    cnt: alAbsorbCnt,
+    opts: () => alMapOpts(AL_ABSORB_CN),
+  },
+  follow: {
+    box: 'alFollowDD',
+    label: '跟风',
+    cnt: alFollowCnt,
+    opts: () => alMapOpts(AL_FOLLOW_CN),
   },
 }
 function alDDHtml(key) {
@@ -657,7 +759,7 @@ function alRenderRows() {
     th('开盘涨幅', 'open') +
     th('峰值额', 'max') +
     th('封板概率', 'prob') +
-    '<th title="选股源命中（主来源在前；播＝09:15 竞价看龙头直播推送；手动＝已勾选；机＝盘前机会早知道文章；明＝KPL 热点话题「明天炒什么」；首＝昨日涨停首板）">来源</th>' +
+    '<th title="选股源命中（主来源在前；播＝09:15 竞价看龙头直播推送；手动＝已勾选；机＝盘前机会早知道文章；明＝KPL 热点话题「明天炒什么」；首＝昨日涨停首板；连＝昨日连板）">来源</th>' +
     '<th>档位</th><th>形态</th><th>续板基础</th><th>催化</th>' +
     '<th title="事件/新闻/题材证据与监管风险徽章（昨收盘数据；悬停看明细）">事件</th><th>结局</th></tr>' +
     (pg.rows.length
@@ -776,6 +878,13 @@ function alRowHtml(r, f) {
           : ''
   const openV = r.pct0925 != null ? r.pct0925 : r.auctionPct
   const openTxt = alPctTxt(openV)
+  // 开盘位事实并入开盘涨幅格 title（默认态不出字，只留 title 文案）
+  const openLimitNote =
+    r.openAtLimit === true
+      ? '；开盘价＝当日涨停价'
+      : r.openAtLimit === false
+        ? '；开盘价低于当日涨停价' + (r.absorbOnRead ? '（读口现算）' : '')
+        : ''
   // 峰值额＝竞价期间委买金额最高观测值（与竞价试盘页同字段；试盘行原料缺位显 -）
   const maxV = atNum(r.maxAmount)
   const maxTip =
@@ -835,8 +944,11 @@ function alRowHtml(r, f) {
     kcls(openV) +
     '" title="开盘涨幅＝09:25 撮合（与竞价试盘页同字段' +
     openSrcNote +
-    '）">' +
+    '）' +
+    openLimitNote +
+    '">' +
     openTxt +
+    alOpenLimitTag(r) +
     '</td>' +
     '<td class="num" title="' +
     esc(maxTip) +
@@ -851,6 +963,7 @@ function alRowHtml(r, f) {
     '</td><td>' +
     choice +
     alChoiceAudit(r) +
+    alRiskBadges(r) +
     '</td><td>' +
     shapeCell +
     shapeWarn +

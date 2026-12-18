@@ -174,6 +174,11 @@ def test_leaders_rows_aligned_with_trial_fields(client):
     assert row["jjAmount"] == 5e7, "竞价成交额=撮合终值（与试盘页 jj_amount 同源）"
     assert row["maxAmount"] == 1.2e7, "峰值额=序列峰值帧委买额（与试盘页 max_amount 同源）"
     assert row["endTime"] == "09:25:00", "试盘结束=在池至撮合（与试盘页 end_time 同源）"
+    # 旧档（判档载荷无承接键）承接读数按当日试盘行现算：消耗率 5e7/1.2e7、absorbOnRead
+    assert row["absorbOnRead"] is True
+    assert row["consumePct"] == pytest.approx(5e7 / 1.2e7 * 100)
+    assert row["absorbThin"] is True and row["residualQueue"] == 0.0
+    assert (row["sectorFollowN"], row["sectorFollowState"], row["caps"]) == (None, None, None)
     # 无试盘行的档（旧档日）→ 字段缺位 None，前端显 '-'（不串列不伪装）
     db[R.COLLECTION].docs["2026-11-12:600999"] = {
         "_id": "2026-11-12:600999", "tradingDate": "2026-11-12", "docKind": "leader",
@@ -184,6 +189,42 @@ def test_leaders_rows_aligned_with_trial_fields(client):
     for x in doc2["leaders"]:
         assert x.get("pct0915") is None and x.get("lbState") is None
         assert x.get("jjAmount") is None and x.get("maxAmount") is None and x.get("endTime") is None
+        assert x.get("consumePct") is None and x.get("absorbOnRead") is False
+
+
+def test_apply_absorb_new_doc_reads_struct_facts():
+    """新规则判档档：承接/开盘位/跟风读数直读落库判档载荷，不在读口重算。"""
+    row = {"code": "603135", "auctionPct": 9.9,
+           "structFacts": {"absorbThin": True, "consumePct": 84.9, "openAtLimit": True,
+                           "openAtLimitSrc": "price_derived", "residualQueue": 1.0,
+                           "residualFloatPct": 0.1, "queueStale": True,
+                           "queueRebuildX": 1.31, "breakRiskLevel": None,
+                           "caps": ["absorb_thin"], "sectorDemoted": False},
+           "trialStrength": {"followN": 3, "followState": "counted"}}
+    R._apply_absorb(row, {"jj_amount": 1.0, "last_amount": 2.0})
+    assert row["absorbOnRead"] is False and row["consumePct"] == 84.9
+    assert row["openAtLimit"] is True and row["openAtLimitSrc"] == "price_derived"
+    assert row["caps"] == ["absorb_thin"] and row["absorbThin"] is True
+    # 判档载荷无跟风键 → 回退试盘对比载荷
+    assert (row["sectorFollowN"], row["sectorFollowState"]) == (3, "counted")
+
+
+def test_apply_absorb_states():
+    """旧档现算：离池行涨停委买额为离池前读数、炸板风险不可判；无试盘行全 None。"""
+    row = {"code": "603266", "auctionPct": 10.02}
+    R._apply_absorb(row, {"jj_amount": 1.1e7, "last_amount": 1.3e7, "end_time": "09:21:26",
+                          "amt0920": 1e7, "circulated_value": 1.5e9})
+    assert row["absorbOnRead"] is True and row["queueStale"] is True
+    assert row["breakRiskLevel"] is None and row["queueRebuildX"] == pytest.approx(1.3)
+    assert row["consumePct"] == pytest.approx(1.1e7 / 1.3e7 * 100)
+    assert row["openAtLimit"] is True and row["openAtLimitSrc"] == "pct_threshold"
+    row2 = {"code": "600999", "auctionPct": 1.0}
+    R._apply_absorb(row2, None)
+    assert row2["absorbOnRead"] is False
+    assert all(row2[k] is None for k in (
+        "openAtLimit", "openAtLimitSrc", "consumePct", "residualQueue", "residualFloatPct",
+        "queueStale", "queueRebuildX", "absorbThin", "breakRiskLevel", "caps",
+        "sectorDemoted", "sectorFollowN", "sectorFollowState"))
 
 
 def test_get_selection_caliber_disclosure(client):
@@ -855,6 +896,18 @@ def test_auction_trial_derived_single_main_chain(client):
         assert r["price"] == 10.0 and r["percent"] == 9.0
         assert r["circulated_value"] == 5e9
         assert r["pre_percent"] is None    # 昨涨幅无零外呼本地源
+        # 承接读数随行透出（与龙头读口同一实现）：消耗率=竞价成交额÷撮合时涨停
+        # 委买额；成交额超过委买额 → 剩余封单按 0（队列不可为负）
+        assert set(("consume_pct", "residual_queue", "residual_float_pct", "queue_stale",
+                    "queue_rebuild_x", "break_risk_level")) <= set(r)
+        assert r["consume_pct"] == pytest.approx(r["jj_amount"] / r["last_amount"] * 100)
+        assert r["residual_queue"] == 0.0 and r["residual_float_pct"] == 0.0
+        assert r["queue_stale"] is False
+        full = dict(r, jj_amount=3e6, amt0920=6e6)
+        am = R.absorb_metrics(full)
+        assert am["consume_pct"] == pytest.approx(25.0)
+        assert am["residual_float_pct"] == pytest.approx(0.9e7 / 5e9 * 100)
+        assert am["queue_rebuild_x"] == pytest.approx(2.0) and am["break_risk_level"] == "mid"
     finally:
         from backend.services.jev import jiuyan_board, jiuyan_industry_root
         jiuyan_board.reset_jiuyan_board_cache()
