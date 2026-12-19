@@ -145,6 +145,24 @@ def test_cli_baseline(capsys, monkeypatch):
     assert out["closeBoardSummary"]["names"] == 3    # 减速器（12-18 close_node）也在列
 
 
+class _ReadFailCol:
+    def find(self, *a, **k):
+        raise RuntimeError("collection unreadable")
+
+
+def test_cli_baseline_reports_mapping_table_read_failure(capsys, monkeypatch):
+    """对照表读失败：行数按 0，同时顶层 errors 记 {集合: 异常类型}，不与空表混同。"""
+    db = _make_db()
+    db["theme_industry_mapping"] = _ReadFailCol()
+    code, out = _run(["baseline", "--since", "2026-12-01", "--date", _DATE],
+                     db, monkeypatch, capsys)
+    assert code == 0 and out["ok"] is True
+    assert out["mappingTables"]["theme_industry_mapping"]["rows"] == 0
+    assert out["errors"]["theme_industry_mapping"] == "RuntimeError"
+    assert out["mappingTables"]["sector_industry_mapping"]["rows"] == 2
+    assert "sector_industry_mapping" not in out["errors"]
+
+
 def test_cli_status(capsys, monkeypatch):
     db = _make_db()
     store = SectorMasterStore(db)

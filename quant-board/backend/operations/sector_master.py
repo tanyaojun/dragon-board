@@ -35,10 +35,13 @@ def _get_db() -> Any:
     return get_runtime_mongodb_database()
 
 
-def _rows(db: Any, collection: str) -> list[dict]:
+def _rows(db: Any, collection: str, errors: dict | None = None) -> list[dict]:
+    """整表读取；读失败按空表返回并记 {集合: 异常类型}，不与集合本来为空混同。"""
     try:
         return [d for d in db[collection].find() if isinstance(d, dict)]
-    except Exception:  # noqa: BLE001 — 缺集合按空表处理（只读命令不阻断）
+    except Exception as exc:  # noqa: BLE001 — 读失败不阻断只读命令，失败原因随输出上报
+        if errors is not None:
+            errors[collection] = type(exc).__name__
         return []
 
 
@@ -105,9 +108,10 @@ def _cmd_baseline(db: Any, args: Any) -> dict:
     seed_names = ({rules.normalize_name(k) for k in ROOT_ALIAS_SEED}
                   | {rules.normalize_name(v) for v in ROOT_ALIAS_SEED.values()})
     seed_names.discard("")
-    sector_rows = _rows(db, COL_SECTOR_MAP)
-    theme_rows = _rows(db, COL_THEME_MAP)
-    root_rows = _rows(db, COL_ROOT_MAP)
+    table_errors: dict[str, str] = {}
+    sector_rows = _rows(db, COL_SECTOR_MAP, table_errors)
+    theme_rows = _rows(db, COL_THEME_MAP, table_errors)
+    root_rows = _rows(db, COL_ROOT_MAP, table_errors)
     table_keys: set[str] = set()
     table_targets: set[str] = set()
     for rows, key_field in ((sector_rows, "board"), (theme_rows, "theme")):
@@ -202,7 +206,7 @@ def _cmd_baseline(db: Any, args: Any) -> dict:
                                   "multiDefinition": multi_def,
                                   "jaccardConflict": jaccard_conflict,
                                   "noMemberSource": no_source},
-            "errors": universe.get("errors")}
+            "errors": {**(universe.get("errors") or {}), **table_errors}}
 
 
 def _load_trial_rows(db: Any, date: str) -> tuple[dict, dict]:
