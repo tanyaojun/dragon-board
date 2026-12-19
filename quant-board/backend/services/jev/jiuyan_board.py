@@ -34,7 +34,8 @@ def reset_jiuyan_board_cache() -> None:
     _BRIDGE_CACHE.clear()
 
 
-def board_index(db: Any) -> tuple[dict[str, str], dict[str, Any]]:
+def board_index(db: Any, date: str | None = None,
+                allow_lazy: bool = True) -> tuple[dict[str, str], dict[str, Any]]:
     """返回 (code → 韭研板块粗桶主名, meta)（2026-11-14 归一后：同义漂移经
     root_alias 归一到主名，unmapped 节点保留一级原值，见下方归一段）。
 
@@ -42,7 +43,14 @@ def board_index(db: Any) -> tuple[dict[str, str], dict[str, Any]]:
     nodes 收录一级产业数、codes 去重后可归属个股数；读库异常时 meta 额外带
     reason='industry_stocks_read_failed'（不进缓存，下次重试）。库空/缺失 →
     ({}, {batchDate: None, nodes: 0, codes: 0})（fail-visible，不抛异常）。
+
+    master 模式改读主数据快照 primary（code → 主归属标准名），meta 键不变
+    （batchDate=快照日、nodes=快照实体数）；快照缺失 → reason=snapshot_missing。
     """
+    from backend.services.theme.sector_master.mode import master_mode
+    if master_mode():
+        from backend.services.theme.sector_master import adaptors
+        return adaptors.board_index_master(db, date, allow_lazy=allow_lazy)
     hit = _CACHE.get(_CACHE_KEY)
     now = time.monotonic()
     if hit is not None and now - hit[0] < _TTL_S:
@@ -112,6 +120,36 @@ def apply_boards(stocks: list[dict], index: dict[str, str]) -> None:
         else:
             s["board"] = None
             s["boardSource"] = None
+
+
+def apply_boards_master(stocks: list[dict], db: Any, date: str | None = None) -> dict[str, Any]:
+    """master 模式板块字段（调用方先判 master_mode）：board=快照主归属标准名、
+    boards=多归属标准名（主归属在首位）、boardSource='sector_master'；无归属置空
+    （不回推任何旧体系名）。返回 board_index_master 的 meta 供调用方 degraded 判定。
+    """
+    from datetime import date as _date_mod
+    from backend.services.theme.sector_master import adaptors, resolver
+    idx, meta = adaptors.board_index_master(db, date)
+    day = str(date or _date_mod.today().isoformat())
+    for s in stocks or []:
+        if not isinstance(s, dict):
+            continue
+        code = str(s.get("code") or "")[-6:]
+        primary = idx.get(code)
+        names = [str(p.get("name") or "") for p in resolver.profile(code, day, db)
+                 if p.get("name")]
+        ordered = ([primary] + [n for n in names if n != primary]) if primary else names
+        if primary:
+            s["board"] = primary
+            s["boardSource"] = "sector_master"
+        else:
+            s["board"] = None
+            s["boardSource"] = None
+        if ordered:
+            s["boards"] = ordered
+        else:
+            s.pop("boards", None)
+    return meta
 
 
 # ══════════ jiuyan↔KPL 板块名称桥（2026-11-14 落地；2026-11-15 自 api 路由下沉
@@ -253,7 +291,15 @@ def board_attribution(db: Any, rows: dict, date: str | None = None) -> dict[str,
     门禁/工作台板块聚合共用本集合（红线 1 单源；原读口 inline 与前端叠加两套
     实现退役合一）。打标组读失败降级空列表（board/bridge/hist 仍在，fail-visible
     由门计数）。
+
+    master 模式：board=快照主归属标准名、
+    boardBridge=其余主数据归属标准名（含题材概念）、boardHist 退役为空、
+    labelGroups=打标分组名解析后的标准名（事件/风格桶排除，未解析保留原名）。
     """
+    from backend.services.theme.sector_master.mode import master_mode
+    if master_mode():
+        from backend.services.theme.sector_master import adaptors
+        return adaptors.board_attribution_master(db, rows, date)
     from backend.services.jev import jiuyan_industry_root
     bridge = _bridge_maps(db)
     try:
@@ -310,6 +356,16 @@ def membership_boards(entry: dict) -> list[str]:
     seen: list[str] = []
     for b in ([entry.get("board")] + list(entry.get("labelGroups") or [])
               + list(entry.get("boardBridge") or []) + list(entry.get("boardHist") or [])):
+        if b and b not in seen:
+            seen.append(b)
+    return seen
+
+
+def entity_membership_boards(entry: dict) -> list[str]:
+    """实体归属并集去重（master 同板池口径：主归属 + 其余实体；打标分组事实不入——
+    分组成员是打标事实不是板块成分，跟风/宽度的同板池只含实体成员）。"""
+    seen: list[str] = []
+    for b in [entry.get("board")] + list(entry.get("boardBridge") or []):
         if b and b not in seen:
             seen.append(b)
     return seen

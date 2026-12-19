@@ -4,6 +4,7 @@ const SECTOR_BASIS_CN = {
   d0_count: '存活与晋级均为真零（三日链可算），改用今日板块涨停家数',
   chain_na: '三日链不可算，改用今日板块涨停家数',
 };
+// 泛板块判定：读口 isEventBucket 字段优先（主数据事件桶单源）；本地词表仅旧档回落
 const PSEUDO_BOARDS = new Set(['其他', '公告', '新股']);
 const STATUS_CN = { sealed: '封板', broken: '断板', suspended: '停牌跳过', unknown: '不可验' };
 const rangeTextOf = (boards, days) => (!boards || boards <= 1) ? '首板' : (days ? days + '天' + boards + '板' : boards + '板');
@@ -75,7 +76,8 @@ function renderLeaders(){
       + rows.map(s => {
           const isMain = !!main.name && s.name === main.name;
           const dg = s.dragon || {};
-          const isPseudo = PSEUDO_BOARDS.has(s.name);
+          const isPseudo = (s.isEventBucket === true || s.isEventBucket === false)
+            ? s.isEventBucket : PSEUDO_BOARDS.has(String(s.name || '').trim());
           const mainTag = isPseudo ? '主线·泛板块' : '主线';
           const tag = isMain ? ` <span class="badge b-purple">${mainTag}</span>`
             : (isPseudo ? ' <span class="badge b-gray" title="韭研泛板块（非题材），不参与主线选择">泛板块</span>' : '');
@@ -94,7 +96,8 @@ function renderLeaders(){
       + (main.pseudoExcluded
           ? `<div class="prov" style="margin-top:6px">泛板块「${esc(main.pseudoExcluded)}」家数/存活更多但非题材口径，主线已排除。</div>`
           : '')
-      + ((main.name && PSEUDO_BOARDS.has(main.name))
+      + ((main.name && (main.isEventBucket === true
+            || (main.isEventBucket !== false && PSEUDO_BOARDS.has(String(main.name || '').trim()))))
           ? '<div class="prov" style="margin-top:6px">真题材全无证据，主线为泛板块兜底。</div>' : '');
   }
 

@@ -610,3 +610,35 @@ def test_shape_rule_mismatch_truth_table():
     assert f(None, {"shapeRule": "low_flat"}) is None
     assert f("spike_fade", {"shapeRule": "steady_strong"}) is None, "旧代际三档键不可判"
     assert f("weak_open", {"shapeRule": "weak_open"}) is None
+
+
+def test_high_region_sector_follow_ratio_axis():
+    """跟风轴占池比例语义：ratio < 阈值判无有效跟风（L5 降 L4），
+    ratio 达阈值不降；比例缺席回落绝对家数口径（follow_n==0 降档）。"""
+    thick = {"start_time": "09:15:00", "end_time": "09:25:00",
+             "jj_amount": 2e6, "last_amount": 1e7, "circulated_value": 5e8}
+    base = dict(matched_pct=9.9, first_pct=9.95, trial_row=thick)
+    # 池 10 只可数、1 只跟风 → ratio 0.1 < 0.2 → 降档
+    d = _anchor(**base, sector_follow_n=1, sector_follow_state="counted",
+                sector_follow_ratio=0.1)
+    assert d["level"] == 4 and d["sectorDemoted"] is True
+    assert d["sectorFollowRatio"] == 0.1
+    # 池 10 只、3 只跟风 → ratio 0.3 达阈值 → 不降（绝对家数口径下 1 只即不降，
+    # 比例口径要求跟风成势）
+    d = _anchor(**base, sector_follow_n=3, sector_follow_state="counted",
+                sector_follow_ratio=0.3)
+    assert d["level"] == 5 and d["sectorDemoted"] is False
+    # follow_n=0、ratio 0.0 → 降档
+    d = _anchor(**base, sector_follow_n=0, sector_follow_state="counted",
+                sector_follow_ratio=0.0)
+    assert d["level"] == 4 and d["sectorDemoted"] is True
+    # 比例缺席 → 回落绝对家数口径：follow_n=0 降档（历史行为兼容）
+    d = _anchor(**base, sector_follow_n=0, sector_follow_state="counted")
+    assert d["level"] == 4 and d["sectorDemoted"] is True
+    # 比例缺席 + follow_n=None（不可判）→ 不触发
+    d = _anchor(**base, sector_follow_n=None, sector_follow_state="missing")
+    assert d["level"] == 5 and d["sectorDemoted"] is False
+    # 比例在判时绝对家数为 0 不再单独触发（单一语义源=比例）
+    d = _anchor(**base, sector_follow_n=0, sector_follow_state="counted",
+                sector_follow_ratio=0.5)
+    assert d["level"] == 5 and d["sectorDemoted"] is False

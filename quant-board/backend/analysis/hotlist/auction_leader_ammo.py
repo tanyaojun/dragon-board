@@ -42,7 +42,7 @@ QUESTION_SET_VERSION_AUCTION_LEADER = "vA11"
 # 五级档位 + 撮合位/过程轴/在池/昨日活跃派生标记 + 高位区括注（开盘位/承接/
 # 同板块跟风，已计入锚档）+ 同档历史当日封板率；另出「竞价承接」「板块竞价跟风」
 # 两行（封板题只作 confidence 证据，不作移档证据）。
-AMMO_VERSION_AUCTION_LEADER = "2026-12-18b"
+AMMO_VERSION_AUCTION_LEADER = "2026-12-19a"
 
 # 板块级子集（原文复用 v17，一字不改）
 AUCTION_SECTOR_QUESTIONS = ("theme_speculation_depth", "theme_continuation")
@@ -728,6 +728,7 @@ def struct_anchor(*, code: Any, matched_pct: Any, matched_src: Any = None,
                   rank: Any = None, rank_n: Any = None,
                   prev_close: Any = None, sector_follow_n: Any = None,
                   sector_follow_state: Any = None,
+                  sector_follow_ratio: Any = None,
                   sector_breadth: dict | None = None) -> dict:
     """结构锚档判档（纯函数，入参=原始事实，零 IO）：形态四格两轴 + 在池 +
     T−1 活跃项 + 试盘存续 + 高位区四轴（开盘位/承接/同板块跟风/封单稳定性）+ 微调证据读数
@@ -796,13 +797,17 @@ def struct_anchor(*, code: Any, matched_pct: Any, matched_src: Any = None,
     _abs = absorb_metrics(trial_row)
     open_price = trial_row.get("p0925") if isinstance(trial_row, dict) else None
     oal, oal_src = open_at_limit(code, open_price, mp, prev_close=prev_close)
-    # 同板块跟风轴：仅可数（state=counted，或 state 缺省且家数为整数）参与判档；
-    # no_board/missing/形状不合法 → 不触发（不可判不伪装 0 只）
+    # 同板块跟风轴（占池比例语义）：仅可数（state=counted，或 state 缺省且家数为
+    # 整数）参与判档；no_board/missing/形状不合法 → 不触发（不可判不伪装 0 只）；
+    # 比例缺席时 reanchor_level 回落绝对家数口径
     sf_counted = (sector_follow_state == "counted"
                   or (sector_follow_state is None
                       and isinstance(sector_follow_n, int)
                       and not isinstance(sector_follow_n, bool)))
     sf_n = sector_follow_n if sf_counted else None
+    sf_ratio = (sector_follow_ratio if sf_counted
+                and isinstance(sector_follow_ratio, (int, float))
+                and not isinstance(sector_follow_ratio, bool) else None)
     # 锚档判档单一实现=reanchor_level（高位区四轴封顶/降档，低位区同规）；
     # 锚档状态非 ok 时概不判档（level=None、caps=[]、sectorDemoted=False）
     ra = {"level": None, "caps": [], "sector_demoted": False}
@@ -811,6 +816,7 @@ def struct_anchor(*, code: Any, matched_pct: Any, matched_src: Any = None,
                             t1_active=t1_active, open_at_limit=oal,
                             absorb_thin=_abs.get("absorb_thin"),
                             sector_follow_n=sf_n,
+                            sector_follow_ratio=sf_ratio,
                             break_risk=_abs.get("break_risk_level"))
     level = ra["level"]
     meta = STRUCT_ANCHOR_LEVELS.get(level)
@@ -846,6 +852,7 @@ def struct_anchor(*, code: Any, matched_pct: Any, matched_src: Any = None,
             "absorbThin": _abs.get("absorb_thin"),
             "breakRiskLevel": _abs.get("break_risk_level"),
             "sectorFollowN": sf_n, "sectorFollowState": sector_follow_state,
+            "sectorFollowRatio": sf_ratio,
             "sectorBreadth": sector_breadth if isinstance(sector_breadth, dict) else None,
             "caps": ra["caps"], "sectorDemoted": ra["sector_demoted"]}
 
@@ -941,32 +948,36 @@ def open_at_limit(code: Any, open_price: Any, matched_pct: Any,
     return None, None
 
 
+# 同板跟风占池比例阈值：跟风家数 ÷ 同板除龙头外可数成员数（撮合涨幅与限制一半
+# 均可数）低于该值判「无有效跟风」（高位区 L5 降 L4 判档轴；单一事实源，可调）
+SECTOR_FOLLOW_RATIO_TH = 0.2
+
+
 def sector_follow_count(leader_code: Any, boards_of: dict[str, list[str]],
                         open_pcts: dict[str, float | None],
                         limit_half_of: Any) -> dict:
-    """同板高开跟风家数（纯函数）：与待判龙头共享 ≥1 板块（多归属并集口径，
-    jiuyan membership_boards 产物）且撮合涨幅 ≥ 当日限制一半的其他家数。
+    """同板高开跟风家数与占池比例（纯函数）：与待判龙头共享 ≥1 板块（多归属
+    并集口径，jiuyan membership_boards 产物）且撮合涨幅 ≥ 当日限制一半的其他家数。
 
     boards_of = code6 → 板块名列表；open_pcts = code6 → 撮合涨幅%（None=缺席
     不计）；limit_half_of = code → 限制一半（百分点；不可判返回 None，该股不计）。
     龙头自身排除、每股计一次；follow 按涨幅降序（同分按代码升序，稳定排序）。
-    state 三态：龙头无板块归属 → "no_board"；有板块但除龙头自身外无任何可数
-    撮合涨幅（open_pcts 空/仅龙头自身/全缺）→ "missing"；可数 → "counted"
-    （follow_n=int，可为 0）。前两态 follow_n=None（不可判不伪装 0）。
+    state 三态：龙头无板块归属 → "no_board"；有板块但同板除龙头外无可数成员
+    （撮合涨幅或限制一半缺席，占池比例不可判，不伪装 0 只）→ "missing"；
+    可数 → "counted"（follow_n=int 可为 0、follow_pool=可数成员数、
+    follow_ratio=follow_n/follow_pool）。前两态三数值键全 None。
     """
     c6 = str(leader_code or "").strip()[-6:]
     bset = {b for b in (boards_of.get(c6) or []) if b}
     if not bset:
-        return {"follow_n": None, "follow": [], "state": "no_board"}
+        return {"follow_n": None, "follow": [], "state": "no_board",
+                "follow_pool": None, "follow_ratio": None}
 
     def _num(v: Any) -> float | None:
         return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
-    usable = any(_num(p) is not None for c, p in (open_pcts or {}).items()
-                 if str(c)[-6:] != c6)
-    if not usable:
-        return {"follow_n": None, "follow": [], "state": "missing"}
     hits: list[tuple[str, float]] = []
+    pool = 0
     for code, pct in (open_pcts or {}).items():
         p = _num(pct)
         if p is None:
@@ -977,10 +988,15 @@ def sector_follow_count(leader_code: Any, boards_of: dict[str, list[str]],
         half = limit_half_of(k)
         if half is None:
             continue
+        pool += 1
         if p >= half:
             hits.append((k, float(p)))
+    if not pool:
+        return {"follow_n": None, "follow": [], "state": "missing",
+                "follow_pool": None, "follow_ratio": None}
     hits.sort(key=lambda x: (-x[1], x[0]))
-    return {"follow_n": len(hits), "follow": hits, "state": "counted"}
+    return {"follow_n": len(hits), "follow": hits, "state": "counted",
+            "follow_pool": pool, "follow_ratio": len(hits) / pool}
 
 
 # 板内峰值额计数阈值（元）：板内其他成员竞价期间委买峰值达到即计入宽度读数
@@ -1032,7 +1048,8 @@ def sector_breadth(leader_code: Any, boards_of: dict[str, list[str]],
 def reanchor_level(*, high: Any, faded: Any, in_pool: Any, t1_active: Any,
                    open_at_limit: Any, absorb_thin: Any,
                    sector_follow_n: Any, use_sector: bool = True,
-                   break_risk: Any = None) -> dict:
+                   break_risk: Any = None,
+                   sector_follow_ratio: Any = None) -> dict:
     """结构锚档判档（纯函数，struct_anchor 的判档单一实现）：高位区加新轴封顶，
     低位区按在池与昨日活跃判档。
 
@@ -1040,8 +1057,10 @@ def reanchor_level(*, high: Any, faded: Any, in_pool: Any, t1_active: Any,
     不升、未知（None）不触发——open_at_limit=False → min(档,4) cap "below_limit"；
     absorb_thin=True → min(档,4) cap "absorb_thin"；break_risk="high"（09:20 后
     队列重建 ≥3 倍）→ min(档,4) cap "queue_rebuilt"；板块跟风轴只在 use_sector
-    且 sector_follow_n==0 且当前档仍为 5 时降 4（sector_demoted=True，非封顶）。
-    high 非 True：低位区按在池 × 昨日活跃判 1–3，in_pool 或活跃项
+    且当前档仍为 5 时降 4（sector_demoted=True，非封顶）：占池比例在判（
+    sector_follow_ratio 非 None）按 ratio < SECTOR_FOLLOW_RATIO_TH（无有效跟风）
+    判；比例缺席回落绝对家数（sector_follow_n==0，历史口径兼容位，供诊断工具
+    新旧语义对照）。high 非 True：低位区按在池 × 昨日活跃判 1–3，in_pool 或活跃项
     不可判 → None；新轴不参与低位判档。返回 {"level", "caps", "sector_demoted"}。
     """
     caps: list[str] = []
@@ -1069,9 +1088,14 @@ def reanchor_level(*, high: Any, faded: Any, in_pool: Any, t1_active: Any,
     if break_risk == "high":
         level = min(level, 4)
         caps.append("queue_rebuilt")
-    if use_sector and sector_follow_n == 0 and level == 5:
-        level = 4
-        demoted = True
+    if use_sector and level == 5:
+        ratio = (sector_follow_ratio if isinstance(sector_follow_ratio, (int, float))
+                 and not isinstance(sector_follow_ratio, bool) else None)
+        no_follow = (ratio < SECTOR_FOLLOW_RATIO_TH if ratio is not None
+                     else sector_follow_n == 0)
+        if no_follow:
+            level = 4
+            demoted = True
     return {"level": level, "caps": caps, "sector_demoted": demoted}
 
 
@@ -1243,7 +1267,13 @@ def auction_sector_follow_line(follow: dict | None,
     if br.get("amtRank") is not None:
         b_segs.append(f"本股竞价成交额板内第 {br['amtRank']}")
     b_txt = ("；" + "、".join(b_segs)) if b_segs else ""
-    head = f"板块竞价跟风：同板块撮合涨幅不低于限制一半 {n} 只"
+    pool = follow.get("follow_pool")
+    ratio = follow.get("follow_ratio")
+    ratio_txt = (f"，占可数池 {round(ratio * 100)}%"
+                 if isinstance(ratio, (int, float))
+                 and not isinstance(ratio, bool)
+                 and isinstance(pool, int) and pool > 0 else "")
+    head = f"板块竞价跟风：同板块撮合涨幅不低于限制一半 {n} 只{ratio_txt}"
     if n <= 0:
         return head + b_txt + "。"
     hits = follow.get("follow")

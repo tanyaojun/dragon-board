@@ -171,9 +171,10 @@ def test_sector_follow_exclusions():
     pcts = {"600002": 4.9, "600005": 9.0, "600001": 9.9, "600003": 5.0}
     r = AL.sector_follow_count("600001", _boards(), pcts, lambda c: 5.0)
     assert r["follow_n"] == 1 and r["follow"] == [("600003", 5.0)]
-    # 阈值不可判（limit_half_of 返回 None）→ 该股不计
+    # 阈值不可判（limit_half_of 返回 None）→ 该股不进可数池；池空 = 占池比例
+    # 不可判 → missing（不伪装 counted 真 0）
     r2 = AL.sector_follow_count("600001", _boards(), {"600002": 9.9}, lambda c: None)
-    assert r2["follow_n"] == 0 and r2["follow"] == []
+    assert r2["follow_n"] is None and r2["follow"] == [] and r2["state"] == "missing"
 
 
 def test_sector_follow_unresolved_leader():

@@ -692,3 +692,14 @@ status ok/degraded/no_data 三态）。采集链第 4 步挂接（`_run_post_per
 `backend/operations/jev_sentiment_replay.py --days 3`（origin=replay，token 走 `JEV_CF_TOKEN` 不入仓）。
 前端 HotlistEmotionPanel 顶部并列 jev 判定 + 逐槽区块 + 日级总体（只读展示不进信号）。
 与规则轨道是**并列观察者**（无预设权威，裁决=用户盘中论证），已登记单一事实源双源表。
+
+## 板块主数据治理链（2026-12-19）
+
+单一事实源：板块名与成员以主数据四集合（`sector_master` / `sector_master_alias` / `sector_master_snapshot` /
+`sector_master_audit`）为准，合同见 `docs/hotlist-jev/sector-master-data-preregistration-20261219.md`。
+分层：规则纯函数 `backend/analysis/theme/sector_master_rules.py`（成员定源、归一、重名择一、时效）；
+来源适配 `backend/services/theme/sector_master/sources.py`（只读镜像，业务链不得直读镜像集合，由
+`backend/data/collections.py` 允许清单扫描钉住）；治理服务 `backend/services/theme/sector_master/`
+（store / proposals / review / builder / resolver / qa / publish / scheduler）；CLI `backend/operations/sector_master.py`。
+读口统一走 `resolver`（只认 active 别名，不做运行时模糊兜底）；读数原语单源
+`backend/analysis/hotlist/sector_readings.py`。消费链切换（P4–P5）按合同 §10 执行，切换前旧链照旧。

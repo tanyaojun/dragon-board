@@ -5,7 +5,7 @@ const SCOPE_CN = { zt: '涨停', zhaban: '炸板', excluded: 'ST·北交所', al
 const REWRAP_PRED = s => !!s.rewrap;
 const SCOPE_PRED = { zt: s => !s.zhaban && !s.excluded, zhaban: s => s.zhaban,
   excluded: s => s.excluded, all: () => true, rewrap: REWRAP_PRED };
-function labelBoardOf(s){ return s.boardName || s.board || '未分板块'; }
+function labelBoardOf(s){ return s.board || '未分板块'; }
 // number=至今日连续封板数（N==M 直取/N>M 回溯/None→1）
 // null=断板回溯不可算（单列「真连板未定」）
 // undefined=旧档/join 缺失→回落 boards 旧口径

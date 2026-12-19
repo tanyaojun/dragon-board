@@ -41,6 +41,8 @@ from pydantic import BaseModel, Field
 
 from backend.analysis.hotlist.jev_relay_ammo import QUESTIONS_RELAY
 from backend.data.repositories import repository_factory
+from backend.services.theme.sector_master import resolver
+from backend.services.theme.sector_master.mode import master_mode
 from backend.services.jev.relay_band import (
     RELAY_BAND_REFRESH_LOG_ENV,      # 再导出：测试与运维引用 routes.<name>
     RELAY_BAND_TABLE_ENV,            # 再导出：读口 env 覆盖名
@@ -372,6 +374,15 @@ def _root_alias(db: Any) -> dict[str, str]:
         return {}
 
 
+def _row_sector_id(row: Any, db: Any) -> str | None:
+    """行的实体 ID（主数据档自带；旧档名字按当前别名表解析，未解析 None）。"""
+    sid = (row or {}).get("sectorId")
+    if sid:
+        return str(sid)
+    resolved = resolver.resolve_sector(str((row or {}).get("board") or ""), db)
+    return (resolved or {}).get("sectorId")
+
+
 @router.get("/sector-nodes")
 def get_sector_nodes(
     date: str | None = None,
@@ -448,6 +459,12 @@ def get_sector_nodes(
                     wzs_boards.append(str(r.get("board") or ""))
             for r in day_doc.get("aggExtraRows") or []:
                 r["board"] = _canon_board(r.get("board"))
+            if master_mode():
+                # 归口 additive：rows[].sectorId（主数据档自带，旧档按当前别名表解析）
+                for r in day_doc.get("rows") or []:
+                    r["sectorId"] = _row_sector_id(r, db)
+                for r in day_doc.get("aggExtraRows") or []:
+                    r["sectorId"] = _row_sector_id(r, db)
             day_doc["nodeDist"] = dist
             day_doc["wzsBoards"] = wzs_boards
         # 审计 P3：series 含选中日、doc 也是选中日，直接相加会双计——按交易日去重
@@ -878,6 +895,13 @@ def get_jiuyan_action(date: str | None = None, kind: str = "final") -> dict[str,
                 f["rawName"] = raw
                 f["name"] = canon
                 n_renamed += 1
+        if master_mode():
+            # 归口 additive：fields[].sectorId + isEventBucket（实体域：event/style）；
+            # count/stocks 仍是打标分组原值（打标事实，不作板块读数展示）
+            for f in doc.get("fields") or []:
+                resolved = resolver.resolve_sector(str(f.get("name") or ""), db)
+                f["sectorId"] = (resolved or {}).get("sectorId")
+                f["isEventBucket"] = bool(resolved) and resolved.get("type") in ("event", "style")
         result = {"ok": True, "dates": dates, "doc": doc}
         if n_renamed:
             result["rootAliasRenamed"] = n_renamed

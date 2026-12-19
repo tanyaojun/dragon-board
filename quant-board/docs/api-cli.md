@@ -3186,3 +3186,38 @@ v3 + 审计 `2026-09-30-emotion-score-audit.md` + 校准 `2026-09-30-emotion-sco
   仍读五档枚举），regime 影响量化见 `docs/hotlist-jev/emotion-score-regime-diff-report.md`（EOD 层 meanDiff +2.44，
   68% 天数受影响）。校准重校准触发条款见设计 v3 §9。
 
+### `sector_master`（板块主数据治理链，2026-12-19）
+
+入口独立于 `backend.cli`：
+
+```powershell
+cd d:\dragon-board\quant-board
+./.venv/Scripts/python.exe -m backend.operations.sector_master <command>
+```
+
+| 命令 | 说明 |
+| --- | --- |
+| `baseline [--since] [--date]` | 只读：名字体系计数、三张对照表状态、试盘归属四级、收盘板块定义数 |
+| `status` | 只读：发布版本、实体/别名状态计数、待审分类、最新快照摘要 |
+| `import-confirmed [--dry-run]` | 已确认项五步导入（合同 §7）；dry-run 走内存影子库只算不落 |
+| `propose [--dry-run]` | 为未收录名生成 pending 提案 + 层级/漂移提案 |
+| `sheet --kind synonyms\|conflicts\|buckets\|hierarchy [--out]` | 渲染评审表到 `tmp/sector_master/`（分节、编号稳定） |
+| `import --file <md> [--accept-blank] [--operator]` | 导入裁决（同意/否决/改为 X/退役）；核对编号-对象一致 |
+| `qa [--date]` | 质检七门评估（解析率/别名冲突/规模/跨来源/择一/时效/可复现） |
+| `publish [--date]` | 门禁全过后写发布版本戳；失败返回 `failedGates` |
+| `build [--date] [--force] [--dry-run]` | 构建（或重算）当日快照 |
+| `shadow --date <日>` | 只读：legacy vs master 归属/成员影子对比（结果落 `data/backups/sector_master/`） |
+| `dryrun --dates <日,日>` | 只读：master 链收盘档回放（生产档作 legacy 基线、写捕获库零落盘；逐板块 diff 分类 nameOnly/memberUniverse/leaderRechoose/nodeFlip/unresolved，含封板家数同源重算对照表） |
+| `backfill --from <日> [--to] [--force]` | 按交易日轴逐日回填补档 |
+| `show <板块名或ID> [--date]` | 实体详情：别名、成员、来源交叉读数、节点/题材成分 |
+
+评审-发布闭环：`import` 改实体后须 `build --force` 重建当日快照，再 `qa` → `publish`；可复现门在未重建时
+返回 `digest_mismatch` 拦截发布。调度器（`SectorMasterScheduler`，交易日 08:50 构建+提案+质检、带补跑、
+构建前等待当日 KPL 成分刷新）已挂载 `backend/main.py`（随应用启动/停止；状态见健康读口 `sectorMaster` 键：
+`lastRunAt` / `lastResult` / `lastError` / `nextRunAt` / `lastRebuildAt`）。KPL 盘中补跑晚于当日快照时自动重建一次
+当日快照（替换旧档并留 `rebuild_snapshot` 审计；每 5 分钟轮询、15:00 后不再重建、当日至多一次），重建后复检门禁。
+
+读数层模式开关 `QUANT_BOARD_SECTOR_MASTER_MODE=legacy\|master`（默认 `legacy`，`Settings.sector_master_mode`）：
+master 模式下名字解析/成员/主归属/事件桶全部经主数据解析器（原语分支：`root_alias_map` / `root_index` /
+`board_index` / `board_attribution` / `static_members` / 事件桶词表），读口 additive 字段（`sectorId` /
+`boardsAll` / `isEventBucket`）随之生效；回退 = 改环境变量 + 重启。

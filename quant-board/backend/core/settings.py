@@ -109,6 +109,9 @@ class Settings(BaseModel):
     mongodb_tools_bin: Path = Path(r"D:\APP_SOFT\MongoDB\tools\bin")
     # 2026-09-29 隔离裁决：sqlite 链退役，mongodb 是唯一默认后端；裸环境不再静默落 sqlite。
     storage_backend: str = Field(default="mongodb")
+    # 板块读数层模式：legacy = 各链自有成员口径；master = 板块主数据统一成员
+    # （名字解析/成员/主归属/事件桶全部经主数据解析器）。回退 = 改环境变量 + 重启。
+    sector_master_mode: str = Field(default="legacy")
     # sqlite 仅剩一次性本地诊断用途，必须显式 opt-in（QUANT_BOARD_ALLOW_SQLITE_BACKEND=1）
     allow_sqlite_backend: bool = Field(default=False)
     redis_url: str = Field(default="redis://127.0.0.1:6379/0")
@@ -343,6 +346,10 @@ class Settings(BaseModel):
         self.storage_backend = os.environ.get("QUANT_BOARD_STORAGE_BACKEND", self.storage_backend).strip().lower()
         if self.storage_backend not in {"sqlite", "mongodb"}:
             raise ValueError(f"unsupported QUANT_BOARD_STORAGE_BACKEND: {self.storage_backend}")
+        self.sector_master_mode = os.environ.get(
+            "QUANT_BOARD_SECTOR_MASTER_MODE", self.sector_master_mode).strip().lower()
+        if self.sector_master_mode not in {"legacy", "master"}:
+            raise ValueError(f"unsupported QUANT_BOARD_SECTOR_MASTER_MODE: {self.sector_master_mode}")
         # allow_sqlite_backend 已在 model_post_init 顶部解析（先于 sqlite URL 兜底）
         if self.storage_backend == "sqlite" and not self.allow_sqlite_backend:
             raise RuntimeError(

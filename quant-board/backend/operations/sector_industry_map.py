@@ -135,12 +135,20 @@ def mapping_of(db: Any, board: str) -> dict | None:
             "matchType": str(doc.get("matchType") or "")}
 
 
-def static_members(db: Any, board: str) -> dict:
+def static_members(db: Any, board: str, *, date: str | None = None,
+                   allow_lazy: bool = True) -> dict:
     """板块的静态全成分并集（映射到的各产业成分去重，同股取关联最强人次）。
 
     返回 {mapped, codes, industries, batchDates, sharesMedian}；未映射
     {mapped: False, reason}；成分库空批次如实披露（不伪空成功）。
+
+    master 模式改读主数据快照成员（解析板块名 → M(S,T)），键形状不变；
+    date 缺省=当日（懒构建），历史回放显式传 date。
     """
+    from backend.services.theme.sector_master.mode import master_mode
+    if master_mode():
+        from backend.services.theme.sector_master import adaptors
+        return adaptors.static_members_master(db, board, date, allow_lazy=allow_lazy)
     mp = mapping_of(db, board)
     if not mp:
         return {"mapped": False, "reason": "产业库未收录"}

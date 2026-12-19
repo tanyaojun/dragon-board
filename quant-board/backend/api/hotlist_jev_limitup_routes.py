@@ -487,6 +487,13 @@ def get_theme_leaders(date: str | None = None, start: str | None = None,
             for k in ("questionSetVersion", "questionSetHash", "ammoVersion",
                       "status", "sampleOrigin"):
                 r.setdefault(k, None)
+        from backend.services.theme.sector_master.mode import master_mode
+        if master_mode():
+            # 归口 additive：leaders[].sectorId（档自带优先，旧档名字按当前别名表解析）
+            from backend.services.theme.sector_master import resolver as _resolver
+            for r in rows:
+                _rs = _resolver.resolve_sector(str(r.get("board") or ""), db)
+                r["sectorId"] = (_rs or {}).get("sectorId")
         node_filter = {
             "nodeDist": node_dist,
             "datesWithoutSectorNodes": sorted(label_dates - sector_dates, reverse=True),

@@ -97,7 +97,15 @@ def canonical_root(name: str, alias: dict[str, str]) -> str:
 
 
 def root_alias_map(db: Any) -> dict[str, str]:
-    """别名→主名（种子 ∪ 库内 manual 覆盖；读异常回落种子，不阻断）。"""
+    """别名→主名（种子 ∪ 库内 manual 覆盖；读异常回落种子，不阻断）。
+
+    master 模式改读主数据别名表（active 别名 → 实体标准名），与各读口同一
+    解析器同轴；读失败降级空表不阻断。
+    """
+    from backend.services.theme.sector_master.mode import master_mode
+    if master_mode():
+        from backend.services.theme.sector_master import adaptors
+        return adaptors.root_alias_map_master(db)
     out = dict(ROOT_ALIAS_SEED)
     try:
         for d in db[COLLECTION_ALIAS].find({}, {"rootName": 1}):
@@ -232,7 +240,14 @@ def manual_set(db: Any, node: str, root: str) -> dict[str, Any]:
 
 
 def root_index(db: Any) -> dict[str, str]:
-    """node → 粗桶名全量（300s TTL 缓存；读库异常 → 空索引 + reason 留痕，不阻断）。"""
+    """node → 粗桶名全量（300s TTL 缓存；读库异常 → 空索引 + reason 留痕，不阻断）。
+
+    master 模式改读主数据（实体名/别名 → 粗桶祖先标准名），与各读口同轴。
+    """
+    from backend.services.theme.sector_master.mode import master_mode
+    if master_mode():
+        from backend.services.theme.sector_master import adaptors
+        return adaptors.root_index_master(db)
     hit = _CACHE.get("index")
     now = time.monotonic()
     if hit is not None and now - hit[0] < _TTL_S:
@@ -256,6 +271,11 @@ def root_index(db: Any) -> dict[str, str]:
 
 def root_index_meta(db: Any) -> tuple[dict[str, str], dict[str, Any]]:
     """node → 粗桶名全量 + meta（读异常/空对照层结构化留痕；root_index 的带诊断版）。"""
+    from backend.services.theme.sector_master.mode import master_mode
+    if master_mode():
+        from backend.services.theme.sector_master import adaptors
+        index = adaptors.root_index_master(db)
+        return index, {"mapped": len(index)}
     hit = _CACHE.get("index")
     now = time.monotonic()
     if hit is not None and now - hit[0] < _TTL_S:

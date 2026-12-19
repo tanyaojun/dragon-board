@@ -142,6 +142,8 @@ from backend.operations.theme_leader_label import (
 )
 from backend.services.jev.jev_client import parse_jev_response
 from backend.services.jev.jev_sentiment_compute import _dispatch_jev
+from backend.services.theme.sector_master import resolver
+from backend.services.theme.sector_master.mode import master_mode
 from backend.services.kpl_live_archive import (
     LIVE_ARCHIVE_COLLECTION, archive_morning_live, load_auction_push)
 
@@ -201,10 +203,12 @@ def _trial_peer_payloads(db: Any, date: str, trial_rows: dict, rows: list[dict],
     产物：state 三态 counted（follow_n 可为 0，真 0 是事实）/ no_board（无板块
     归属）/ missing（无可数撮合涨幅），前两态之外不伪装 0。板块宽度四读数
     （sectorBreadth）= sector_breadth 产物（并集口径，披露用，不进判档）。"""
-    from backend.services.jev.jiuyan_board import board_attribution, membership_boards
+    from backend.services.jev.jiuyan_board import (board_attribution, entity_membership_boards,
+                                                   membership_boards)
     if not trial_rows or not rows:
         return {}
     attr = board_attribution(db, dict(trial_rows), date=prev_date or date)
+    _entity_pool = master_mode()   # master 同板池=实体成员（打标分组事实不入池）
     pct_pool: dict[str, list[float]] = {}
     amt_pool: dict[str, list[float]] = {}
     member_n: dict[str, int] = {}
@@ -219,10 +223,12 @@ def _trial_peer_payloads(db: Any, date: str, trial_rows: dict, rows: list[dict],
         c6 = str(c)[-6:]
         p = _fnum((raw or {}).get("pct0925"))
         ja = _fnum((raw or {}).get("jj_amount"))
-        boards = membership_boards(attr.get(c6, {}))
-        boards_of[c6] = boards
+        entry = attr.get(c6, {})
+        boards = membership_boards(entry)
+        pool = entity_membership_boards(entry) if _entity_pool else boards
+        boards_of[c6] = pool
         open_pcts[c6] = p
-        for b in boards:
+        for b in pool:
             member_n[b] = member_n.get(b, 0) + 1
             if p is not None:
                 pct_pool.setdefault(b, []).append(p)
@@ -238,6 +244,9 @@ def _trial_peer_payloads(db: Any, date: str, trial_rows: dict, rows: list[dict],
             continue
         boards = membership_boards(attr.get(c6, {}))
         board = boards[0] if boards else None
+        if _entity_pool:
+            pool = entity_membership_boards(attr.get(c6, {}))
+            board = pool[0] if pool else None
         p = _fnum(raw.get("pct0925"))
         ja = _fnum(raw.get("jj_amount"))
         pp = pct_sorted.get(board) or []
@@ -370,6 +379,14 @@ def _resolve_population_rows(db: Any, raw_rows: list[dict], bctx: dict,
                         for k in ("title", "note")]
         kpl_text = "；".join(p for p in (_opp_parts + _topic_parts) if p) or None
         res = ABM.resolve_leader_board(bctx, code, hint, kpl=kpl, kpl_text=kpl_text)
+        # master 模式板籍名字归一（人群成员与四级序机制不变，只把名字换成主数据
+        # 标准名；未解析保留原值）；逐源线索字段保留原值作披露
+        row_sector_id = None
+        if master_mode() and res.get("board"):
+            _resolved = resolver.resolve_sector(res["board"], db)
+            if _resolved is not None:
+                row_sector_id = _resolved["sectorId"]
+                res["board"] = _resolved["name"]
         push_payload = (r.get("sources") or {}).get(SOURCE_PUSH) or {}
         bm = {"pickedBy": res["pickedBy"],
               "candidates": res["candidates"],
@@ -383,6 +400,7 @@ def _resolve_population_rows(db: Any, raw_rows: list[dict], bctx: dict,
         out.append({"code": code,
                     "name": r.get("name") or names.get(code),
                     "board": res["board"],
+                    "sectorId": row_sector_id,
                     "pct": push_payload.get("pct"),
                     "selectionSources": srcs,
                     "primarySource": prim,
@@ -768,6 +786,7 @@ def build_one(db: Any, date: str, prev_date: str | None, row: dict,
         prev_close=((basis_map or {}).get(code) or {}).get("prev_close"),
         sector_follow_n=_ts.get("followN"),
         sector_follow_state=_ts.get("followState"),
+        sector_follow_ratio=(_ts.get("sectorFollow") or {}).get("follow_ratio"),
         sector_breadth=_ts.get("sectorBreadth"))
     struct_line = auction_struct_anchor_line(_anchor)
     narrative = build_auction_leader_narrative(
@@ -1041,6 +1060,14 @@ def _label_one(db, col, date: str, built: dict, *,
                # 2026-11-14 修复：旧版把推送实时 pct 误存为 auctionPct（读口对历史档 join 兜底）
                "auctionPct": built.get("auctionBidPct"),
                "realtimePct": row.get("pct")}
+    if master_mode():
+        # 写入口归一：板块档成员=选股人群按板块分组（label_group 基准）；
+        # masterVersion 与 sectorId 供跨档按实体关联（历史档不改写）
+        doc["membershipBasis"] = "label_group"
+        doc["masterVersion"] = resolver.registry(db).get("version")
+        _rs = resolver.resolve_sector(str(doc.get("board") or ""), db)
+        doc["sectorId"] = _rs["sectorId"] if _rs is not None else None
+        doc["boardSystem"] = doc.get("boardSource") or "auction_board_map"
     doc.update({
         "ammoVersion": AMMO_VERSION_AUCTION_LEADER,
         "questionSetVersion": QUESTION_SET_VERSION_AUCTION_LEADER,

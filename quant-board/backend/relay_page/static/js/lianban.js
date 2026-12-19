@@ -1,4 +1,4 @@
-const LB = { doc: null, dates: [], loading: false, error: null, selected: null, nodesRows: {}, nodesFb: null, seq: 0,
+const LB = { doc: null, dates: [], loading: false, error: null, selected: null, nodesRows: {}, nodesBySector: {}, nodesFb: null, seq: 0,
              pollTimer: null, quoteTimer: null, stockPage: 0,
              pulseRows: {}, pulseStored: false, pulseReason: null,
              boardSort: { key: null, dir: -1 }, stockSort: { key: null, dir: -1 } };
@@ -40,8 +40,11 @@ async function lbLoad(){
   lbRenderBoards(); lbRenderStocks(); lbSyncSubscription();
   try {
     const nr = await jget('/api/hotlist-jev/sector-nodes?days=5&date=' + encodeURIComponent(date));
-    LB.nodesRows = {};
-    for (const row of ((nr.doc && nr.doc.rows) || [])) LB.nodesRows[row.board] = row;
+    LB.nodesRows = {}; LB.nodesBySector = {};
+    for (const row of ((nr.doc && nr.doc.rows) || [])){
+      LB.nodesRows[row.board] = row;
+      if (row.sectorId) LB.nodesBySector[row.sectorId] = row;
+    }
     LB.nodesFb = nr.dateFallback
       || ((nr.doc && nr.doc.tradingDate && nr.doc.tradingDate !== date)
         ? {requested: date, served: nr.doc.tradingDate} : null);
@@ -50,7 +53,11 @@ async function lbLoad(){
     const pr = await jget('/api/hotlist-jev/sector-pulse' + (date ? '?date=' + encodeURIComponent(date) : ''));
     const pm = lbPulseMap(pr);
     LB.pulseRows = {}; LB.pulseStored = pm.stored; LB.pulseReason = pm.reason;
-    for (const e of pm.rows) if (e.board) LB.pulseRows[e.board] = e;
+    LB.pulseBySector = {};
+    for (const e of pm.rows){
+      if (e.board) LB.pulseRows[e.board] = e;
+      if (e.sectorId) LB.pulseBySector[e.sectorId] = e;
+    }
   } catch (e) { if (seq === LB.seq){ LB.pulseRows = {}; LB.pulseStored = false; LB.pulseReason = '读口失败';
     if (window.sbLog) sbLog('warn', '[连板行情] 盘中读数读口失败：' + (e && e.message ? e.message : e)); } }
   if (seq !== LB.seq) return;
@@ -88,16 +95,10 @@ function lbNormName(name){
   return s;
 }
 function lbNameKeys(name){
-  const GENERIC = ['应用','科技','智能','数据','概念','技术','消费','能源','金融','经济'];
+  // KPL plate 名匹配桥只做后缀/计数括号剥离后的精确单键（跨 API 板块关联一律按
+  // sectorId，名字等值仅作无实体行回落）
   const base = lbNormName(name);
-  const keys = new Set(base ? [base] : []);
-  if (base) for (const [a, b] of [['经济','产业'],['产业','经济']]) {
-    if (base.endsWith(a)){
-      const stem = base.slice(0, -a.length);
-      if (stem.length >= 2 && !GENERIC.includes(stem)) { keys.add(stem); keys.add(stem + b); }
-    }
-  }
-  return [...keys];
+  return base ? [base] : [];
 }
 // KPL 实时封板家数（归一 plate 名→家数，一票多板块各计一次）
 function lbZtCountOf(board){
@@ -177,7 +178,8 @@ function lbRenderBoards(){
     + lbThSort('成交额', 'amount', LB.boardSort, 'lbBoardSortBy')
     + '</tr></thead>';
   const rows = fields.map((f) => {
-    const nr = LB.nodesRows[f.name];
+    // 跨 API 板块关联按 sectorId（读口归一 additive）；无实体行回落名字等值
+    const nr = (f.sectorId && LB.nodesBySector[f.sectorId]) || LB.nodesRows[f.name] || null;
     const pNode = lbPrevNodeOf(nr, LB.nodesFb);
     const nodeCell = !nr
       ? '<span style="color:var(--muted2)" title="当日板块池无该板块">--</span>'
@@ -189,7 +191,7 @@ function lbRenderBoards(){
       ? '近10日活跃股平均涨幅（成员' + nr.aggN10.memberN + '只 · 有行情' + nr.aggN10.quotedN
         + '只 · 翻红率' + Math.round((nr.aggN10.redRatio || 0) * 100) + '%）'
       : '当日板块节点无该板块数据';
-    const pr = LB.pulseRows[f.name];
+    const pr = (f.sectorId && LB.pulseBySector && LB.pulseBySector[f.sectorId]) || LB.pulseRows[f.name] || null;
     const pp = pr && pr.pulse;
     const pctT = pp && pp.pctMean != null ? pp.pctMean : null;
     const redP = pp && pp.redRatio != null ? pp.redRatio : null;

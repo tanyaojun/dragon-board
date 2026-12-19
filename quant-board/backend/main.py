@@ -55,6 +55,7 @@ from backend.data.models.theme_database import theme_status
 from backend.data.repositories.mongo_theme_repository import MongoThemeRepository
 from backend.services.theme.mapping_refresh import refresh_theme_stock_mappings
 from backend.services.theme.mapping_scheduler import theme_mapping_refresh_scheduler
+from backend.services.theme.sector_master.scheduler import sector_master_scheduler
 from backend.services.market.ths_main_monitor_service import close_ths_main_monitor_service
 from backend.services.market.fund_scheduler import market_fund_scheduler
 from backend.services.market.ths_fund_refresh_scheduler import (
@@ -204,6 +205,7 @@ async def on_startup() -> None:
     # 本 API 进程不再启动采集 scheduler，避免双进程争锁/双采。
     stock_name_refresh_scheduler.start()
     theme_mapping_refresh_scheduler.start()
+    sector_master_scheduler.start()
     # 2103 打板四页签 + 涨停基因/公告计数语料按日存档（2026-11-07/08 历史回放 + jev 语料数据源）：
     # 仅 mongodb 后端启用，每 60s 拉本机 :8002 合并快照（pidType=1/8/2/3），
     # 合并进 kpl_daban_pool 同日档（_id=交易日；涨停池=成员并集+收盘态标注 sealed/broken；
@@ -373,6 +375,7 @@ async def on_shutdown() -> None:
     await snapshot_collector_scheduler.stop()
     await stock_name_refresh_scheduler.stop()
     await theme_mapping_refresh_scheduler.stop()
+    await sector_master_scheduler.stop()
     from backend.services.kpl_daban_archiver import close_daban_pool_archiver
 
     await close_daban_pool_archiver()
@@ -469,6 +472,7 @@ def health_check(deep: bool = False) -> dict[str, Any]:
         "snapshotCollector": snapshot_collector_scheduler.status(),
         "stockNameRefresh": stock_name_refresh_scheduler.status(),
         "themeMappingRefresh": theme_mapping_refresh_scheduler.status(),
+        "sectorMaster": sector_master_scheduler.status(),
         "marketFundRefresh": market_fund_scheduler.status(),
         "thsFundRefresh": get_ths_fund_refresh_scheduler().status(),
         "kplHotness": _kpl_hotness_health(),

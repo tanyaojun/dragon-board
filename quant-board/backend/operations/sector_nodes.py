@@ -100,6 +100,10 @@ def _promotion_by_board(db: Any, prev_date: str | None, date: str,
     if not prev_date:
         return {"ok": False, "reason": "无昨日交易日", "byBoard": {}, "ge2ByBoard": {},
                 "outByBoard": {}, "outGe2ByBoard": {}, "unattributed": []}
+    from backend.services.theme.sector_master.mode import master_mode
+    if master_mode():
+        from backend.services.theme.sector_master import readers
+        return readers.promotion_by_board_master(db, prev_date, date, dataset_id)
     stats = _promotion_stats(db, prev_date, date, dataset_id)
     if not stats.get("ok"):
         return {"ok": False, "reason": stats.get("reason") or "晋级率不可算",
@@ -260,7 +264,7 @@ def _static_rows_compute(db: Any, date: str, boards: list[str]) -> dict[str, dic
     members_by_board: dict[str, dict[str, Any]] = {}
     for b in boards:
         try:
-            members_by_board[b] = static_members(db, b)
+            members_by_board[b] = static_members(db, b, date=date)
         except Exception as exc:  # noqa: BLE001 — 影子列降级，主链照常
             members_by_board[b] = {"mapped": False,
                                    "reason": f"映射读取失败: {type(exc).__name__}: {exc}"}
@@ -457,7 +461,10 @@ def settle_day(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID) -> dict
     # final 不可考与 THS 不可考同款降级（unknown+家数 None），只改本层不改共享单源。
     today_unavailable_reason: str | None = None
     if today_rows is None:
-        today_unavailable_reason = "THS 池缺失，封板集合不可二分"
+        if (meta_today or {}).get("masterUnavailable"):
+            today_unavailable_reason = (f"主数据快照不可考（{(meta_today or {}).get('masterUnavailable')}）")
+        else:
+            today_unavailable_reason = "THS 池缺失，封板集合不可二分"
     elif not meta_today.get("jiuyanFinalFound", True):
         today_unavailable_reason = "韭研 final 缺失/为空，板块家数不可考"
         today_rows = None
@@ -486,6 +493,30 @@ def settle_day(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID) -> dict
         ar["aggStatic"] = static_by_board.get(str(ar.get("board") or ""),
                                               {"mapped": False, "reason": "未计算"})
     static_mapped = sum(1 for v in static_by_board.values() if v.get("mapped"))
+    # master 写入口归一：行挂实体 ID 与成员基准旗标，档级记 membershipBasis /
+    # masterVersion / unresolvedNames（历史档不改写；读侧按当前别名表解析旧档名字）
+    from backend.services.theme.sector_master.mode import master_mode
+    master_unresolved: list[str] = []
+    if master_mode():
+        from backend.services.theme.sector_master import resolver as _sm_resolver
+        sid_by_board: dict[str, tuple[str, bool]] = {}
+        for r in (today_rows or []) + (prev_rows or []) + (prev2_rows or []):
+            b = str(r.get("board") or "")
+            if b and b not in sid_by_board:
+                sid_by_board[b] = (str(r.get("sectorId") or ""), bool(r.get("masterBasis")))
+        for r in built["rows"] + agg_extra:
+            b = str(r.get("board") or "")
+            hit = sid_by_board.get(b)
+            if hit and hit[0]:
+                r["sectorId"], r["masterBasis"] = hit
+            else:
+                resolved = _sm_resolver.resolve_sector(b, db)
+                if resolved is not None:
+                    r["sectorId"] = resolved["sectorId"]
+                    r["masterBasis"] = True
+                else:
+                    r["masterBasis"] = False
+                    master_unresolved.append(b)
     doc = {"_id": f"{date}:SECTOR_NODES", "kind": _KIND, "tradingDate": date,
            "version": SECTOR_NODE_VERSION, "status": status,
            "computedAt": datetime.now(timezone.utc),
@@ -510,6 +541,10 @@ def settle_day(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID) -> dict
                     "spaceTrackGaps": (meta_today or {}).get("spaceTrackGaps") or {},
                     # 2026-11-13 B 方案：单归属口径代际旗标+多板归属裁决披露
                     "leaderAttribution": (meta_today or {}).get("leaderAttribution")}}
+    if master_mode():
+        doc["membershipBasis"] = "sector_master"
+        doc["masterVersion"] = _sm_resolver.registry(db).get("version")
+        doc["unresolvedNames"] = sorted(set(master_unresolved))
     db[COLLECTION].replace_one({"_id": doc["_id"]}, doc, upsert=True)
     dist: dict[str, int] = {}
     for r in built["rows"]:

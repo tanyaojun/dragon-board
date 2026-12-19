@@ -1,0 +1,342 @@
+# -*- coding: utf-8 -*-
+"""master 模式链读数：成员源 = 板块主数据快照，选序与结构判定复用既有单源。
+
+读数层链侧落位：行集仍由打标分组名选定（解析出的实体
+按主数据全成员计读数，未解析原名按分组原成员计并标 unresolved）；封板/触板/
+连板高度与龙一择序沿用既有单源（sealed_and_info / jiuyan_streak_map /
+rank_board_stocks / space 分轨），只替换「板块名 → 成员」这一层原料。计数在
+成员全宇宙上进行——一股属多个实体时各实体各计一次。
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from backend.analysis.hotlist.jev_driver_ammo import DEFAULT_DATASET_ID
+from backend.services.theme.sector_master import resolver
+from backend.services.theme.sector_master.adaptors import _label_group_standard_names
+
+
+def _st_entry(st: dict | None, code: str, streaks: dict[str, Any],
+              days_boards_fn: Any) -> dict:
+    """股票档 → 龙头候选条目（韭研档缺席字段如实 None，不猜）。"""
+    st = st or {}
+    _d, _b = days_boards_fn(st) if st else (None, None)
+    return {"code": code, "name": st.get("name"), "time": st.get("time"),
+            "streak": streaks.get(code), "days": _d, "boards": _b}
+
+
+def day_leader_rows_master(db: Any, date: str,
+                           dataset_id: str = DEFAULT_DATASET_ID,
+                           prev_date: str | None = None, *,
+                           space_mode: bool = False,
+                           pool_dates: list[str] | None = None,
+                           gain_fetcher=None,
+                           day_change_fetcher=None) -> tuple[list[dict] | None, dict]:
+    """当日各板块龙头结构事实行（master 成员源，签名与返回形状同 legacy）。
+
+    成员源：解析出的实体取快照全成员 M(S,T)（与封板集合二分、触板集合计数）；
+    未解析分组保留分组原成员（行带 masterBasis=False、sectorId=None，缺口透出）。
+    昨日统计以当日成员集为基准（|M(S,T) ∩ 昨日封板/触板集合|，按实体关联，
+    改名不断列）；space_mode 断板反包候选池=同实体近池封板成员并入（未解析行
+    不带近池候选，如实缺位）。快照缺失整日降级
+    （meta.masterUnavailable=snapshot_missing，不回退 legacy 成员混口径）；
+    实体成员本身即确定性单归属，无需分组首板块约定。
+    """
+    from backend.operations.jev_label_jiuyan import _jiuyan_days_boards, jiuyan_streak_map
+    from backend.operations.theme_leader_baseline import _space_pick_leaders, sealed_and_info
+    from backend.analysis.hotlist.theme_leader_ammo import rank_board_stocks
+    from backend.services.theme.sector_master import sources
+
+    sealed, info, meta = sealed_and_info(db, date, dataset_id)
+    if sealed is None:
+        return None, meta
+    snap = resolver.snapshot_for(date, db)
+    if snap is None:
+        meta["masterUnavailable"] = "snapshot_missing"
+        return None, meta
+    streaks = jiuyan_streak_map(db, date, dataset_id)
+    touched = {c for c, i in info.items() if i.get("zhaban")}
+
+    # 行集分组与龙头候选富集原料（镜像经 sources 适配层，业务链不直读）
+    need_dates = {date} | ({prev_date} if prev_date else set())
+    if space_mode:
+        need_dates |= {pd for pd in (pool_dates or []) if pd}
+    fields_by_date = sources.load_action_fields(db, need_dates)
+    doc = {"fields": fields_by_date.get(date) or []}
+    st_by_code: dict[str, dict] = {}
+    for field in doc.get("fields") or []:
+        for st in field.get("stocks") or []:
+            c = str(st.get("code") or "")[-6:]
+            if c and c not in st_by_code:
+                st_by_code[c] = st
+
+    members_cache: dict[str, set[str]] = {}
+
+    def _members(sid: str, day: str) -> set[str]:
+        key = f"{sid}@{day}"
+        if key not in members_cache:
+            m = resolver.members_of(sid, day, db)
+            members_cache[key] = {str(c)[-6:] for c in (m or {}).get("codes") or []}
+        return members_cache[key]
+
+    std = _label_group_standard_names(
+        db, [str((f or {}).get("name") or "") for f in doc.get("fields") or []])
+    resolved: dict[str, str] = {}   # sid → 标准名（行集实体，保持分组出现序）
+    unresolved_groups: list[str] = []
+    group_fields: dict[str, dict] = {}
+    for field in doc.get("fields") or []:
+        bname = str(field.get("name") or "").strip()
+        if not bname or bname in group_fields:
+            continue
+        group_fields[bname] = field
+        sid = resolver.resolve_sector(bname, db)
+        if sid is None:
+            unresolved_groups.append(bname)
+        else:
+            resolved.setdefault(sid["sectorId"], sid["name"])
+
+    prev_sealed: set[str] | None = None
+    prev_info: dict = {}
+    prev_touched: set[str] = set()
+    if prev_date:
+        prev_sealed, prev_info, _pm = sealed_and_info(db, prev_date, dataset_id)
+        prev_touched = {c for c, i in prev_info.items() if i.get("zhaban")}
+
+    # 每行成员与板内统计：resolved=实体全成员；unresolved=分组原成员。
+    # 昨日统计以当日成员集为基准：昨封家数/昨日炸板数 = |当日成员 ∩ 昨日集合|，
+    # 断板分母不含昨日未封的成员，迁移股不虚增
+    rows_src: list[tuple[str, str | None, list[dict], int, dict | None]] = []
+    for sid, std_name in resolved.items():
+        members = _members(sid, date)
+        stocks = [_st_entry(st_by_code.get(c), c, streaks, _jiuyan_days_boards)
+                  for c in sorted(members & sealed)]
+        prev_pack = None
+        if prev_sealed is not None:
+            prev_pack = {"sealedPrev": members & prev_sealed,
+                         "zhaban": len(members & prev_touched)}
+        rows_src.append((std_name, sid, stocks,
+                         len(members & touched), prev_pack))
+    for bname in unresolved_groups:
+        field = group_fields[bname]
+        codes = [str(st.get("code") or "")[-6:] for st in field.get("stocks") or []]
+        codes = [c for c in codes if c]
+        stocks = [_st_entry(st_by_code.get(c), c, streaks, _jiuyan_days_boards)
+                  for c in codes if c in sealed]
+        zhaban_n = sum(1 for c in codes if c not in sealed
+                       and (info.get(c) or {}).get("zhaban"))
+        prev_pack = None
+        if prev_sealed is not None:
+            prev_codes: set[str] = set()
+            prev_zhaban = 0
+            for pfield in fields_by_date.get(prev_date) or []:
+                if str(pfield.get("name") or "").strip() != bname:
+                    continue
+                for st in pfield.get("stocks") or []:
+                    pc = str(st.get("code") or "")[-6:]
+                    if not pc:
+                        continue
+                    if pc in prev_sealed:
+                        prev_codes.add(pc)
+                    elif (prev_info.get(pc) or {}).get("zhaban"):
+                        prev_zhaban += 1
+            prev_pack = {"codes": prev_codes, "zhaban": prev_zhaban,
+                         "sameName": True}
+        rows_src.append((bname, None, stocks, zhaban_n, prev_pack))
+
+    # space_mode 近池候选（断板反包入口）：resolved=同实体近池封板成员；
+    # unresolved 行不带近池候选（无实体可关联，如实缺位）
+    pool_prev: dict[str, list[dict]] = {}
+    if space_mode:
+        for sid, std_name in resolved.items():
+            entries: list[dict] = []
+            for pd in reversed(pool_dates or []):
+                if not pd or pd == date:
+                    continue
+                p_sealed, _pi, _pmt = sealed_and_info(db, pd, dataset_id)
+                if not p_sealed:
+                    continue
+                p_streaks = jiuyan_streak_map(db, pd, dataset_id)
+                p_st: dict[str, dict] = {}
+                for pfield in fields_by_date.get(pd) or []:
+                    for st in pfield.get("stocks") or []:
+                        pc = str(st.get("code") or "")[-6:]
+                        if pc and pc not in p_st:
+                            p_st[pc] = st
+                have = {c["code"] for c in entries}
+                for code in sorted(_members(sid, pd) & p_sealed):
+                    if code in have:
+                        continue
+                    _pd, _pb = _jiuyan_days_boards(p_st.get(code) or {})
+                    entries.append({"code": code, "name": (p_st.get(code) or {}).get("name"),
+                                    "time": None, "streak": None,
+                                    "days": _pd, "boards": _pb,
+                                    "histStreak": p_streaks.get(code), "poolDay": pd})
+                    have.add(code)
+            if entries:
+                pool_prev[std_name] = entries
+        meta["leaderAttribution"] = {"version": "sector-master"}
+
+    rows: list[dict] = []
+    for board, sid, stocks, zhaban_n, prev_pack in rows_src:
+        if not stocks:
+            continue
+        today_codes = {s["code"] for s in stocks}
+        if space_mode:
+            cands = list(stocks) + [c for c in pool_prev.get(board, [])
+                                    if c["code"] not in today_codes]
+            picked = _space_pick_leaders(cands, board, today_codes, date,
+                                         pool_prev.get(board, []), meta,
+                                         gain_fetcher=gain_fetcher,
+                                         day_change_fetcher=day_change_fetcher)
+            if not picked:
+                continue
+            leaders_iter = [(seg, ld, ld["code"] in sealed) for seg, ld in picked]
+        else:
+            leaders_iter = [(None, rank_board_stocks(stocks)[0], True)]
+        prev_members = (prev_pack or {}).get("sealedPrev") or (prev_pack or {}).get("codes")
+        for seg, leader, sealed_today in leaders_iter:
+            leader_streak = leader["streak"] if sealed_today else None
+            leader_time = leader["time"] if sealed_today else None
+            others = [s for s in stocks if s["code"] != leader["code"]]
+            prev_peers = (sum(1 for s in others if s["code"] in prev_sealed)
+                          if prev_sealed is not None else None)
+            shape = {"first": 0, "two": 0, "threePlus": 0, "unknown": 0}
+            for s in stocks:
+                sv = s["streak"]
+                if sv is None:
+                    shape["unknown"] += 1
+                elif sv == 1:
+                    shape["first"] += 1
+                elif sv == 2:
+                    shape["two"] += 1
+                else:
+                    shape["threePlus"] += 1
+            second_streak = max((s["streak"] for s in others
+                                 if isinstance(s["streak"], int)), default=None)
+            prev_total = (len(prev_members or set())
+                          if prev_sealed is not None else None)
+            prev_still = (len((prev_members or set()) & sealed)
+                          if prev_sealed is not None else None)
+            row = {
+                "date": date, "board": board, "segment": seg,
+                "sectorId": sid,
+                "masterBasis": sid is not None,
+                "code": leader["code"], "name": leader.get("name"),
+                "streak": leader_streak, "time": leader_time,
+                "boardN": len(stocks), "othersN": len(others),
+                "ladderFollowers": (None if not sealed_today else sum(
+                    1 for s in others
+                    if (s["streak"] or 0) >= max(1, (leader_streak or 1) - 1))),
+                "prevPeers": prev_peers,
+                "prevBoardN": (sum(1 for s in stocks if s["code"] in prev_sealed)
+                               if prev_sealed is not None else None),
+                "prevTotal": prev_total,
+                "prevStill": prev_still,
+                "zhabanN": zhaban_n,
+                "prevZhabanN": ((prev_pack or {}).get("zhaban")
+                                if prev_sealed is not None else None),
+                "ladderShape": shape,
+                "secondStreak": second_streak,
+                "peerCodes": [s["code"] for s in others],
+                "boardCodes": [s["code"] for s in stocks],
+                "gain10": (leader.get("gain10") if space_mode else None),
+                "days": (leader.get("days") if space_mode else None),
+                "boards": (leader.get("boards") if space_mode else None),
+                "leaderSealedToday": sealed_today,
+                "poolDay": (leader.get("poolDay") if space_mode else None),
+            }
+            rows.append(row)
+    if space_mode:
+        meta["leaderMode"] = "space"
+    return rows, meta
+
+
+def promotion_by_board_master(db: Any, prev_date: str | None, date: str,
+                              dataset_id: str = DEFAULT_DATASET_ID) -> dict[str, Any]:
+    """晋级链按板块（master 成员源，返回形状同 legacy _promotion_by_board）。
+
+    晋级集合 = M(S,T) ∩ Sealed(T-1) ∩ Sealed(T)（全成员）；promGe2 = 其中真连板
+    ≥2；池外晋级（昨日不在韭研名单池）合并进 byBoard 并单列披露（V4 条款 1）。
+    行集实体与未解析分组都参与（未解析分组按当日分组原成员计）。
+    """
+    from backend.operations.jev_label_jiuyan import jiuyan_streak_map
+    from backend.operations.theme_leader_baseline import sealed_and_info
+    from backend.services.theme.sector_master import sources
+
+    empty = {"ok": False, "reason": None, "byBoard": {}, "ge2ByBoard": {},
+             "outByBoard": {}, "outGe2ByBoard": {}, "unattributed": []}
+    if not prev_date:
+        empty["reason"] = "无昨日交易日"
+        return empty
+    sealed_prev, _pi, _pm = sealed_and_info(db, prev_date, dataset_id)
+    sealed_today, _ti, _tm = sealed_and_info(db, date, dataset_id)
+    if sealed_prev is None or sealed_today is None:
+        empty["reason"] = "封板集合不可二分"
+        return empty
+    snap = resolver.snapshot_for(date, db)
+    if snap is None:
+        empty["reason"] = "snapshot_missing"
+        return empty
+    streaks = jiuyan_streak_map(db, date, dataset_id)
+    # 韭研名单池（昨日池，作池外披露分母）：昨日 final 分组股票并集
+    prev_pool_codes: set[str] = set()
+    for field in sources.load_action_fields(db, {prev_date}).get(prev_date) or []:
+        for st in field.get("stocks") or []:
+            c = str(st.get("code") or "")[-6:]
+            if c:
+                prev_pool_codes.add(c)
+
+    from backend.analysis.hotlist import sector_readings
+
+    def _rows_spec() -> list[tuple[str, str | None, set[str]]]:
+        from backend.services.theme.sector_master.adaptors import _label_group_standard_names as _std
+        doc = {"fields": sources.load_action_fields(db, {date}).get(date) or []}
+        names = [str((f or {}).get("name") or "").strip() for f in doc.get("fields") or []]
+        std = _std(db, names)
+        spec: list[tuple[str, str | None, set[str]]] = []
+        seen_rows: set[str] = set()
+        for field in doc.get("fields") or []:
+            bname = str(field.get("name") or "").strip()
+            if not bname:
+                continue
+            resolved = resolver.resolve_sector(bname, db)
+            if resolved is not None:
+                # 行集=分组名解析出的实体：同日多个分组名解析到同一实体只出一行
+                key = f"id:{resolved['sectorId']}"
+                if key in seen_rows:
+                    continue
+                seen_rows.add(key)
+                m = resolver.members_of(resolved["sectorId"], date, db)
+                codes = {str(c)[-6:] for c in (m or {}).get("codes") or []}
+                spec.append((resolved["name"], resolved["sectorId"], codes))
+            else:
+                if f"n:{bname}" in seen_rows:
+                    continue
+                seen_rows.add(f"n:{bname}")
+                codes = {str(st.get("code") or "")[-6:]
+                         for st in field.get("stocks") or []}
+                spec.append((bname, None, codes))
+        return spec
+
+    by_board: dict[str, int] = {}
+    ge2_by_board: dict[str, int] = {}
+    out_by_board: dict[str, int] = {}
+    out_ge2_by_board: dict[str, int] = {}
+    attributed: set[str] = set()
+    for board, _sid, members in _rows_spec():
+        out = sector_readings.promotion(members, sealed_prev, sealed_today, streaks,
+                                        in_prev_pool=prev_pool_codes)
+        if out.get("promN"):
+            by_board[board] = by_board.get(board, 0) + out["promN"]
+            attributed |= members & sealed_prev & sealed_today
+        if out.get("promGe2"):
+            ge2_by_board[board] = ge2_by_board.get(board, 0) + out["promGe2"]
+        if out.get("promOutOfPoolN"):
+            out_by_board[board] = out_by_board.get(board, 0) + out["promOutOfPoolN"]
+        if out.get("promOutOfPoolGe2"):
+            out_ge2_by_board[board] = (out_ge2_by_board.get(board, 0)
+                                       + out["promOutOfPoolGe2"])
+    unattributed = sorted((sealed_prev & sealed_today) - attributed)
+    return {"ok": True, "byBoard": by_board, "ge2ByBoard": ge2_by_board,
+            "outByBoard": out_by_board, "outGe2ByBoard": out_ge2_by_board,
+            "unattributed": unattributed}

@@ -1,0 +1,455 @@
+# -*- coding: utf-8 -*-
+"""sector_master 模式开关与原语适配（master 读数层）单元测试（全 fake，零真库零网络）。"""
+from __future__ import annotations
+
+import pytest
+
+from backend.services.theme.sector_master import adaptors, mode, resolver, readers
+from backend.services.theme.sector_master.store import (
+    COLLECTION_ALIAS,
+    COLLECTION_MASTER,
+    COLLECTION_SNAPSHOT,
+)
+
+
+class FakeCol:
+    def __init__(self, docs=None):
+        self.docs = [dict(d) for d in (docs or [])]
+
+    def find(self, q=None, proj=None):
+        return [dict(d) for d in self.docs]
+
+    def find_one(self, q, proj=None):
+        for d in self.docs:
+            if all(d.get(k) == v for k, v in (q or {}).items()):
+                return dict(d)
+        return None
+
+    def replace_one(self, q, doc, upsert=False):
+        for i, d in enumerate(self.docs):
+            if all(d.get(k) == v for k, v in (q or {}).items()):
+                self.docs[i] = dict(doc)
+                return
+        if upsert:
+            self.docs.append(dict(doc))
+
+
+class FakeDB:
+    def __init__(self, cols=None):
+        self._cols = dict(cols or {})
+
+    def __getitem__(self, name):
+        return self._cols.setdefault(name, FakeCol())
+
+
+class _MasterSettings:
+    sector_master_mode = "master"
+
+
+class _LegacySettings:
+    sector_master_mode = "legacy"
+
+
+@pytest.fixture(autouse=True)
+def _clean_cache():
+    resolver.reset_sector_master_cache()
+    yield
+    resolver.reset_sector_master_cache()
+    # 原语 legacy 分支的进程内缓存（300s）不跨测试泄漏
+    from backend.services.jev import jiuyan_board, jiuyan_industry_root
+    jiuyan_board.reset_jiuyan_board_cache()
+    jiuyan_industry_root.reset_jiuyan_industry_root_cache()
+
+
+# ══════════ 模式开关 ══════════
+
+def test_mode_defaults_to_legacy_without_settings():
+    class _NoField:
+        pass
+    assert mode.master_mode(_NoField()) is False
+    assert mode.master_mode(_LegacySettings()) is False
+    assert mode.master_mode(_MasterSettings()) is True
+
+
+def test_mode_read_failure_falls_back_to_legacy():
+    class _Boom:
+        sector_master_mode = property(lambda self: (_ for _ in ()).throw(RuntimeError("x")))
+    assert mode.master_mode(_Boom()) is False
+
+
+# ══════════ 假库注册表（实体/别名/快照） ══════════
+
+def _master_db() -> FakeDB:
+    return FakeDB({
+        COLLECTION_MASTER: FakeCol([
+            {"_id": "sm-0001", "name": "存储芯片", "type": "industry", "status": "active",
+             "parents": ["sm-0009"]},
+            {"_id": "sm-0002", "name": "光伏组件", "type": "industry", "status": "active",
+             "parents": []},
+            {"_id": "sm-0009", "name": "半导体", "type": "coarse", "status": "active",
+             "parents": []},
+            {"_id": "sm-0003", "name": "公告", "type": "event", "status": "active"},
+            {"_id": "sm-0004", "name": "退役板", "type": "industry", "status": "retired"},
+        ]),
+        COLLECTION_ALIAS: FakeCol([
+            # 实体标准名自指别名（正交等价，真实库由导入/提案自动落 active）
+            {"_id": "存储芯片", "sectorId": "sm-0001", "state": "active"},
+            {"_id": "光伏组件", "sectorId": "sm-0002", "state": "active"},
+            {"_id": "半导体", "sectorId": "sm-0009", "state": "active"},
+            {"_id": "公告", "sectorId": "sm-0003", "state": "active"},
+            {"_id": "存储", "sectorId": "sm-0001", "state": "active"},
+            {"_id": "组件", "sectorId": "sm-0002", "state": "active"},
+            {"_id": "旧名", "sectorId": "sm-0004", "state": "active"},   # 指向退役实体
+            {"_id": "弃用", "sectorId": "sm-0001", "state": "rejected"},
+        ]),
+        COLLECTION_SNAPSHOT: FakeCol([
+            {"_id": "2026-12-18", "version": "v1.3",
+             "sectors": {
+                 "sm-0001": {"codes": ["600001", "600002", "000005"], "n": 3},
+                 "sm-0002": {"codes": ["600001", "600003"], "n": 2}},
+             "primary": {"600001": "存储芯片", "600002": "存储芯片", "600003": "光伏组件",
+                         "000005": "存储芯片"}},
+        ]),
+    })
+
+
+def test_root_alias_map_master_maps_active_aliases_to_standard_names():
+    out = adaptors.root_alias_map_master(_master_db())
+    assert out["存储"] == "存储芯片"
+    assert out["组件"] == "光伏组件"
+    assert "旧名" not in out and "弃用" not in out
+
+
+def test_root_index_master_maps_to_coarse_ancestor_or_self():
+    out = adaptors.root_index_master(_master_db())
+    assert out["存储芯片"] == "半导体"      # industry → 粗桶祖先
+    assert out["半导体"] == "半导体"        # coarse 自指
+    assert out["光伏组件"] == "光伏组件"    # 无粗桶祖先 → 自身
+    assert out["存储"] == "半导体"          # 别名 → 目标实体粗桶
+
+
+def test_coarse_ancestor_cycle_guard_returns_none():
+    ents = {"a": {"_id": "a", "name": "A", "type": "industry", "status": "active",
+                  "parents": ["b"]},
+            "b": {"_id": "b", "name": "B", "type": "coarse", "status": "active",
+                  "parents": ["a"]}}
+    assert adaptors.coarse_ancestor_name("a", ents) == "B"
+
+
+def test_board_index_master_primary_and_meta():
+    idx, meta = adaptors.board_index_master(_master_db(), "2026-12-18", allow_lazy=False)
+    assert idx["600001"] == "存储芯片" and idx["600003"] == "光伏组件"
+    assert meta["nodes"] == 2 and meta["codes"] == 4
+    assert meta["batchDate"] == "2026-12-18"
+    missing, mmeta = adaptors.board_index_master(FakeDB(), "2026-12-18", allow_lazy=False)
+    assert missing == {} and mmeta["reason"] == "snapshot_missing"
+
+
+def test_board_attribution_master_primary_bridge_and_label_groups(monkeypatch):
+    db = _master_db()
+
+    def fake_action_fields(_db, date):
+        if date != "2026-12-18":
+            return []
+        return [
+            {"name": "存储", "stocks": [{"code": "600001"}, {"code": "600003"}]},
+            {"name": "公告", "stocks": [{"code": "600002"}]},
+            {"name": "全新分组", "stocks": [{"code": "600001"}]},
+        ]
+    monkeypatch.setattr(
+        "backend.services.theme.sector_master.sources.load_action_fields_fallback",
+        fake_action_fields)
+    out = adaptors.board_attribution_master(db, {"600001": {}, "600003": {}},
+                                            "2026-12-18", allow_lazy=False)
+    assert out["600001"]["board"] == "存储芯片"
+    assert out["600001"]["boardBridge"] == ["光伏组件"]       # 多归属其余实体
+    assert out["600001"]["boardHist"] == []
+    assert out["600001"]["labelGroups"] == ["存储芯片", "全新分组"]  # 归一名；未解析保留原名
+    assert out["600001"]["labelGroups"].count("公告") == 0     # 事件桶排除
+    assert out["600003"]["board"] == "光伏组件"
+    assert out["600003"]["boardBridge"] == []
+
+
+def test_static_members_master_shape_and_unresolved():
+    ok = adaptors.static_members_master(_master_db(), "存储芯片", "2026-12-18", allow_lazy=False)
+    assert ok["mapped"] is True
+    assert ok["codes"] == {"600001", "600002", "000005"}
+    assert ok["batchDates"] == ["2026-12-18"] and ok["sharesMedian"] is None
+    miss = adaptors.static_members_master(_master_db(), "不存在", "2026-12-18", allow_lazy=False)
+    assert miss == {"mapped": False, "reason": "主数据未解析"}
+
+
+# ══════════ 原语接线（master 模式经主数据；legacy 原样） ══════════
+
+def test_jiuyan_board_index_flips_with_mode(monkeypatch):
+    from backend.services.jev import jiuyan_board
+    db = _master_db()
+    idx, meta = jiuyan_board.board_index(db, "2026-12-18", allow_lazy=False)
+    assert idx == {}   # legacy：产业镜像集合无数据 → 空索引
+    monkeypatch.setattr(mode, "master_mode", lambda settings=None: True)
+    idx2, meta2 = jiuyan_board.board_index(db, "2026-12-18", allow_lazy=False)
+    assert idx2["600001"] == "存储芯片"
+    assert meta2["nodes"] == 2
+
+
+def test_root_alias_map_flips_with_mode(monkeypatch):
+    from backend.services.jev import jiuyan_industry_root
+    db = FakeDB()   # legacy：种子回落（无库内覆盖行）
+    legacy = jiuyan_industry_root.root_alias_map(db)
+    assert "康宁概念" in legacy        # 种子仍在
+    monkeypatch.setattr(mode, "master_mode", lambda settings=None: True)
+    master = jiuyan_industry_root.root_alias_map(_master_db())
+    assert master["存储"] == "存储芯片"
+
+
+# ══════════ 收盘链 master 读数（readers） ══════════
+
+def _patch_chain_sources(monkeypatch, *, sealed, prev_sealed, streaks=None):
+    import backend.operations.theme_leader_baseline as baseline
+    monkeypatch.setattr(baseline, "sealed_and_info",
+                        lambda db, date, dataset_id=None: (
+                            (set(sealed), {}, {"thsPoolFound": True}) if date == "2026-12-18"
+                            else (set(prev_sealed), {}, {"thsPoolFound": True})))
+    import backend.operations.jev_label_jiuyan as jlj
+    monkeypatch.setattr(jlj, "jiuyan_streak_map", lambda db, date, dataset_id=None: dict(streaks or {}))
+
+
+def _action_db() -> FakeDB:
+    return FakeDB({"jiuyan_action": FakeCol([
+        {"_id": "2026-12-18:final", "fields": [
+            {"name": "存储", "stocks": [{"code": "600001", "name": "甲", "time": "09:25:00"}]},
+            {"name": "光伏组件", "stocks": [{"code": "600003"}]},
+            {"name": "公告", "stocks": [{"code": "600002"}]},
+        ]},
+        {"_id": "2026-12-17:final", "fields": [
+            {"name": "存储", "stocks": [{"code": "600001"}, {"code": "600002"}]},
+        ]},
+    ])})
+
+
+def test_day_leader_rows_master_master_members_and_prev_stats(monkeypatch):
+    db = _master_db()
+    db._cols["jiuyan_action"] = _action_db()._cols["jiuyan_action"]
+    # 快照补前一日档：sm-0001 昨日快照成员含 600010（昨日未封，prevTotal 不得计入）
+    snap_prev = {"_id": "2026-12-17", "sectors": {
+        "sm-0001": {"codes": ["600001", "600002", "600010"], "n": 3},
+        "sm-0002": {"codes": ["600003"], "n": 1}},
+        "primary": {}}
+    db[COLLECTION_SNAPSHOT].docs.append(snap_prev)
+    sealed_prev_set = {"600001", "600002"}
+    prev_info = {"000005": {"zhaban": True}}   # 昨日触板未封（今日成员之一）
+    import backend.operations.theme_leader_baseline as baseline_mod
+    orig = baseline_mod.sealed_and_info
+    monkeypatch.setattr(baseline_mod, "sealed_and_info",
+                        lambda db, date, dataset_id=None: (
+                            ({"600001", "000005"}, {}, {"thsPoolFound": True})
+                            if date == "2026-12-18"
+                            else (set(sealed_prev_set), prev_info, {"thsPoolFound": True})))
+    import backend.operations.jev_label_jiuyan as jlj_mod
+    monkeypatch.setattr(jlj_mod, "jiuyan_streak_map",
+                        lambda db, date, dataset_id=None: {"600001": 2})
+    rows, meta = readers.day_leader_rows_master(db, "2026-12-18", prev_date="2026-12-17")
+    assert meta.get("masterUnavailable") is None
+    by_board = {r["board"]: r for r in rows}
+    # 行集=分组名解析出的实体；成员=快照全成员（000005 是主数据成员但不在分组内）
+    assert set(by_board) == {"存储芯片", "光伏组件"}
+    row = by_board["存储芯片"]
+    assert row["masterBasis"] is True and row["sectorId"] == "sm-0001"
+    assert row["boardN"] == 2 and sorted(row["boardCodes"]) == ["000005", "600001"]
+    assert row["code"] == "600001" and row["streak"] == 2
+    # prevTotal=当日成员∩昨日封板（600010 昨日未封不计入）；prevStill=其中今日仍封
+    assert row["prevTotal"] == 2 and row["prevStill"] == 1
+    assert row["prevZhabanN"] == 1   # 000005 当日成员昨日触板未封
+    assert by_board["光伏组件"]["masterBasis"] is True
+
+
+def test_day_leader_rows_master_unresolved_group_keeps_raw_members(monkeypatch):
+    db = _master_db()
+    db._cols["jiuyan_action"] = FakeCol([
+        {"_id": "2026-12-18:final", "fields": [
+            {"name": "全新分组", "stocks": [{"code": "600003"}, {"code": "600001"}]}]},
+    ])
+    _patch_chain_sources(monkeypatch, sealed={"600003", "600001"}, prev_sealed=set(),
+                         streaks={})
+    rows, _meta = readers.day_leader_rows_master(db, "2026-12-18")
+    row = next(r for r in rows if r["board"] == "全新分组")
+    assert row["masterBasis"] is False and row["sectorId"] is None
+    assert sorted(row["boardCodes"]) == ["600001", "600003"]   # 分组原成员
+
+
+def test_day_leader_rows_master_snapshot_missing_degrades_whole_day(monkeypatch):
+    db = _master_db()
+    db._cols["jiuyan_action"] = _action_db()._cols["jiuyan_action"]
+    db._cols.pop(COLLECTION_SNAPSHOT)
+    _patch_chain_sources(monkeypatch, sealed={"600001"}, prev_sealed=set())
+    rows, meta = readers.day_leader_rows_master(db, "2026-12-18")
+    assert rows is None and meta["masterUnavailable"] == "snapshot_missing"
+
+
+def test_promotion_by_board_master_dedupes_entities(monkeypatch):
+    """同日两个分组名解析到同一实体：晋级只计一次（行集=实体）。"""
+    db = _master_db()
+    db._cols["jiuyan_action"] = FakeCol([
+        {"_id": "2026-12-18:final", "fields": [
+            {"name": "存储", "stocks": [{"code": "600001"}]},
+            {"name": "存储芯片", "stocks": [{"code": "600001"}]},
+        ]},
+        {"_id": "2026-12-17:final", "fields": [
+            {"name": "存储", "stocks": [{"code": "600001"}]},
+        ]},
+    ])
+    db[COLLECTION_SNAPSHOT].docs.append(
+        {"_id": "2026-12-17", "sectors": {"sm-0001": {"codes": ["600001"], "n": 1}},
+         "primary": {}})
+    import backend.operations.jev_label_jiuyan as jlj_d
+    monkeypatch.setattr(jlj_d, "jiuyan_streak_map",
+                        lambda db, date, dataset_id=None: {"600001": 2})
+    import backend.operations.theme_leader_baseline as baseline_d
+    monkeypatch.setattr(baseline_d, "sealed_and_info",
+                        lambda db, date, dataset_id=None: ({"600001"}, {}, {"thsPoolFound": True}))
+    out = readers.promotion_by_board_master(db, "2026-12-17", "2026-12-18")
+    assert out["ok"] is True
+    assert out["byBoard"] == {"存储芯片": 1}   # 两个分组名同实体，不双计
+
+
+def test_promotion_by_board_master_counts_per_entity(monkeypatch):
+    db = _master_db()
+    db._cols["jiuyan_action"] = _action_db()._cols["jiuyan_action"]
+    # 当日快照补 600009（昨日池外晋级样本，属存储芯片实体）
+    db[COLLECTION_SNAPSHOT].docs[0]["sectors"]["sm-0001"]["codes"].append("600009")
+    snap_prev = {"_id": "2026-12-17", "sectors": {
+        "sm-0001": {"codes": ["600001", "600002", "600009"], "n": 3},
+        "sm-0002": {"codes": ["600001"], "n": 1}},
+        "primary": {}}
+    db[COLLECTION_SNAPSHOT].docs.append(snap_prev)
+    import backend.operations.jev_label_jiuyan as jlj
+    monkeypatch.setattr(jlj, "jiuyan_streak_map",
+                        lambda db, date, dataset_id=None: {"600001": 2, "600009": 1})
+    import backend.operations.theme_leader_baseline as baseline
+    monkeypatch.setattr(baseline, "sealed_and_info",
+                        lambda db, date, dataset_id=None: (
+                            {"600001", "600002", "600009", "600077"}, {},
+                            {"thsPoolFound": True}))
+    out = readers.promotion_by_board_master(db, "2026-12-17", "2026-12-18")
+    assert out["ok"] is True
+    # 600001 昨封今封且属两实体 → 各计一次；600009 晋级但昨日不在韭研名单池 → 池外披露
+    assert out["byBoard"] == {"存储芯片": 3, "光伏组件": 1}
+    assert out["ge2ByBoard"] == {"存储芯片": 1, "光伏组件": 1}
+    assert out["outByBoard"] == {"存储芯片": 1}
+    assert out["unattributed"] == ["600077"]   # 昨封今封但不属任何行集实体
+
+
+def test_day_leader_rows_master_space_pool_candidates(monkeypatch):
+    """space_mode：近池候选=同实体近池封板成员，断板反包候选参与空间龙一选取。"""
+    db = _master_db()
+    db._cols["jiuyan_action"] = _action_db()._cols["jiuyan_action"]
+    # 近池日快照（成员按实体取：12-17 档含 600002）
+    db[COLLECTION_SNAPSHOT].docs.append(
+        {"_id": "2026-12-17", "sectors": {"sm-0001": {"codes": ["600001", "600002"], "n": 2}},
+         "primary": {}})
+    import backend.operations.jev_label_jiuyan as jlj_s
+    monkeypatch.setattr(jlj_s, "jiuyan_streak_map",
+                        lambda db, date, dataset_id=None: (
+                            {"600001": 1} if date == "2026-12-18" else {"600002": 2}))
+    import backend.operations.theme_leader_baseline as baseline_s
+    monkeypatch.setattr(baseline_s, "sealed_and_info",
+                        lambda db, date, dataset_id=None: (
+                            ({"600001"}, {}, {"thsPoolFound": True})
+                            if date == "2026-12-18" else
+                            ({"600002"}, {}, {"thsPoolFound": True})))
+    rows, meta = readers.day_leader_rows_master(
+        db, "2026-12-18", space_mode=True, pool_dates=["2026-12-17"],
+        gain_fetcher=lambda codes, date: {c: 1.0 for c in codes},
+        day_change_fetcher=lambda codes, date: {c: 2.0 for c in codes})
+    by = {r["board"]: r for r in rows}
+    row = by["存储芯片"]
+    # 600002 当日未封但近池真连板高度 2（断板反包候选）当选空间龙一
+    assert row["code"] == "600002"
+    assert row["leaderSealedToday"] is False and row["poolDay"] == "2026-12-17"
+    assert row["streak"] is None and row["gain10"] == 1.0
+    assert meta["leaderMode"] == "space"
+    assert meta["leaderAttribution"] == {"version": "sector-master"}
+
+
+# ══════════ 六路名字同轴契约 ══════════
+
+def test_axis_contract_all_names_resolve_to_one_standard_name():
+    """同轴：任一名字（实体名/别名）经归一表与经解析器得到同一标准名与同一实体。"""
+    db = _master_db()
+    alias = adaptors.root_alias_map_master(db)
+    entities = resolver.registry(db).get("entities") or {}
+    for name in set(alias) | {str(e.get("name")) for e in entities.values()
+                              if e.get("status") == "active"}:
+        resolved = resolver.resolve_sector(name, db)
+        assert resolved is not None, name
+        # 归一表值（未命中回落原值）与解析器标准名一致
+        assert alias.get(name, name) == resolved["name"], name
+        # 同一实体的全部别名收敛到同一 sectorId
+        ent = entities[resolved["sectorId"]]
+        assert ent.get("status") == "active"
+
+
+def test_axis_contract_attribution_index_and_alias_agree(monkeypatch):
+    """同轴：board_attribution 主归属 ∈ board_index 值域；labelGroups 名经归一表可得。"""
+    db = _master_db()
+    monkeypatch.setattr(
+        "backend.services.theme.sector_master.sources.load_action_fields_fallback",
+        lambda _db, date: [{"name": "存储", "stocks": [{"code": "600001"}]}]
+        if date == "2026-12-18" else [])
+    idx, _meta = adaptors.board_index_master(db, "2026-12-18", allow_lazy=False)
+    attr = adaptors.board_attribution_master(db, {"600001": {}}, "2026-12-18",
+                                             allow_lazy=False)
+    assert attr["600001"]["board"] == idx["600001"]
+    alias = adaptors.root_alias_map_master(db)
+    for g in attr["600001"]["labelGroups"]:
+        assert resolver.resolve_sector(alias.get(g, g), db) is not None
+
+
+# ══════════ 收盘档 master 写入口形状 ══════════
+
+def test_settle_day_master_doc_shape(monkeypatch):
+    """master 模式收盘档：档级 membershipBasis/masterVersion/unresolvedNames +
+    行级 sectorId/masterBasis；legacy 模式不新增任何键。"""
+    import backend.operations.sector_nodes as sn
+
+    master_rows = [
+        {"board": "存储芯片", "sectorId": "sm-0001", "masterBasis": True,
+         "code": "600001", "name": "甲", "streak": 2, "time": "09:25:00",
+         "boardN": 2, "othersN": 1, "zhabanN": 0, "ladderShape": {"first": 1},
+         "peerCodes": ["600005"], "boardCodes": ["600001", "600005"],
+         "leaderSealedToday": True, "segment": "main"},
+        {"board": "全新分组", "sectorId": None, "masterBasis": False,
+         "code": "600003", "name": "丙", "streak": 1, "time": "09:31:00",
+         "boardN": 1, "othersN": 0, "zhabanN": 0,
+         "ladderShape": {"first": 1}, "peerCodes": [], "boardCodes": ["600003"],
+         "leaderSealedToday": True, "segment": "main"},
+    ]
+    prom = {"ok": True, "byBoard": {}, "ge2ByBoard": {}, "outByBoard": {},
+            "outGe2ByBoard": {}, "unattributed": []}
+    monkeypatch.setattr(sn, "trading_dates_before", lambda db, date, n, dataset_id=None: [])
+    monkeypatch.setattr(sn, "day_leader_rows",
+                        lambda db, date, dataset_id, prev_date=None, **kw: (
+                            list(master_rows), {"jiuyanFinalFound": True}))
+    monkeypatch.setattr(sn, "_leader_day_states", lambda db, date, rows, dataset_id: {})
+    monkeypatch.setattr(sn, "_promotion_by_board",
+                        lambda db, prev_date, date, dataset_id: dict(prom))
+    monkeypatch.setattr(sn, "board_count_history", lambda db, date, days=21, dataset_id=None: {})
+    monkeypatch.setattr(sn, "_member_ratio_history",
+                        lambda db, date, days=21, dataset_id=None: {})
+    monkeypatch.setattr(sn, "_prev_nodes_of", lambda db, prev_date: None)
+    monkeypatch.setattr(sn, "_agg_rows_compute", lambda db, date, dataset_id: [])
+    monkeypatch.setattr(sn, "_static_rows_compute", lambda db, date, boards: {})
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: True)
+
+    db = _master_db()
+    db._cols["jiuyan_action"] = FakeCol([])
+    out = sn.settle_day(db, "2026-12-18")
+    assert out["status"] == "ok"
+    nodes_doc = db._cols["hotlist_jev_sector_nodes"].docs[0]
+    assert nodes_doc["membershipBasis"] == "sector_master"
+    assert nodes_doc["masterVersion"] == resolver.registry(db).get("version")
+    assert nodes_doc["unresolvedNames"] == ["全新分组"]
+    row_by_board = {r["board"]: r for r in nodes_doc["rows"]}
+    assert row_by_board["存储芯片"]["sectorId"] == "sm-0001"
+    assert row_by_board["全新分组"]["masterBasis"] is False

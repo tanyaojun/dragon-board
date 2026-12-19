@@ -50,6 +50,84 @@ def sealed_and_info(db: Any, date: str,
     return sealed, info, meta
 
 
+def _space_pick_leaders(cands: list[dict], board: str, today_codes: set,
+                        date: str, pool_prev_board: list[dict], meta: dict, *,
+                        gain_fetcher=None,
+                        day_change_fetcher=None) -> list[tuple[str, dict]]:
+    """space_mode 候选筛选与分轨龙一选取（board 内共享单源，成员源无关）。
+
+    gain10 拉取 → 高度合成（当日 streak 与近 3 日历史高度取大）→ 断板不反包跌停
+    剔除 → 低高度断板候选剔除 → `space_leaders_by_segment` 分轨取首。整板块
+    10日涨幅不可算 → 空表并记 meta["spaceErrors"]（fail-visible，调用方跳行）。
+    """
+    gains = (gain_fetcher or _fetch_gains10)([c["code"] for c in cands], date)
+    for c in cands:
+        c["gain10"] = gains.get(c["code"])
+    if not any(isinstance(c.get("gain10"), (int, float)) for c in cands):
+        meta.setdefault("spaceErrors", {})[board] = (
+            "10日涨幅不可算（TDX 日线不可用），板块跳过（fail-visible 裁决）")
+        return []
+    # P2-6（review）：整轨全缺 gain10 → 该轨龙一按首封时间降级选出，按轨披露
+    for _seg in ("main", "growth"):
+        _seg_c = [c for c in cands if segment_of(c["code"]) == _seg]
+        if _seg_c and not any(isinstance(c.get("gain10"), (int, float))
+                              for c in _seg_c):
+            meta.setdefault("spaceTrackGaps", {}).setdefault(board, []).append(
+                f"{_seg}轨10日涨幅全缺，龙一按首封时间降级选出（fail-visible）")
+    # v12 定稿：height=当日 streak 与近 3 日历史高度取大
+    # （真连板/断板反包/断板不反包三种情况均参与空间板判定）；断板不反包且今日
+    # 跌停剔除（「未跌停」条件，fail-visible 披露）；阈值单源 limit_rules
+    # （tolerance 0.1pp：主板 -9.9%/双创 -19.9%/北交 -29.9%）
+    hist_by_code: dict[str, int] = {}
+    for c in pool_prev_board:
+        h = c.get("histStreak")
+        if isinstance(h, int):
+            hist_by_code[c["code"]] = max(h, hist_by_code.get(c["code"], h))
+    unsealed = [c for c in cands if c["code"] not in today_codes]
+    limit_down_excluded: list[str] = []
+    if unsealed:
+        changes = (day_change_fetcher or _default_day_change_fetcher)(
+            [c["code"] for c in unsealed], date)
+        kept_unsealed: set[str] = set()
+        for c in unsealed:
+            chg = changes.get(c["code"])
+            if isinstance(chg, (int, float)) and is_limit_down_pct(chg, c["code"],
+                                                                   tolerance_pct=0.1):
+                limit_down_excluded.append(
+                    f"{c.get('name') or c['code']}({chg:+.1f}%)")
+            else:
+                kept_unsealed.add(c["code"])   # 涨跌幅不可考→保留（不猜）
+        if limit_down_excluded:
+            meta.setdefault("limitDownExcluded", {})[board] = limit_down_excluded
+        cands = [c for c in cands if c["code"] in today_codes
+                 or c["code"] in kept_unsealed]
+    for c in cands:
+        hs = [h for h in (c.get("streak") if c["code"] in today_codes else None,
+                          hist_by_code.get(c["code"])) if isinstance(h, int)]
+        c["height"] = max(hs) if hs else None
+    # 龙头弱转强口径（2026-11-01 用户裁决）：断板反包候选须真连板高度≥2——
+    # 「近池有板」只作跟风股与板块总体弱转强统计口径（反包个股数>昨日数），
+    # 首板断板股不构成龙头反包候选（实证：邵阳液压 10-29 首板、10-30 断板
+    # 被标断板反包候选，用户判定不对）；高度不可考 → 剔除+披露（不猜）
+    kept_cands: list[dict] = []
+    low_height_broken: list[str] = []
+    for c in cands:
+        if c["code"] in today_codes:
+            kept_cands.append(c)
+            continue
+        h = c.get("height")
+        if isinstance(h, int) and h >= 2:
+            kept_cands.append(c)
+        else:
+            low_height_broken.append(
+                f"{c.get('name') or c['code']}(高度{h if h is not None else '不可考'})")
+    if low_height_broken:
+        meta.setdefault("lowHeightBrokenExcluded", {})[board] = low_height_broken
+    cands = kept_cands
+    # v12 分轨：主板/双创各取龙一（同一排序键，space_leaders_by_segment 单一实现）
+    return space_leaders_by_segment(cands)
+
+
 def day_leader_rows(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID,
                     prev_date: str | None = None, *,
                     space_mode: bool = False, pool_dates: list[str] | None = None,
@@ -86,7 +164,18 @@ def day_leader_rows(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID,
     双创各按同一排序键独立取龙一（`space_leaders_by_segment`），每板块 ≤2 行，行带
     `segment`（main/growth）；历史窗口径不加 segment（样本人群不随规则换代）。
     返回 `(rows, meta)`；`rows=None` 表示当日 THS 池缺失（不可二分，fail-visible，调用方自己决定跳过口径）。
+
+    master 模式整条改读主数据快照成员（readers.day_leader_rows_master：行集仍由
+    打标分组名选定，成员/昨日统计/近池候选按实体全成员，选序共用本模块单源）；
+    快照缺失整日降级（meta.masterUnavailable），不回退 legacy 成员混口径。
     """
+    from backend.services.theme.sector_master.mode import master_mode
+    if master_mode():
+        from backend.services.theme.sector_master import readers
+        return readers.day_leader_rows_master(
+            db, date, dataset_id, prev_date, space_mode=space_mode,
+            pool_dates=pool_dates, gain_fetcher=gain_fetcher,
+            day_change_fetcher=day_change_fetcher)
     from backend.operations.jev_label_jiuyan import (_jiuyan_days_boards,
                                                        jiuyan_streak_map)
 
@@ -203,7 +292,6 @@ def day_leader_rows(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID,
                                     if b not in boards_of)}
 
     rows: list[dict] = []
-    space_errors: dict[str, str] = {}
     for board, stocks in boards_of.items():
         if not stocks:
             continue
@@ -211,72 +299,13 @@ def day_leader_rows(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID,
             today_codes = {s["code"] for s in stocks}
             cands = list(stocks) + [c for c in pool_prev.get(board, [])
                                     if c["code"] not in today_codes]
-            gains = (gain_fetcher or _fetch_gains10)([c["code"] for c in cands], date)
-            for c in cands:
-                c["gain10"] = gains.get(c["code"])
-            if not any(isinstance(c.get("gain10"), (int, float)) for c in cands):
-                space_errors[board] = "10日涨幅不可算（TDX 日线不可用），板块跳过（fail-visible 裁决）"
+            picked = _space_pick_leaders(cands, board, today_codes, date,
+                                         pool_prev.get(board, []), meta,
+                                         gain_fetcher=gain_fetcher,
+                                         day_change_fetcher=day_change_fetcher)
+            if not picked:
                 continue
-            # P2-6（review）：整轨全缺 gain10 → 该轨龙一按首封时间降级选出，按轨披露
-            for _seg in ("main", "growth"):
-                _seg_c = [c for c in cands if segment_of(c["code"]) == _seg]
-                if _seg_c and not any(isinstance(c.get("gain10"), (int, float))
-                                      for c in _seg_c):
-                    meta.setdefault("spaceTrackGaps", {}).setdefault(board, []).append(
-                        f"{_seg}轨10日涨幅全缺，龙一按首封时间降级选出（fail-visible）")
-            # v12 定稿：height=当日 streak 与近 3 日历史高度取大
-            # （真连板/断板反包/断板不反包三种情况均参与空间板判定）；断板不反包且今日
-            # 跌停剔除（「未跌停」条件，fail-visible 披露）；阈值单源 limit_rules
-            # （tolerance 0.1pp：主板 -9.9%/双创 -19.9%/北交 -29.9%）
-            hist_by_code: dict[str, int] = {}
-            for c in pool_prev.get(board, []):
-                h = c.get("histStreak")
-                if isinstance(h, int):
-                    hist_by_code[c["code"]] = max(h, hist_by_code.get(c["code"], h))
-            unsealed = [c for c in cands if c["code"] not in today_codes]
-            limit_down_excluded: list[str] = []
-            if unsealed:
-                changes = (day_change_fetcher or _default_day_change_fetcher)(
-                    [c["code"] for c in unsealed], date)
-                kept_unsealed: set[str] = set()
-                for c in unsealed:
-                    chg = changes.get(c["code"])
-                    if isinstance(chg, (int, float)) and is_limit_down_pct(chg, c["code"],
-                                                                           tolerance_pct=0.1):
-                        limit_down_excluded.append(
-                            f"{c.get('name') or c['code']}({chg:+.1f}%)")
-                    else:
-                        kept_unsealed.add(c["code"])   # 涨跌幅不可考→保留（不猜）
-                if limit_down_excluded:
-                    meta.setdefault("limitDownExcluded", {})[board] = limit_down_excluded
-                cands = [c for c in cands if c["code"] in today_codes
-                         or c["code"] in kept_unsealed]
-            for c in cands:
-                hs = [h for h in (c.get("streak") if c["code"] in today_codes else None,
-                                  hist_by_code.get(c["code"])) if isinstance(h, int)]
-                c["height"] = max(hs) if hs else None
-            # 龙头弱转强口径（2026-11-01 用户裁决）：断板反包候选须真连板高度≥2——
-            # 「近池有板」只作跟风股与板块总体弱转强统计口径（反包个股数>昨日数），
-            # 首板断板股不构成龙头反包候选（实证：邵阳液压 10-29 首板、10-30 断板
-            # 被标断板反包候选，用户判定不对）；高度不可考 → 剔除+披露（不猜）
-            kept_cands: list[dict] = []
-            low_height_broken: list[str] = []
-            for c in cands:
-                if c["code"] in today_codes:
-                    kept_cands.append(c)
-                    continue
-                h = c.get("height")
-                if isinstance(h, int) and h >= 2:
-                    kept_cands.append(c)
-                else:
-                    low_height_broken.append(
-                        f"{c.get('name') or c['code']}(高度{h if h is not None else '不可考'})")
-            if low_height_broken:
-                meta.setdefault("lowHeightBrokenExcluded", {})[board] = low_height_broken
-            cands = kept_cands
-            # v12 分轨：主板/双创各取龙一（同一排序键，space_leaders_by_segment 单一实现）
-            leaders_iter = [(seg, ld, ld["code"] in sealed)
-                            for seg, ld in space_leaders_by_segment(cands)]
+            leaders_iter = [(seg, ld, ld["code"] in sealed) for seg, ld in picked]
         else:
             leaders_iter = [(None, rank_board_stocks(stocks)[0], True)]
         for seg, leader, sealed_today in leaders_iter:
@@ -346,8 +375,6 @@ def day_leader_rows(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID,
             })
     if space_mode:
         meta["leaderMode"] = "space"
-        if space_errors:
-            meta["spaceErrors"] = space_errors
     return rows, meta
 
 

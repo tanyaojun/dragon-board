@@ -34,6 +34,7 @@
 ## 二、P1 名录治理（`theme_dict_governance` 集合，`_id=THEME_GOV`）
 
 **单一事实源分工**：`themes`/`theme_stock_mappings` = KPL 上游镜像（08:30 每日覆盖，
+交易日 08:30 之后启动（含盘中）且当日未完成则调度器立即补跑一次，
 治理信息不落这两集合防被冲掉）；`theme_dict_governance` = 人工层，baseline 定义在
 代码常量 `backend/services/theme/dict_governance.py`（git 管版本），apply 幂等整写。
 

@@ -284,8 +284,14 @@ const AT = {doc: null, dates: [], nameMiss: 0, boardMiss: 0, boardMeta: null, un
             codeBoards: {}, jy: {doc: null, error: null, fb: null},
             picks: {}, serverPicks: {}, picksDirty: false, pickBusy: false, pickMsg: null, sourceChips: {}};
 function atCode6(c){ const m = String(c || '').match(/(\d{6})\s*$/); return m ? m[1] : ''; }
-function atCanonical(n){ const m = (AT.rootMeta && AT.rootMeta.aliasMap) || {}; return m[String(n || '').trim()] || String(n || '').trim(); }
+// 板块名归一已由读口后端单源完成（fields[].name 标准名/原名留 rawName），客户端不再查表
+function atCanonical(n){ return String(n || '').trim(); }
 function atIsEventBucket(n){ const b = (AT.rootMeta && AT.rootMeta.eventBuckets) || []; return b.includes(String(n || '').trim()); }
+// 事件桶判定：读口 isEventBucket 字段优先（主数据实体域单源），缺字段回落词表（旧档兼容）
+function atFieldIsEventBucket(f, cname){
+  if (f && (f.isEventBucket === true || f.isEventBucket === false)) return f.isEventBucket;
+  return atIsEventBucket(cname);
+}
 function atEnter(){
   atLoad();
   if (!AT.pollTimer) AT.pollTimer = setInterval(atPollTick, 3000);   // 3s 心跳，间隔自适应（atPollInterval）
@@ -473,7 +479,7 @@ function atBoardModel(){
   AT.codeBoards = {};
   for (const f of fields){
     const cname = atCanonical(f.name);
-    if (atIsEventBucket(cname)) continue;
+    if (atFieldIsEventBucket(f, cname)) continue;
     const members = [];
     for (const s of (f.stocks || [])){
       const c6 = atCode6(s.code);
@@ -497,8 +503,11 @@ function atBoardModel(){
     (AT.codeBoards[r.code6] = AT.codeBoards[r.code6] || []).push(bn);
   }
   for (const r of rows){
-    const extra = [].concat(Array.isArray(r.boardBridge) ? r.boardBridge : [],
-                            Array.isArray(r.boardHist) ? r.boardHist : []);
+    // 多归属全集：读口 boardsAll[]（实体归属，主归属首位）优先；缺字段回落 board∪bridge∪hist（旧档兼容）
+    const extra = Array.isArray(r.boardsAll) && r.boardsAll.length
+      ? r.boardsAll
+      : [].concat(Array.isArray(r.boardBridge) ? r.boardBridge : [],
+                  Array.isArray(r.boardHist) ? r.boardHist : []);
     for (const bn of extra){
       if (!bn) continue;
       if ((AT.codeBoards[r.code6] || []).includes(bn)) continue;

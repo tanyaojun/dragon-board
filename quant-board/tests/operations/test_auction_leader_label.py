@@ -2634,8 +2634,8 @@ def test_trial_peer_payloads_sector_follow_states(env, monkeypatch):
     d0 = payload["600100"]
     assert d0["followN"] == 1 and d0["followState"] == "counted"
     assert d0["sectorFollow"]["follow"] == [("600101", 5.2)]
-    d1 = payload["600200"]   # 板内仅自身可数 → counted 真 0（不伪装缺席）
-    assert d1["followN"] == 0 and d1["followState"] == "counted"
+    d1 = payload["600200"]   # 板内仅自身可数 → 占池比例不可判 missing（不伪装 0）
+    assert d1["followN"] is None and d1["followState"] == "missing"
     d2 = payload["600400"]   # 无板块归属 → no_board
     assert d2["followN"] is None and d2["followState"] == "no_board"
     # 全板无任何可数撮合涨幅 → missing（不可判不伪装 0）

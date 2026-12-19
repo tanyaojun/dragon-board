@@ -176,7 +176,7 @@ def test_static_rows_compute(monkeypatch):
     bars = {"300454": [{"date": "2026-10-24", "close": 11.0}, {"date": "2026-10-25", "close": 12.1}],
             "600580": [{"date": "2026-10-24", "close": 10.0}, {"date": "2026-10-25", "close": 9.9}]}
     monkeypatch.setattr(M, "static_members",
-                        lambda db, b: ({"mapped": True, "codes": {"300454", "600580"},
+                        lambda db, b, **kw: ({"mapped": True, "codes": {"300454", "600580"},
                                         "industries": ["国产机器人(2)"], "batchDates": ["2026-10-25"],
                                         "sharesMedian": 1.0} if b == "机器人"
                         else {"mapped": False, "reason": "产业库未收录"}))

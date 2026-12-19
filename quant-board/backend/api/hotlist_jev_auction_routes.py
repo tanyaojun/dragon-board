@@ -487,6 +487,11 @@ def get_auction_leaders(date: str | None = None, start: str | None = None,
         source_meta_out: Any = source_meta()
     except Exception:  # noqa: BLE001 — 注册表元数据读失败不阻断清单
         source_meta_out = None
+    if master_mode():
+        # 归口 additive：leaders[].sectorId（档自带优先，旧档名字按当前别名表解析）
+        for r in rows:
+            _rs = resolver.resolve_sector(str(r.get("board") or ""), db)
+            r["sectorId"] = (_rs or {}).get("sectorId")
     if not rows:
         return {"ok": True, "no_data": True, "leaders": [], "sectorCount": len(sector_docs),
                 "nodeFilter": nf, "truncated": truncated, "selection": selection_out,
@@ -759,9 +764,17 @@ def post_auction_leader_unpick(payload: AuctionLeaderUnpickPayload) -> dict[str,
 # 有档日回退并 dateFallback 透出（不冒充当日，天普 11-12 池漏档同级教训）。
 
 
-def _root_event_buckets() -> list[str]:
-    """事件桶名单（前端当日打标分组过滤用，VOTE_EXCLUDE 单源透出）。"""
+def _root_event_buckets(db: Any = None) -> list[str]:
+    """事件桶名单（前端当日打标分组过滤用，VOTE_EXCLUDE 单源透出）。
+
+    master 模式改读主数据事件/风格桶实体词表（active 实体标准名 ∪ 指向它们的
+    active 别名及原始写法），与各链过滤同一单源。
+    """
     try:
+        from backend.services.theme.sector_master.mode import master_mode
+        if master_mode() and db is not None:
+            from backend.services.theme.sector_master import resolver
+            return sorted(resolver.event_bucket_names(db))
         from backend.services.jev.jiuyan_industry_root import VOTE_EXCLUDE
         return sorted(VOTE_EXCLUDE)
     except Exception:
@@ -772,7 +785,9 @@ def _root_event_buckets() -> list[str]:
 # ══════════ jiuyan↔KPL 板块名称桥（2026-11-15 下沉 services/jev/jiuyan_board 单源：
 # 本读口 / 竞价强度第三源 / 评估脚本共用；签名/行为不变，消除 analysis→api 耦合）══════════
 from backend.services.jev.jiuyan_board import (  # noqa: E402
-    _bridge_hist, _bridge_lookup, _bridge_maps, _norm_bk)
+    _bridge_hist, _bridge_lookup, _bridge_maps, _norm_bk, entity_membership_boards)
+from backend.services.theme.sector_master import resolver  # noqa: E402
+from backend.services.theme.sector_master.mode import master_mode  # noqa: E402
 from backend.operations.auction_trial_derive import (  # noqa: E402
     COLLECTION_SERIES, load_trial_rows)
 from backend.services.market.trial_quote_supplement import (  # noqa: E402
@@ -862,6 +877,12 @@ def get_auction_trial(date: str | None = None) -> dict[str, Any]:
                 r["boardHist"] = a["boardHist"]
             if a.get("labelGroups"):
                 r["labelGroups"] = a["labelGroups"]
+            if master_mode():
+                # 归口 additive：boardsAll=多归属实体全集（主归属首位）；sectorId 供
+                # 页面按实体关联（主归属未解析如实 None）
+                r["boardsAll"] = entity_membership_boards(a)
+                _rs = resolver.resolve_sector(str(r.get("board") or ""), db)
+                r["sectorId"] = (_rs or {}).get("sectorId")
             am = absorb_metrics(row)
             r["consume_pct"] = am["consume_pct"]
             r["residual_queue"] = am["residual_queue"]
@@ -951,7 +972,7 @@ def get_auction_trial(date: str | None = None) -> dict[str, Any]:
                                   "rootMeta": {"mappedNodes": len(root_idx),
                                                "collection": "jiuyan_industry_root_mapping",
                                                "aliasMap": root_alias,
-                                               "eventBuckets": _root_event_buckets()}}
+                                               "eventBuckets": _root_event_buckets(db)}}
         if date_fallback:
             result["dateFallback"] = date_fallback
         return result

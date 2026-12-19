@@ -1134,10 +1134,19 @@ def _relay_structure_inner(db: Any, date: str, dataset_id: str = DEFAULT_DATASET
     prom_by = Counter(pool[c].get("board") for c in promoted_today
                       if c in pool and pool[c].get("board"))
     rows: list[dict[str, Any]] = []
+    _event_bucket_flag = None
+    from backend.services.theme.sector_master.mode import master_mode
+    if master_mode():
+        # 事件桶判定单源=主数据实体域（event/style），前端本地词表退役
+        from backend.services.theme.sector_master import resolver
+        _event_bucket_flag = {}
+        for _n in names:
+            _rs = resolver.resolve_sector(_n, db)
+            _event_bucket_flag[_n] = bool(_rs) and _rs.get("type") in ("event", "style")
     for n in names:
         d0 = _sector_day_stat(boards[date].get(n) or [], streaks)
         # 韭研 final 缺失日 → stat=None（渲染写「缺失」），不得落成「0 只」（AGENTS §4.0 伪 0）
-        rows.append({
+        row = {
             "name": n,
             "d2": (_sector_day_stat(boards[dates["d2"]].get(n) or [])
                    if dates["d2"] and pools[dates["d2"]] else None),
@@ -1151,7 +1160,10 @@ def _relay_structure_inner(db: Any, date: str, dataset_id: str = DEFAULT_DATASET
             "promoted": prom_by.get(n, 0) if chain_ok else None,
             "top3Streak": 0,
             "dragon": d0.get("top"),
-        })
+        }
+        if _event_bucket_flag is not None:
+            row["isEventBucket"] = _event_bucket_flag.get(n, False)
+        rows.append(row)
 
     def _rank_key(r: dict[str, Any]) -> tuple:
         d0 = r.get("d0") or {}

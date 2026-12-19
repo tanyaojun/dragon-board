@@ -145,7 +145,7 @@ def test_auction_leader_vA5_dedicated_stamps():
     from backend.analysis.hotlist import auction_leader_ammo as al
     from backend.operations import auction_leader_label as ops
     assert al.QUESTION_SET_VERSION_AUCTION_LEADER == "vA11"
-    assert al.AMMO_VERSION_AUCTION_LEADER == "2026-12-18b"
+    assert al.AMMO_VERSION_AUCTION_LEADER == "2026-12-19a"
     assert al.QUESTION_SET_HASH_AUCTION_LEADER == "fd6cad90f292"   # 前代 a35e642115e4 = vA10、9c7ed0e3149a = vA11 题面校准前（跨代不可比）
     assert al.QUESTION_SET_HASH_AUCTION_LEADER == al._questions_hash(al.QUESTIONS_AUCTION_LEADER)
     # 题目结构：个股 4 题，两面证据题在前、封板档位合读在后；偏离依据题退场

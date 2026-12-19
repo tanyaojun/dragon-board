@@ -1087,3 +1087,20 @@ cd quant-board
   - `quarter_hour:2026-05-08:14:00` 从 `quarter_hour:2026-05-08:13:30` 复制 224 条股票行。
   - `quarter_hour:2026-05-08:14:15` 从 `quarter_hour:2026-05-08:14:30` 复制 232 条股票行。
 - 补齐后 `verify-mongodb-migration --dataset-id dragonboard_live --snapshot-type half_hour` 通过，`emptyFrames=[]`。
+
+## 2026-12-19 增补：板块主数据四集合与全库集合允许清单
+
+板块主数据治理链新增四个集合（形状与生命周期见 `docs/hotlist-jev/sector-master-data-preregistration-20261219.md`）：
+
+- `sector_master`：板块实体（`_id=sm-NNNN`；发布文档固定 `_id="_release"` 与实体同集合）。
+- `sector_master_alias`：名称注册与待审队列（`_id=归一名`，state active/pending/rejected/retired）。
+- `sector_master_snapshot`：按日成员快照（`_id=交易日`；当日档只写一次，重算走显式 force 并留审计）。
+- `sector_master_audit`：导入/发布/评审裁决的审计流水。
+
+pytest 护栏同样适用：主数据链测试只写 `dragon_board_test`；`dragon_board_quant` 的这四个集合在 P2 正式导入
+（`sector_master import-confirmed`）之前保持为空。
+
+**全库集合允许清单**：`backend/data/collections.py` 单点登记全部集合名分组（主数据 / 镜像 / 派生 / 待删 / 其他）
+与镜像读方白名单，`scan_backend` 对 `backend/**` 做语法树扫描；守卫测试 `tests/platform/test_collection_allowlist.py`
+钉住「每个被访问的集合都已登记、已登记的仍在被访问、镜像集合不得新增读方」。新增数据集必须先在清单登记并说明必要性
+（「非必要不增加数据集」的执行机制）；P6 清源 drop 待删集合后把 `RETIRED_DROP_DONE` 置 True，此后代码再引用即测试失败。

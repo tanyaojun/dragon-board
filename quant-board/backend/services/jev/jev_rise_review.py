@@ -272,8 +272,12 @@ def collect_rise_review(db: Any, date: str,
     # 单一事实源 = jiuyan_industry_stocks（产业树 stock-tree 周频全成分快照）；
     # 韭研未收录 → board 置空（「未分板块」，不回推主题材名，避免单列双口径）；
     # 产业库空 → degraded 结构化披露，不静默。
-    jy_index, jy_meta = jiuyan_board.board_index(db)
-    jiuyan_board.apply_boards(list(stocks.values()), jy_index)
+    from backend.services.theme.sector_master.mode import master_mode
+    if master_mode():
+        jy_meta = jiuyan_board.apply_boards_master(list(stocks.values()), db)
+    else:
+        jy_index, jy_meta = jiuyan_board.board_index(db)
+        jiuyan_board.apply_boards(list(stocks.values()), jy_index)
     jy_empty = bool(stocks) and not jy_meta["codes"]
 
     # ── 全市场上涨家数分位（同源 = 本地日线；缺文档日剔除并披露）────────────────
