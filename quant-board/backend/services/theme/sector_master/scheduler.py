@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 """板块主数据日更调度器：交易日 08:50 构建快照、提案增量与质检，带补跑。
 
-补跑判定：当日为交易日、已过当日 08:50、当日无快照 → 立即执行当日任务；
-否则睡到下一个 08:50。构建前先等当日 KPL 题材成分刷新完成（有上限，超时照常
-构建并如实记录），避免与 KPL 补跑并发时取到前一日的题材成分。当日快照建在
-KPL 成分刷新完成之前、而 KPL 其后才完成的，重建一次当日快照（替换旧档并留
-审计，当日至多一次；待定期间按短间隔轮询，收盘后不再重建）。时钟、休眠、库
-句柄与各任务函数均可注入（单测不真睡、不连库）。
+补跑判定：当日为交易日、已过当日 08:50、当日无快照且当日未尝试过 → 立即执行
+当日任务；否则睡到下一个 08:50。构建前先等当日 KPL 题材成分刷新完成（有上限，
+超时照常构建并如实记录），避免与 KPL 补跑并发时取到前一日的题材成分。当日快照
+建在 KPL 成分刷新完成之前、而 KPL 其后才完成的，重建一次当日快照（替换旧档并
+留审计，当日至多一次；待定期间按短间隔轮询，收盘后不再重建）。时钟、休眠、库
+句柄与各任务函数均可注入。
 """
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from backend.services.theme.sector_master import proposals
 from backend.services.theme.sector_master import qa as qa_mod
 from backend.services.theme.sector_master.builder import build_snapshot
 from backend.services.theme.sector_master.store import SectorMasterStore
+from backend.snapshot_collector.trading_calendar import TZ_SHANGHAI
 
 TARGET_HOUR = 8
 TARGET_MINUTE = 50
@@ -102,7 +103,7 @@ class SectorMasterScheduler:
         self._propose_fn = propose_fn or (lambda db: proposals.propose(db, write=True))
         self._qa_fn = qa_fn or (lambda db, day: qa_mod.evaluate(db, day))
         self._is_trading_day_fn = is_trading_day_fn or _default_is_trading_day
-        self._now_fn = now_fn or datetime.now
+        self._now_fn = now_fn or (lambda: datetime.now(TZ_SHANGHAI))
         self._sleep_fn = sleep_fn or asyncio.sleep
         self._task: asyncio.Task | None = None
         self._last_run_at: str | None = None
@@ -111,6 +112,7 @@ class SectorMasterScheduler:
         self._next_run_at: str | None = None
         self._kpl_rebuilt_date: str | None = None
         self._last_rebuild_at: str | None = None
+        self._attempted_date: str | None = None
 
     def start(self) -> None:
         if not self.enabled or self._task is not None:
@@ -139,6 +141,8 @@ class SectorMasterScheduler:
 
     def _should_run(self, now: datetime) -> bool:
         day = now.date()
+        if self._attempted_date == day.isoformat():
+            return False    # 当日主构建已尝试过（成败都不重试），防异常路径全天重试
         if not self._is_trading_day_fn(day):
             return False
         return should_run_now(now, is_trading_day=True,
@@ -191,6 +195,8 @@ class SectorMasterScheduler:
         return None
 
     async def _run_once(self) -> None:
+        # 主构建先登记当日已尝试再执行：执行抛异常时不重入 60 秒重试循环，次日常规槽兜底
+        self._attempted_date = self._now_fn().date().isoformat()
         result = await asyncio.to_thread(self._run_jobs)
         self._last_run_at = self._now_fn().isoformat(timespec="seconds")
         self._last_result = result
@@ -233,16 +239,18 @@ class SectorMasterScheduler:
 
     async def _run_cycle(self) -> None:
         """一次唤醒：补跑当日任务；或 KPL 晚到后重建一次当日快照；再睡到下一个
-        08:50（重建待定期间改按短间隔轮询）。"""
+        08:50（重建待定期间改按短间隔轮询）。判定段的桥 HTTP 与库读走线程池，
+        不阻塞事件循环。"""
         now = self._now_fn()
         today = now.date().isoformat()
-        if self._should_run(now):
+        if await asyncio.to_thread(self._should_run, now):
             await self._run_once()
-        elif self._is_trading_day_fn(now.date()) and self._kpl_rebuild_pending(today):
+        elif (await asyncio.to_thread(self._is_trading_day_fn, now.date())
+                and await asyncio.to_thread(self._kpl_rebuild_pending, today)):
             await self._run_kpl_rebuild(today)
         now = self._now_fn()
         seconds = seconds_until_next_slot(now, self.target_hour, self.target_minute)
-        if self._rebuild_polling(now):
+        if await asyncio.to_thread(self._rebuild_polling, now):
             seconds = min(seconds, KPL_REBUILD_POLL_SECONDS)
         self._next_run_at = (now
                              + timedelta(seconds=seconds)).isoformat(timespec="seconds")

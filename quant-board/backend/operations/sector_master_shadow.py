@@ -34,8 +34,8 @@ def compare_trial(attribution: dict, primary: dict, codes: list[str]) -> dict:
     """试盘池逐码归属对比（纯函数）。
 
     legacy=board_attribution 的 board 主名；master=快照 primary 主归属标准名。
-    一致 = 两者归一相等且都非空。分类：agree / both / legacy_only / master_only /
-    neither。
+    一致 = 两者归一相等且都非空。分类：agree / different / legacy_only /
+    master_only / neither。
     """
     buckets: dict[str, list[str]] = {"agree": [], "different": [], "legacyOnly": [],
                                      "masterOnly": [], "neither": []}
@@ -80,7 +80,8 @@ def _board_resolution(names: list[str], date: str, db: Any,
         m_n = None
         if master is not None:
             members = members_of_name(name, date, db, allow_lazy=False)
-            m_n = int((members or {}).get("n") or 0)
+            # 快照缺席 → masterN=None（缺席≠0，不与「已解析且 0 成员」混同）
+            m_n = None if members is None else int(members.get("n") or 0)
             resolved += 1
         legacy_n = len(legacy_members.get(name) or set()) if name in legacy_members else None
         rows.append({"name": name, "masterResolved": master is not None,
@@ -88,7 +89,9 @@ def _board_resolution(names: list[str], date: str, db: Any,
                      "legacyN": legacy_n,
                      "nDiff": (None if m_n is None or legacy_n is None
                                else abs(m_n - legacy_n))})
-    return {"names": len(rows), "masterResolved": resolved, "rows": rows}
+    return {"names": len(rows), "masterResolved": resolved,
+            "scaleDiffRows": sum(1 for r in rows if r["nDiff"] is not None),
+            "rows": rows}
 
 
 def shadow(db: Any, date: str) -> dict:
@@ -118,10 +121,25 @@ def shadow(db: Any, date: str) -> dict:
             sub += 1
     result["subBoard"] = sub
     result["different"] -= sub
-    comparable = result["agree"] + sub + result["different"] + result["legacyOnly"]         + result["masterOnly"]
+    comparable = (result["agree"] + sub + result["different"]
+                  + result["legacyOnly"] + result["masterOnly"])
     result["comparable"] = comparable
-    result["agreeOrSubRate"] = round((result["agree"] + sub) / comparable, 4)         if comparable else None
+    result["agreeOrSubRate"] = (round((result["agree"] + sub) / comparable, 4)
+                                if comparable else None)
     out["trial"] = {"meta": trial_meta, "primaryMeta": primary_meta, **result}
+    # 差值列（合同 §11）：试盘池逐码的归属修复方向计数（板块名成员规模差见
+    # closeBoards/leaderBoards 的 nDiff 行级列与 scaleDiffRows 计数）
+    out["diffSummary"] = {
+        "legacyMissingMasterHas": result["masterOnly"],
+        "legacyHasMasterMissing": result["legacyOnly"],
+    }
+    # 六路名字同轴核对：本脚本取数面只有试盘池/收盘节点档/竞价龙头档三路，
+    # 六路 API 读口的同行核对无原料，如实写不可考
+    out["sixWayNameAxisCheck"] = {
+        "status": "不可考",
+        "reason": "影子对比取数面仅试盘池/收盘节点档/竞价龙头档三路，"
+                  "六路 API 读口的同行核对原料不在本脚本取数范围",
+    }
 
     # 收盘节点档板块名：legacy 成员 = board_index 主归属并集（一股一板）
     node_rows: list[str] = []
@@ -134,8 +152,11 @@ def shadow(db: Any, date: str) -> dict:
                 node_rows.append(str(r["board"]))
     try:
         b_idx, _meta = jiuyan_board.board_index(db)
-    except Exception:  # noqa: BLE001 — legacy 侧读失败按空处理
+        legacy_index_error = None
+    except Exception as exc:  # noqa: BLE001 — legacy 侧读失败按空处理并显式标记
         b_idx = {}
+        legacy_index_error = f"{type(exc).__name__}: {exc}"
+    out["legacyIndexError"] = legacy_index_error
     legacy_by_root: dict[str, set] = {}
     for code, root in (b_idx or {}).items():
         legacy_by_root.setdefault(_norm(root), set()).add(str(code))

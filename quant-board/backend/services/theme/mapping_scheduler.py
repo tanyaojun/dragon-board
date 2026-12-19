@@ -157,11 +157,12 @@ class ThemeMappingRefreshScheduler:
                 self._last_error = str(exc)
 
     async def _run_cycle(self) -> None:
-        """一次唤醒：先判定是否补跑，再睡到下一个 08:30 常规槽并刷新。"""
-        decision, sleep_seconds = self._decide()
+        """一次唤醒：先判定是否补跑（判定里的桥 HTTP 与库读走线程池，不阻塞事件
+        循环），再睡到下一个 08:30 常规槽并刷新。"""
+        decision, sleep_seconds = await asyncio.to_thread(self._decide)
         if decision == "catchup":
             await self._refresh_once(is_catchup=True)
-            decision, sleep_seconds = self._decide()
+            decision, sleep_seconds = await asyncio.to_thread(self._decide)
         self._next_run_at = (self._now_fn() + timedelta(seconds=sleep_seconds)).isoformat()
         await self._sleep_fn(sleep_seconds)
         await self._refresh_once(is_catchup=False)

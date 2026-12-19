@@ -117,3 +117,71 @@ def test_shadow_is_readonly_for_any_date(monkeypatch):
     assert kinds.count("members_of_name") >= 1
     assert all(kw == {"allow_lazy": False} for _k, kw in resolver_calls)
     assert db.writes == []
+
+
+def test_shadow_subboard_reclassification_and_rates(monkeypatch):
+    """subBoard 重分类：legacy 根名的 master 成员集包含该码 → 归同分支子板
+    （kind=subBoard，不计分歧）；严格同名率分母不含子板、含子板率
+    agreeOrSubRate 的分母 comparable = agree + sub + different + legacyOnly +
+    masterOnly。"""
+    import backend.operations.auction_trial_derive as atd
+    import backend.operations.sector_master_shadow as shadow_mod
+    from backend.services.jev import jiuyan_board
+
+    member_calls: list[tuple] = []
+
+    def fake_primary_index(date, db, **kw):
+        return {"600001": "存储芯片", "600002": "军工"}, {"snapshotDate": date}
+
+    def fake_members_of_name(name, date, db, **kw):
+        member_calls.append((name, kw))
+        if name == "AI硬件":
+            return {"codes": ["600001"], "n": 1}      # 600001 ∈ 根名成员 → 子板
+        return {"codes": [], "n": 0}                   # 真分歧
+
+    monkeypatch.setattr(shadow_mod, "primary_index", fake_primary_index)
+    monkeypatch.setattr(shadow_mod, "members_of_name", fake_members_of_name)
+    monkeypatch.setattr(shadow_mod, "resolve_sector",
+                        lambda name, db: {"sectorId": "s", "name": name,
+                                          "type": "industry"})
+    monkeypatch.setattr(atd, "load_trial_rows", lambda db, date: (
+        {"600001": {"pct0925": 5.0}, "600002": {"pct0925": 3.0}}, {"state": "ok"}))
+    monkeypatch.setattr(jiuyan_board, "board_attribution",
+                        lambda db, rows, date=None: {
+                            "600001": {"board": "AI硬件"},
+                            "600002": {"board": "算力"}})
+    monkeypatch.setattr(jiuyan_board, "board_index", lambda db: ({}, {}))
+
+    db = _WriteRecordingDB()
+    out = shadow_mod.shadow(db, "2026-12-18")
+    trial = out["trial"]
+    assert trial["subBoard"] == 1
+    assert trial["different"] == 1          # 600002 算力→军工 不入子板
+    kinds = sorted(d["kind"] for d in trial["diffs"])
+    assert kinds == ["different", "subBoard"]
+    assert trial["comparable"] == 2         # 0 agree + 1 sub + 1 different
+    assert trial["agreementRate"] == 0.0    # 严格同名率：agree/原 compared
+    assert trial["agreeOrSubRate"] == round(1 / 2, 4)
+    # 子板重分类的成员查询同样显式只读
+    assert member_calls and all(kw == {"allow_lazy": False} for _n, kw in member_calls)
+    assert out["legacyIndexError"] is None
+    assert out["diffSummary"] == {"legacyMissingMasterHas": 0,
+                                  "legacyHasMasterMissing": 0}
+    assert out["sixWayNameAxisCheck"]["status"] == "不可考"
+
+
+def test_board_resolution_master_n_none_when_snapshot_missing(monkeypatch):
+    """已解析但快照缺档：masterN 记 None（缺席≠0，不与「0 成员」混同）。"""
+    import backend.operations.sector_master_shadow as shadow_mod
+
+    monkeypatch.setattr(shadow_mod, "resolve_sector",
+                        lambda name, db: {"sectorId": "s", "name": name,
+                                          "type": "coarse"})
+    monkeypatch.setattr(shadow_mod, "members_of_name",
+                        lambda name, date, db, **kw: None)
+    out = shadow_mod._board_resolution(["某板块"], "2026-12-18", object(), {})
+    row = out["rows"][0]
+    assert row["masterResolved"] is True
+    assert row["masterN"] is None
+    assert row["nDiff"] is None
+    assert out["scaleDiffRows"] == 0

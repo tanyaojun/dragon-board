@@ -6,6 +6,8 @@ import asyncio
 from datetime import datetime, timedelta
 from typing import Any
 
+import pytest
+
 from backend.services.theme.sector_master import scheduler as scheduler_mod
 from backend.services.theme.sector_master.scheduler import (
     KPL_REBUILD_POLL_SECONDS,
@@ -379,3 +381,79 @@ def test_scheduler_default_task_fns_shape():
     seen["build"] = None
     scheduler._build_fn(FakeDB(), "2026-12-18")
     assert seen["build"] == "2026-12-18"
+
+
+def test_scheduler_default_clock_is_shanghai():
+    """默认时钟固定 Asia/Shanghai（带时区），槽位判定不随机器时区漂移。"""
+    scheduler = SectorMasterScheduler(
+        settings=_Settings(), database_factory=lambda: FakeDB(),
+        sleep_fn=lambda seconds: asyncio.sleep(0))
+    now = scheduler._now_fn()
+    assert now.tzinfo is not None
+    assert now.utcoffset().total_seconds() == 8 * 3600.0
+
+
+def test_main_build_exception_not_retried_same_day():
+    """主构建抛异常：当日不再重试（登记先于执行），次日常规槽兜底；异常经
+    调度循环进 lastError。"""
+    clock = _Clock(datetime(2026, 12, 18, 10, 0))
+    db = FakeDB()
+    calls: list[str] = []
+
+    def boom_build(database, day: str) -> dict:
+        calls.append(f"build:{day}")
+        raise RuntimeError("mongo down")
+
+    sleeps: list[float] = []
+    scheduler = SectorMasterScheduler(
+        settings=_Settings(), database_factory=lambda: db,
+        build_fn=boom_build,
+        propose_fn=lambda database: {"ok": True},
+        qa_fn=lambda database, day: {"ok": True, "pass": True},
+        is_trading_day_fn=lambda day: True,
+        now_fn=clock,
+        sleep_fn=lambda seconds: sleeps.append(seconds) or asyncio.sleep(0),
+        kpl_complete_date_fn=lambda: clock.now.date().isoformat(),
+        block_fn=clock.advance,
+    )
+    with pytest.raises(RuntimeError):
+        asyncio.run(scheduler._run_cycle())
+    asyncio.run(scheduler._run_cycle())      # 异常后当日不重试，直接睡到次日 08:50
+    assert calls == ["build:2026-12-18"]
+    assert sleeps[-1] > KPL_REBUILD_POLL_SECONDS   # 常规槽等待而非 60 秒重试循环
+
+
+def test_run_loop_records_exception_and_keeps_running():
+    """调度循环吞单轮异常进 lastError 后继续运行：当日构建不重试，下轮直接睡到
+    次日常规槽。"""
+    clock = _Clock(datetime(2026, 12, 18, 10, 0))
+    calls: list[str] = []
+
+    def boom_build(database, day: str) -> dict:
+        calls.append(f"build:{day}")
+        raise RuntimeError("mongo down")
+
+    sleeps: list[float] = []
+
+    async def _sleep_then_cancel(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) >= 2:            # 第二轮休眠（异常后的常规槽等待）即退出循环
+            raise asyncio.CancelledError
+        await asyncio.sleep(0)
+
+    scheduler = SectorMasterScheduler(
+        settings=_Settings(), database_factory=lambda: FakeDB(),
+        build_fn=boom_build,
+        propose_fn=lambda database: {"ok": True},
+        qa_fn=lambda database, day: {"ok": True, "pass": True},
+        is_trading_day_fn=lambda day: True,
+        now_fn=clock,
+        sleep_fn=_sleep_then_cancel,
+        kpl_complete_date_fn=lambda: clock.now.date().isoformat(),
+        block_fn=clock.advance,
+    )
+    asyncio.run(scheduler._run_loop())
+    assert calls == ["build:2026-12-18"]
+    assert sleeps[0] == 60.0                     # 异常路径的短等待
+    assert sleeps[1] > KPL_REBUILD_POLL_SECONDS  # 次日常规槽等待，非重试循环
+    assert scheduler.status()["lastError"] == "mongo down"

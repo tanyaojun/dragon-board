@@ -459,8 +459,9 @@ v3 + 审计 `2026-09-30-emotion-score-audit.md` + 校准 `2026-09-30-emotion-sco
   source=topic_summary，单轮上限 6，日预算共用 40；落 `kpl_topic_events.summary` 只补缺失）。
   探针 P1/P2（2026-12-03）：新题材事件带 ThemeID（App「题材库」页签），公告类事件为空、
   个股名只在正文文本行首——第 4 源个股锚三级：①题材映射锚（事件 ThemeID →
-  `theme_stock_mappings`，mapping_refresh 08:30 每日刷新先于 09:25 run 槽，行级 stockTags
-  披露子题材）；②summary 结构化锚；③正文行首名匹配（韭研股名字典 longest-prefix，
+  `theme_stock_mappings`，mapping_refresh 08:30 每日刷新先于 09:25 run 槽，交易日
+  08:30 之后启动（含盘中）且当日未完成则调度器立即补跑一次，行级
+  stockTags 披露子题材）；②summary 结构化锚；③正文行首名匹配（韭研股名字典 longest-prefix，
   `extract_topic_text_stocks`，同名多码剔除披露）。
   事件日语义（库读裁定）：`day`=报纸期号（期 T 收录 [T ~15:00, T+1 09:26) 发布），
   交易日 T 盘前消费 `day ∈ [前一交易日, T]`（`events_for_trading_day` 纯函数）。第 4 源

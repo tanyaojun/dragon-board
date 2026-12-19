@@ -709,7 +709,7 @@ def test_import_confirmed_respects_coarse_denied():
     assert after["membership"]["policy"] == "kpl_theme"
 
 
-# ── 挂接守卫、一名一实体与前向引用（评审反例回归） ──
+# ── 挂接守卫、一名一实体与前向引用 ──
 
 class BoomCol:
     """find 即抛异常的集合（读失败结构化上报场景）。"""
