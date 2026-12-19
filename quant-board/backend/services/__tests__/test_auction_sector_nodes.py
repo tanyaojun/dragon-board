@@ -196,6 +196,92 @@ def test_prom_pool_not_ok_disclosed(patch_heavy):
     assert row["promA"] is None
 
 
+def test_settle_prom_a_zero_for_board_without_index_members(patch_heavy):
+    """T-1 档有行但 board_index 无成员的板块：冻结档默认口径 promA=0
+    （昨日封板池整体可算，池内无该板块成员=真 0，与结算输出逐键等值）；
+    节点标签维持不可判（与无成员时 n0a 不可考一致）。"""
+    db = _fake_db()
+    db["hotlist_jev_sector_nodes"].docs[0]["rows"].append(
+        {"board": "JEPA", "node": "weakening", "count": 2,
+         "leader": {"code": "700001", "name": "龙一"}})
+    doc = asn.settle_auction_sector_nodes(db, "2026-11-26")
+    row = next(r for r in doc["rows"] if r["board"] == "JEPA")
+    assert row["promA"] == 0
+    assert row["node"] == "unknown"
+    assert any("不可考" in n for n in row["notes"])
+    other = next(r for r in doc["rows"] if r["board"] == "算力")
+    assert other["promA"] == 1
+    assert other["node"] == "auction_wzs"
+
+
+def test_prom_a_none_when_no_members_only_via_explicit_flag(patch_heavy):
+    """证据对照口径（显式参数 prom_none_when_no_members=True）：板块无产业树
+    成员 → promA=None（成员口径不可考不伪 0）；同一输入默认口径仍为 0；
+    昨日封板池整体不可算时两种口径均为 None。"""
+    db = _fake_db()
+    inputs = asn.load_auction_board_inputs(db, "2026-11-26")
+    inputs["boards"].add("JEPA")
+    rd_evidence = asn.auction_board_readings(inputs, "JEPA",
+                                             prom_none_when_no_members=True)
+    assert rd_evidence["promA"] is None
+    rd_frozen = asn.auction_board_readings(inputs, "JEPA")
+    assert rd_frozen["promA"] == 0
+    inputs_no_pool = asn.load_auction_board_inputs(db, "2026-11-26")
+    inputs_no_pool["base_by_board"] = {}
+    rd_no_pool = asn.auction_board_readings(inputs_no_pool, "算力",
+                                            prom_none_when_no_members=True)
+    assert rd_no_pool["promA"] is None
+
+
+def test_n1_fallback_ignores_bool_count(patch_heavy):
+    """T-1 行 count 为 bool（True/False 是 int 子类）不当作家数：走家数史兜底
+    （有尾值取尾值，无值 None 不伪 0）。"""
+    import backend.operations.theme_leader_baseline as tlb
+    db = _fake_db()
+    db["hotlist_jev_sector_nodes"].docs[0]["rows"][0]["count"] = True
+    # 家数史有尾值 → 取尾值 3
+    import unittest.mock as mock
+    with mock.patch.object(tlb, "board_count_history",
+                           lambda db_, date_, days=3: {"算力": [("2026-11-25", 3)]}):
+        doc = asn.settle_auction_sector_nodes(db, "2026-11-26")
+    row = next(r for r in doc["rows"] if r["board"] == "算力")
+    assert row["n1"] == 3
+    # 家数史无值 → None（不伪 0、不取 True）
+    db2 = _fake_db()
+    db2["hotlist_jev_sector_nodes"].docs[0]["rows"][0]["count"] = True
+    doc2 = asn.settle_auction_sector_nodes(db2, "2026-11-26")
+    row2 = next(r for r in doc2["rows"] if r["board"] == "算力")
+    assert row2["n1"] is None
+
+
+def test_leader_strict_keeps_assembly_snapshot_ts(patch_heavy, monkeypatch):
+    """strict 路径 fetch state 的 snapshotTs 为 None（如腾讯窗口全覆盖）时保留
+    装配层原快照 ts 披露；有值时照常覆写。"""
+    db = _fake_db()
+    captured: dict = {}
+    real_readings = asn.auction_board_readings
+
+    def spy(inputs, b, **kw):
+        captured["ts"] = inputs["meta"]["snapshotTs"]
+        return real_readings(inputs, b, **kw)
+
+    monkeypatch.setattr(asn, "auction_board_readings", spy)
+    monkeypatch.setattr(asn, "fetch_full_market_pcts",
+                        lambda db_, date_, codes, **kw:
+                        ({}, {"snapshotTs": None, "missingN": len(codes),
+                              "reason": None}))
+    _readings, state = asn.leader_board_readings(db, "2026-11-26", ["算力"])
+    assert state["snapshotTs"] is None
+    assert captured["ts"] == 1790000000          # 装配层 market_quotes_auction ts
+    monkeypatch.setattr(asn, "fetch_full_market_pcts",
+                        lambda db_, date_, codes, **kw:
+                        ({}, {"snapshotTs": 555, "missingN": len(codes),
+                              "reason": None}))
+    _readings, state = asn.leader_board_readings(db, "2026-11-26", ["算力"])
+    assert state["snapshotTs"] == 555
+    assert captured["ts"] == 555
+
+
 def test_freeze_gate(monkeypatch):
     """冻结门 9:27:00：历史日可算、当日未过窗不可算、未来日不可算。"""
     real_now = asn.shanghai_now

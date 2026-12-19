@@ -36,6 +36,33 @@ AUCTION_WEAK_PREV = WEAK_NODES
 AUCTION_STRONG_PREV = ("mainline", "fermenting")
 
 
+def board_continuation(*, n1: int | None, n0a_raw: int | None,
+                       member_n: int | None, known_n: int | None,
+                       min_cov: float = 0.9) -> str:
+    """板块竞价承接态五态粗分（纯函数；原料缺一律 unknown，不伪 0）。
+
+    n1 不可考 → unknown；昨日无封板（n1=0）→ none_prev；板块无产业树成员、
+    或行情覆盖率 known_n/member_n < min_cov（恰等于 min_cov 视为可判）→
+    unknown；可判后按原始竞价涨停家数（不施冰点安全门）分档：
+    0 家 → zero；低于昨日封板家数 → partial；不低于昨日 → full。
+    """
+    if n1 is None:
+        return "unknown"
+    if n1 == 0:
+        return "none_prev"
+    if not member_n:
+        return "unknown"
+    if known_n is None or known_n / member_n < min_cov:
+        return "unknown"
+    if n0a_raw is None:
+        return "unknown"
+    if n0a_raw == 0:
+        return "zero"
+    if n0a_raw < n1:
+        return "partial"
+    return "full"
+
+
 def classify_auction_board_day(*, prev_node: str | None, n1: int | None,
                                n0a: int | None, prom_a: int | None,
                                first_a: int | None,
