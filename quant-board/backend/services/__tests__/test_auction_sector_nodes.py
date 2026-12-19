@@ -64,7 +64,7 @@ def _prev_nodes_doc():
 def patch_heavy(monkeypatch):
     """重依赖 monkeypatch：板块宇宙/试盘行/晋级池/家数兜底。"""
     monkeypatch.setattr("backend.services.jev.jiuyan_board.board_index",
-                        lambda db: (
+                        lambda db, **kw: (
                             {"600002": "算力", "600100": "算力",
                              "000002": "机器人"},
                             {"nodes": 2, "codes": 3}))

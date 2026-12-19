@@ -19,9 +19,26 @@ class FakeCol:
     def find(self, q=None, proj=None):
         return [dict(d) for d in self.docs]
 
-    def find_one(self, q, proj=None):
-        for d in self.docs:
-            if all(d.get(k) == v for k, v in (q or {}).items()):
+    @staticmethod
+    def _match(d, q):
+        """查询匹配：等值 + { $lt / $ne } 简单算子（生产代码只用这两种）。"""
+        for k, v in (q or {}).items():
+            if isinstance(v, dict):
+                if "$lt" in v and not (d.get(k) is not None and str(d[k]) < str(v["$lt"])):
+                    return False
+                if "$ne" in v and d.get(k) == v["$ne"]:
+                    return False
+            elif d.get(k) != v:
+                return False
+        return True
+
+    def find_one(self, q=None, proj=None, sort=None, **kw):
+        docs = self.docs
+        if sort:
+            key, direction = sort[0]
+            docs = sorted(docs, key=lambda d: str(d.get(key) or ""), reverse=direction < 0)
+        for d in docs:
+            if self._match(d, q):
                 return dict(d)
         return None
 
@@ -453,3 +470,168 @@ def test_settle_day_master_doc_shape(monkeypatch):
     row_by_board = {r["board"]: r for r in nodes_doc["rows"]}
     assert row_by_board["存储芯片"]["sectorId"] == "sm-0001"
     assert row_by_board["全新分组"]["masterBasis"] is False
+
+
+# ══════════ 竞价板块读数 master 装配 ══════════
+
+def _auction_master_env(monkeypatch):
+    """竞价板块装配 master 夹具：T-1 档两行（一行带 sectorId、一行 legacy 名）、
+    试盘归属、昨日封板池；重依赖全部打桩。"""
+    db = _master_db()
+    # 快照补 600004（仅属光伏组件）供多实体/成员宇宙断言
+    db[COLLECTION_SNAPSHOT].docs[0]["sectors"]["sm-0002"]["codes"].append("600004")
+    db[COLLECTION_SNAPSHOT].docs[0]["primary"]["600004"] = "光伏组件"
+    db._cols["hotlist_jev_sector_nodes"] = FakeCol([{
+        "tradingDate": "2026-12-17", "status": "ok", "rows": [
+            {"board": "存储芯片", "node": "weakening", "count": 2,
+             "sectorId": "sm-0001",
+             "leader": {"code": "600001", "name": "甲", "streak": 2},
+             "ladderShape": {"first": 1, "two": 0, "threePlus": 0},
+             "countSeries": [["2026-12-16", 1], ["2026-12-17", 2]]},
+            {"board": "存储", "node": "fermenting", "count": 1,   # legacy 旧档名
+             "leader": {"code": "600002"}, "ladderShape": {"first": 1},
+             "countSeries": []},
+        ]}])
+    db._cols["kpl_auction_matched"] = FakeCol([{
+        "_id": "2026-12-18", "rows": {
+            "600001": {"pct": 10.0, "amount": 10_000_000},
+            "600003": {"pct": 5.0, "amount": 3_000_000},
+            "600004": {"pct": 20.0, "amount": 1_000_000},
+        }}])
+    db._cols["market_quotes_auction"] = FakeCol([{
+        "_id": "2026-12-18", "ts": 0, "late": False, "rows": {}}])
+    import backend.operations.auction_trial_derive as atd
+    monkeypatch.setattr(atd, "load_trial_rows", lambda db, date: ({}, {"state": "ok"}))
+    import backend.operations.jev_relay_index as jri
+    monkeypatch.setattr(jri, "_promotion_stats",
+                        lambda db, prev_date, date, dataset_id: {
+                            "ok": True, "base": ["600001", "600004"]})
+    import backend.operations.jev_label_jiuyan as jl
+    monkeypatch.setattr(jl, "trading_dates_before",
+                        lambda db, date, n, **kw: ["2026-12-17"])
+    import backend.operations.theme_leader_baseline as tlb
+    monkeypatch.setattr(tlb, "board_count_history", lambda db, date, days=3: {})
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: True)
+    return db
+
+
+class _ReadFailCol:
+    """registry 来源集合读失败假件：find 抛异常，走解析器读失败结构化降级路径。"""
+
+    def find(self, q=None, proj=None):
+        raise RuntimeError("db down")
+
+
+def test_auction_inputs_master_universe_and_prev_rows_by_sector(monkeypatch):
+    """master 装配：成员宇宙=快照全成员；T-1 档行按 sectorId/别名归一到标准名键；
+    行集=T-1 标准名 ∪ 试盘实体归属；昨日封板池按实体归属分板（一股多实体各计一次）。"""
+    from backend.operations import auction_sector_nodes as asn
+    db = _auction_master_env(monkeypatch)
+    inputs = asn.load_auction_board_inputs(db, "2026-12-18")
+    assert inputs["meta"]["membershipBasis"] == "sector_master"
+    assert "masterUnavailable" not in inputs["meta"]
+    # 档级宇宙计数与 master 分支实际使用的同一快照口径（结算日）
+    assert inputs["meta"]["boardIndexUniverseN"] == inputs["meta"]["universeN"]
+    # 成员宇宙：存储芯片={600001,600002,000005}，光伏组件={600001,600003,600004}
+    assert sorted(inputs["members_by_board"]["存储芯片"]) == ["000005", "600001", "600002"]
+    assert sorted(inputs["members_by_board"]["光伏组件"]) == ["600001", "600003", "600004"]
+    # T-1 档行：新档 sectorId 行与旧档别名行归一到同一标准名（后者不覆盖前者）
+    assert set(inputs["prev_rows"]) == {"存储芯片"}
+    assert inputs["prev_rows"]["存储芯片"].get("sectorId") == "sm-0001"
+    # 行集 = T-1 标准名 ∪ 试盘实体归属（试盘行为空 → 只含 T-1 标准名）
+    assert set(inputs["boards"]) == {"存储芯片"}
+    # 昨日封板池：600001 属两实体 → 各计一次；600004 仅属光伏组件
+    assert sorted(inputs["base_by_board"]["存储芯片"]) == ["600001"]
+    assert sorted(inputs["base_by_board"]["光伏组件"]) == ["600001", "600004"]
+
+
+def test_auction_inputs_master_snapshot_missing_degrades(monkeypatch):
+    """快照缺席：宇宙为空 + masterUnavailable，整档降级不回退产业树宇宙。"""
+    from backend.operations import auction_sector_nodes as asn
+    db = _auction_master_env(monkeypatch)
+    db._cols.pop(COLLECTION_SNAPSHOT)
+    resolver.reset_sector_master_cache()
+    inputs = asn.load_auction_board_inputs(db, "2026-12-18")
+    assert inputs["b_idx"] == {}
+    assert inputs["meta"]["masterUnavailable"] == "snapshot_missing"
+    doc = asn.settle_auction_sector_nodes(db, "2026-12-18")
+    assert doc["status"] == "degraded"
+    assert doc["rows"] == []
+
+
+def test_auction_inputs_master_snapshot_stale_disclosed(monkeypatch):
+    """当日档缺、旧档在：成员宇宙回落 ≤date 最新旧档照常产出，档级 meta
+    披露 masterStale/membershipSnapshotDate（boardMeta.stale 同真），不整档降级。"""
+    from backend.operations import auction_sector_nodes as asn
+    db = _auction_master_env(monkeypatch)
+    db[COLLECTION_SNAPSHOT].docs[0]["_id"] = "2026-12-17"
+    resolver.reset_sector_master_cache()
+    inputs = asn.load_auction_board_inputs(db, "2026-12-18")
+    assert inputs["meta"]["masterStale"] is True
+    assert inputs["meta"]["membershipSnapshotDate"] == "2026-12-17"
+    assert inputs["meta"]["boardMeta"]["stale"] is True
+    assert "masterUnavailable" not in inputs["meta"]
+    # 行情快照补一行 → 无其余原料缺：档照常 ok 产出（旧档回落不降级）
+    db._cols["market_quotes_auction"].docs[0]["rows"] = {"600002": {"pct": 3.0}}
+    doc = asn.settle_auction_sector_nodes(db, "2026-12-18")
+    assert doc["status"] == "ok"
+    assert doc["meta"]["masterStale"] is True
+    assert doc["meta"]["membershipSnapshotDate"] == "2026-12-17"
+    assert doc["meta"]["boardMeta"]["stale"] is True
+    assert [r["board"] for r in doc["rows"]] == ["存储芯片"]
+
+
+def test_auction_inputs_master_registry_read_failure_degrades(monkeypatch):
+    """实体注册表读失败：名字解析与成员名全不可用 → universe_missing（原因带
+    read_failed）整档降级，不落「ok 但成员全空」档；快照本身在档（boardMeta
+    带快照日，缺席原因不是 snapshot_missing）。"""
+    from backend.operations import auction_sector_nodes as asn
+    db = _auction_master_env(monkeypatch)
+    db._cols[COLLECTION_MASTER] = _ReadFailCol()
+    resolver.reset_sector_master_cache()
+    inputs = asn.load_auction_board_inputs(db, "2026-12-18")
+    assert "read_failed" in inputs["meta"]["masterUnavailable"]
+    assert inputs["meta"]["masterUnavailable"] != "snapshot_missing"
+    assert inputs["meta"]["boardMeta"]["batchDate"] == "2026-12-18"
+    doc = asn.settle_auction_sector_nodes(db, "2026-12-18")
+    assert doc["status"] == "degraded"
+    assert doc["rows"] == []
+
+
+def test_auction_inputs_master_rowset_includes_trial_attribution(monkeypatch):
+    """试盘归属行集：试盘行按主数据标准名归属并入 master 行集，结算出对应板块行。"""
+    from backend.operations import auction_sector_nodes as asn
+    import backend.operations.auction_trial_derive as atd
+    db = _auction_master_env(monkeypatch)
+    monkeypatch.setattr(atd, "load_trial_rows",
+                        lambda db, date: ({"600003": {"pct0925": 5.0}},
+                                          {"state": "ok"}))
+    monkeypatch.setattr("backend.services.jev.jiuyan_board.board_attribution",
+                        lambda db, rows, date=None: {"600003": {"board": "光伏组件"}})
+    inputs = asn.load_auction_board_inputs(db, "2026-12-18")
+    assert inputs["boards"] == {"存储芯片", "光伏组件"}
+    doc = asn.settle_auction_sector_nodes(db, "2026-12-18")
+    assert {r["board"] for r in doc["rows"]} == {"存储芯片", "光伏组件"}
+
+
+def test_auction_settle_master_row_sector_id_outside_frozen_keys(monkeypatch):
+    """master 结算：行级 sectorId 是冻结行键集之外的新增键，既有行键不变；
+    档级带 membershipBasis 与 masterVersion。"""
+    from backend.operations import auction_sector_nodes as asn
+    db = _auction_master_env(monkeypatch)
+    doc = asn.settle_auction_sector_nodes(db, "2026-12-18")
+    assert doc["meta"]["membershipBasis"] == "sector_master"
+    assert doc["masterVersion"] == resolver.registry(db).get("version")
+    for r in doc["rows"]:
+        assert set(asn._SETTLE_ROW_KEYS) <= set(r)
+        assert r["sectorId"] is not None
+    # 行集=T-1 标准名（试盘行为空）：只出存储芯片一行
+    assert [r["board"] for r in doc["rows"]] == ["存储芯片"]
+    assert doc["rows"][0]["sectorId"] == "sm-0001"
+    # 成员宇宙按快照全成员：存储芯片 3 只成员、600001 竞价涨停 → n0a=1、promA=1
+    # （600001 在昨日封板池）；光伏组件不在行集不出行（600004 的涨停不计入）
+    inputs = asn.load_auction_board_inputs(db, "2026-12-18")
+    rd = asn.auction_board_readings(inputs, "存储芯片")
+    assert rd["memberN"] == 3 and rd["knownN"] == 1
+    assert rd["n0a"] == 1 and rd["promA"] == 1

@@ -596,7 +596,15 @@ def _evidence_candidates(db: Any, dates: list[str],
 
 
 def reevidence(db: Any, dates: list[str] | None = None) -> dict:
-    """证据重算主入口（只读）：三条链 × 逐日对照。"""
+    """证据重算主入口（只读）：三条链 × 逐日对照（须在 legacy 模式下运行）。"""
+    from backend.services.theme.sector_master.mode import master_mode
+    if master_mode():
+        # master 模式下 legacy 侧与 master 侧成员装配同源，两侧无差异可比对，
+        # 对照结果无效：入口拦停并返回结构化错误
+        return {"ok": False,
+                "reason": "证据重算须在 legacy 模式下运行（master 模式下对照两侧同源，结果无效）",
+                "dates": [], "auction": [], "follow": [], "sealed": [],
+                "leader": {}, "candidates": {}}
     node_dates = sorted({str(d.get("tradingDate"))
                          for d in db["hotlist_jev_sector_nodes"].find({}, {"tradingDate": 1})
                          if d.get("tradingDate")})
@@ -779,6 +787,14 @@ def main(argv: list[str] | None = None) -> int:
     dates = ([d.strip() for d in args.dates.split(",") if d.strip()]
              if args.dates else None)
     out = reevidence(get_runtime_mongodb_database(), dates)
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+    if not out.get("ok"):
+        # 入口拦停（对照两侧同源等）：原因打到 stdout，不落产物、不覆盖既有报告
+        print(f"reevidence 未执行：{out.get('reason')}")
+        return 1
     _BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     json_path = _BACKUP_DIR / f"reevidence-{_date.today().isoformat()}.json"
     json_path.write_text(json.dumps(out, ensure_ascii=False, indent=1, default=str),
@@ -786,10 +802,6 @@ def main(argv: list[str] | None = None) -> int:
     report = render_report(out)
     report_path = _DOCS_DIR / f"sector-master-reevidence-{_date.today().isoformat()}.md"
     report_path.write_text(report, encoding="utf-8")
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-    except Exception:  # noqa: BLE001
-        pass
     print(f"json -> {json_path}")
     print(f"report -> {report_path}")
     for row in out["auction"]:

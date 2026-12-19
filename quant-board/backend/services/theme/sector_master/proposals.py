@@ -784,7 +784,8 @@ def _propose(db: Any, *, operator: str) -> dict:
         source_errors.update(errs or {})
     try:
         from backend.services.jev import jiuyan_board
-        bucket_index, _meta = jiuyan_board.board_index(db)
+        # 提案扫描只读：当日无档不触发懒构建（Top3 证据按已有快照取）
+        bucket_index, _meta = jiuyan_board.board_index(db, allow_lazy=False)
     except Exception as exc:  # noqa: BLE001 — 粗桶读失败降级，Top3 证据留空并上报
         bucket_index = {}
         source_errors["jiuyan_board.board_index"] = type(exc).__name__

@@ -392,7 +392,8 @@ def load_name_universe(db: Any, since: str, days: int = 60,
         _bind("theme_leader", d.get("board"), day)
     try:
         from backend.services.jev import jiuyan_board
-        index, _meta = jiuyan_board.board_index(db)
+        # 名字全集扫描只读：当日无档不触发懒构建（粗桶名体系按已有快照取）
+        index, _meta = jiuyan_board.board_index(db, allow_lazy=False)
     except Exception as exc:  # noqa: BLE001 — 粗桶名缺失降级，不阻断名字全集
         errors["jiuyan_board.board_index"] = type(exc).__name__
         index = {}

@@ -151,7 +151,7 @@ def _make_db(*, with_release: bool = False) -> FakeDB:
 @pytest.fixture(autouse=True)
 def _patch_board_index(monkeypatch):
     monkeypatch.setattr("backend.services.jev.jiuyan_board.board_index",
-                        lambda db: ({"sh600001": "存储芯片", "sh600100": "算力新词"}, {}))
+                        lambda db, **kw: ({"sh600001": "存储芯片", "sh600100": "算力新词"}, {}))
     yield
 
 

@@ -221,7 +221,7 @@ def _seed_tags(db, groups, day="2026-12-16"):
 @pytest.fixture(autouse=True)
 def _patch_loads(monkeypatch):
     monkeypatch.setattr("backend.services.jev.jiuyan_board.board_index",
-                        lambda db: ({}, {}))
+                        lambda db, **kw: ({}, {}))
     yield
 
 

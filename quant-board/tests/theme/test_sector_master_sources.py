@@ -35,7 +35,7 @@ class BoomCol:
 @pytest.fixture(autouse=True)
 def _patch_board_index(monkeypatch):
     monkeypatch.setattr("backend.services.jev.jiuyan_board.board_index",
-                        lambda db: ({"sh600001": "存储芯片"}, {}))
+                        lambda db, **kw: ({"sh600001": "存储芯片"}, {}))
     yield
 
 
@@ -237,7 +237,7 @@ def _universe_db():
 
 def test_load_name_universe_counts(monkeypatch):
     monkeypatch.setattr("backend.services.jev.jiuyan_board.board_index",
-                        lambda db: ({"sh600001": "存储芯片", "sz000002": "大消费",
+                        lambda db, **kw: ({"sh600001": "存储芯片", "sz000002": "大消费",
                                      "sz000003": "算力"}, {}))
     out = sources.load_name_universe(_universe_db(), since="2026-12-01", days=20)
     names = out["names"]
@@ -260,7 +260,7 @@ def test_load_name_universe_counts(monkeypatch):
 
 def test_load_name_universe_days_window(monkeypatch):
     monkeypatch.setattr("backend.services.jev.jiuyan_board.board_index",
-                        lambda db: ({"sz000002": "大消费"}, {}))
+                        lambda db, **kw: ({"sz000002": "大消费"}, {}))
     out = sources.load_name_universe(_universe_db(), since="2026-12-01", days=1)
     names = out["names"]
     # 窗口仅含 12-02：close_node 机器人 只计 12-02；label_group（12-01）出局
@@ -278,6 +278,19 @@ def test_load_name_universe_since_filter():
     # 大消费只出现在 12-01，since 之后无 dated 计数（补丁也无该粗桶名）
     assert "close_node" not in out["names"].get("大消费", {}).get("systems", {})
     assert out["names"]["机器人"]["systems"]["close_node"] == 1
+
+
+def test_load_name_universe_board_index_readonly(monkeypatch):
+    """名字全集扫描只读：board_index 调用显式 allow_lazy=False（当日无档不触发懒构建）。"""
+    seen: list[dict] = []
+
+    def _stub(db, **kw):
+        seen.append(dict(kw))
+        return ({"sh600001": "存储芯片"}, {})
+
+    monkeypatch.setattr("backend.services.jev.jiuyan_board.board_index", _stub)
+    sources.load_name_universe(_universe_db(), since="2026-12-01", days=20)
+    assert seen == [{"allow_lazy": False}]
 
 
 # ── load_plate_names ──
@@ -312,7 +325,7 @@ def test_load_plate_names_split_and_window():
 
 def test_read_error_structured_degradation(monkeypatch):
     monkeypatch.setattr("backend.services.jev.jiuyan_board.board_index",
-                        lambda db: ({}, {}))
+                        lambda db, **kw: ({}, {}))
     db = FakeDB({
         sources.COLLECTION_TREE: BoomCol(),
         sources.COLLECTION_THEMES: BoomCol(),

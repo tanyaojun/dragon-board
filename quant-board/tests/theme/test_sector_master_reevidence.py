@@ -192,6 +192,37 @@ def test_evidence_auction_swaps_member_source_only(monkeypatch):
     assert out["rows"][0]["fields"]["memberN"]["master"] == 1
 
 
+# ── master 模式拦停 ──────────────────────────────────────────────────────────
+
+def test_reevidence_blocked_in_master_mode(monkeypatch):
+    """master 模式下对照两侧装配同源、结果无效：入口拦停返回结构化错误，
+    不做任何链对照（假 db 为裸对象，任何读库访问即抛错）。"""
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: True)
+    out = re_ev.reevidence(object(), ["2026-12-18"])
+    assert out["ok"] is False
+    assert "legacy 模式" in out["reason"]
+    assert out["auction"] == [] and out["follow"] == []
+
+
+def test_reevidence_cli_blocked_writes_nothing(monkeypatch, tmp_path, capsys):
+    """CLI 在拦停时非零退出：不落 json 产物、不覆盖已出的对照报告。"""
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: True)
+    monkeypatch.setattr(
+        "backend.data.repositories.repository_factory.get_runtime_mongodb_database",
+        lambda: object())
+    monkeypatch.setattr(re_ev, "_BACKUP_DIR", tmp_path / "backups")
+    monkeypatch.setattr(re_ev, "_DOCS_DIR", tmp_path / "docs")
+    (tmp_path / "docs").mkdir()
+    existing = tmp_path / "docs" / f"sector-master-reevidence-{re_ev._date.today().isoformat()}.md"
+    existing.write_text("既有报告", encoding="utf-8")
+    assert re_ev.main(["--dates", "2026-12-18"]) == 1
+    assert "legacy 模式" in capsys.readouterr().out
+    assert existing.read_text(encoding="utf-8") == "既有报告"
+    assert not (tmp_path / "backups").exists()
+
+
 # ── 全流程只读性 ─────────────────────────────────────────────────────────────
 
 class _WriteRecordingCol:

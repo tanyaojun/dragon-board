@@ -8,7 +8,9 @@
 原料单源：kpl_auction_matched（池内竞价终值权威）→ market_quotes_auction
 （9:26:35 全市场快照落库，池外补源）→ T-1 SECTOR_NODES rows
 （prev_node/n1/prev_first/龙一）→ _promotion_stats（昨日二分封板池）→
-jiuyan_board.board_index（板块成员宇宙，产业树一级单点归属粗桶主名）。
+jiuyan_board.board_index（板块成员宇宙，产业树一级单点归属粗桶主名；
+master 模式下该成员宇宙经 board_index 派发改读板块主数据按结算日的
+成员快照 primary）。
 涨停判定线=core/limit_rules 单源（9.8/19.8/29.8），禁硬编码。
 
 装配分两层共用（单一实现）：load_auction_board_inputs（原料单源装配；
@@ -91,12 +93,17 @@ def load_auction_board_inputs(db: Any, date: str, *,
 
     返回：prev_doc/prev_rows（板块名→T-1 行）、matched_rows、snap_rows、
     b_idx/b_meta、canon（板块名别名归一）、boards（行集）、base_codes、
-    base_by_board（板块→昨日封板池成员）、members_by_board（板块→产业树
-    成员代码，保持 b_idx 宇宙序）、count_hist（板块家数史，n1 兜底）、
+    base_by_board（板块→昨日封板池成员）、members_by_board（板块→成员代码，
+    保持 b_idx 宇宙序）、count_hist（板块家数史，n1 兜底）、
     meta（prevDate/prevRowCount/prevDocMissing/snapshotTs/snapshotLate/
     matchedN/snapshotN/snapshotMissing/boardMeta/trialRowsetError/promPrevDate/
     promPoolError/promBaseN/promBaseUnattributedN/pctMissN/srcMatchedN/
     srcSnapshotN/boardIndexUniverseN/amountObsNote）。
+    master 模式档级 meta 另带：membershipBasis=sector_master、universeN
+    （成员宇宙=主数据快照全成员计数）、membershipSnapshotDate（成员宇宙
+    所依据的快照日；全无快照为 None）、prevRowsUnresolved（T-1 档未解析名）、
+    masterStale=当日档缺回落 ≤date 最新旧档的披露（boardMeta.stale 同真）、
+    masterUnavailable（≤date 全无快照/注册表读失败原因，整档降级）。
     snap_rows 给定（含空 dict）→ 直接用作全市场行情行（撮合后行情注入位），
     不再读 market_quotes_auction；None → 现行竞价快照路径。
     """
@@ -133,7 +140,9 @@ def load_auction_board_inputs(db: Any, date: str, *,
 
     try:
         from backend.services.jev import jiuyan_board
-        b_idx, b_meta = jiuyan_board.board_index(db)
+        # 板块成员宇宙按结算日取（与读数行集同一日期口径；当日无档仍保留
+        # board_index 既有兜底行为）
+        b_idx, b_meta = jiuyan_board.board_index(db, date=date)
     except Exception as exc:  # noqa: BLE001 — 板块宇宙不可得 → 整档 degraded
         b_idx, b_meta = {}, {"nodes": 0, "codes": 0,
                              "reason": f"{type(exc).__name__}: {exc}"}
@@ -151,6 +160,7 @@ def load_auction_board_inputs(db: Any, date: str, *,
 
     # 行集 = T-1 rows 板块 ∪ 当日试盘归属行集
     boards: set[str] = set(prev_rows)
+    attr: dict[str, dict] = {}
     try:
         from backend.operations.auction_trial_derive import load_trial_rows
         trial_rows, _tstate = load_trial_rows(db, date)
@@ -222,6 +232,30 @@ def load_auction_board_inputs(db: Any, date: str, *,
                  "srcSnapshotN": n_src_snapshot,
                  "boardIndexUniverseN": len(b_idx),
                  "amountObsNote": "竞价成交额观察位，不进判据"})
+
+    from backend.services.theme.sector_master.mode import master_mode
+    if master_mode():
+        # 成员宇宙换主数据快照（全成员，一股多实体各计一次）；行集与 T-1 档行
+        # 按 sectorId / 别名归一到标准名。当日档缺 → 回落 ≤date 最新档并在
+        # meta 披露 masterStale/membershipSnapshotDate（boardMeta.stale 同步在档）；
+        # 全无快照 → 宇宙为空整档降级，不回退产业树宇宙混口径
+        from backend.services.theme.sector_master import readers as sm_readers
+        universe = sm_readers.auction_board_universe_master(db, date, prev_rows, base_codes, attr)
+        if universe.get("universe_missing"):
+            meta["masterUnavailable"] = universe["universe_missing"]
+        meta.update(universe["meta"])
+        master_b_meta = meta.get("boardMeta") or {}
+        if master_b_meta.get("stale"):
+            meta["masterStale"] = True
+        meta["membershipSnapshotDate"] = master_b_meta.get("batchDate")
+        meta["membershipBasis"] = "sector_master"
+        return {"date": date, "prev_doc": prev_doc, "prev_rows": universe["prev_rows"],
+                "matched_rows": matched_rows, "snap_rows": snap_rows,
+                "b_idx": universe["b_idx"], "b_meta": master_b_meta, "canon": _canon,
+                "boards": universe["boards"], "base_codes": base_codes,
+                "base_by_board": universe["base_by_board"],
+                "members_by_board": universe["members_by_board"],
+                "count_hist": count_hist, "meta": meta}
 
     return {"date": date, "prev_doc": prev_doc, "prev_rows": prev_rows,
             "matched_rows": matched_rows, "snap_rows": snap_rows,
@@ -371,18 +405,27 @@ def settle_auction_sector_nodes(db: Any, date: str) -> dict[str, Any]:
         # 整档原料缺（快照缺/宇宙缺）：竞价口径当日整体不存在，不产竞价标
         # （node=None 前端整列回落 T-1 收盘定档；unknown 仅留给 ok 档内
         # 个别板块的真不可判，两种状态不混用）
-        reason = (meta.get("snapshotMissing") or inputs["b_meta"].get("reason")
+        reason = (meta.get("masterUnavailable") or meta.get("snapshotMissing")
+                  or inputs["b_meta"].get("reason")
                   or meta.get("trialRowsetError") or "原料缺")
         for r in rows:
             r["node"] = None
             r["basis"] = []
             r["notes"] = [f"整档原料缺，不产出竞价节点（回落 T-1 收盘定档）：{reason}"]
         n_unknown = 0
-    return {"_id": f"{date}:AUCTION_SECTOR_NODES", "tradingDate": date,
-            "kind": "auction_sector_nodes", "version": AUCTION_NODE_VERSION,
-            "status": status, "degraded": status != "ok",
-            "frozenAt": now.isoformat(timespec="seconds"),
-            "rows": rows, "meta": {**meta, "unknownN": n_unknown}}
+    out = {"_id": f"{date}:AUCTION_SECTOR_NODES", "tradingDate": date,
+           "kind": "auction_sector_nodes", "version": AUCTION_NODE_VERSION,
+           "status": status, "degraded": status != "ok",
+           "frozenAt": now.isoformat(timespec="seconds"),
+           "rows": rows, "meta": {**meta, "unknownN": n_unknown}}
+    if meta.get("membershipBasis") == "sector_master":
+        # 实体关联键：行级 sectorId（冻结行键集之外的新增键，既有行键不变）+ 档级版本
+        from backend.services.theme.sector_master import resolver
+        out["masterVersion"] = resolver.registry(db).get("version")
+        for r in rows:
+            r["sectorId"] = (resolver.resolve_sector(str(r.get("board") or ""), db)
+                             or {}).get("sectorId")
+    return out
 
 
 def _in_auction_fetch_window(now: datetime, date: str) -> bool:

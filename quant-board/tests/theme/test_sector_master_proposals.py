@@ -56,7 +56,7 @@ class FakeDB:
 def _patch_board_index(monkeypatch):
     monkeypatch.setattr(
         "backend.services.jev.jiuyan_board.board_index",
-        lambda db: ({"600100": "大消费", "600001": "大消费",
+        lambda db, **kw: ({"600100": "大消费", "600001": "大消费",
                      "600009": "家电群", "600010": "家电群"}, {}))
     yield
 
@@ -861,3 +861,18 @@ def test_propose_reports_source_read_failures():
     assert summary["ok"] is True
     assert summary["sourceErrors"].get("jiuyan_action") == "RuntimeError"
     assert summary["mappingErrors"] == {}
+
+
+def test_propose_board_index_readonly(monkeypatch):
+    """提案扫描只读：board_index 全部调用（提案扫描与名字全集扫描两处）均显式
+    allow_lazy=False（当日无档不触发懒构建）。"""
+    seen: list[dict] = []
+
+    def _stub(db, **kw):
+        seen.append(dict(kw))
+        return ({"600100": "大消费"}, {})
+
+    monkeypatch.setattr("backend.services.jev.jiuyan_board.board_index", _stub)
+    summary = proposals.propose(_imported_db(), write=False)
+    assert summary["ok"] is True
+    assert seen and all(kw.get("allow_lazy") is False for kw in seen)

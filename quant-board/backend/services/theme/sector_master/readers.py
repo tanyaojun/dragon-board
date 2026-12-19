@@ -340,3 +340,82 @@ def promotion_by_board_master(db: Any, prev_date: str | None, date: str,
     return {"ok": True, "byBoard": by_board, "ge2ByBoard": ge2_by_board,
             "outByBoard": out_by_board, "outGe2ByBoard": out_ge2_by_board,
             "unattributed": unattributed}
+
+
+def auction_board_universe_master(db: Any, date: str, prev_rows: dict[str, Any],
+                                 base_codes: set[str],
+                                 attr: dict[str, dict] | None) -> dict[str, Any]:
+    """竞价板块读数的 master 原料：成员宇宙、行集与昨日封板池归属（纯计算层不改）。
+
+    成员宇宙 = 按结算日快照全部实体的成员（一股属多个实体时各实体各计一次），
+    以主归属标准名为键；行集 = T-1 档板块（按 sectorId / 别名解析到标准名，
+    多条档行归一到同一实体时保留 T-1 档行序的首条）∪ 当日试盘行的实体归属；
+    昨日封板池成员按实体归属分板。返回键与 legacy 装配层同形：b_idx（主归属）、
+    boards、members_by_board、base_by_board、prev_rows（标准名键）、
+    meta（prevRowsUnresolved/universeN/boardMeta）。当日档缺回落 ≤date 最新
+    旧档（boardMeta.stale 披露，由调用方透出到档级 meta）；≤date 全无快照或
+    实体注册表读失败 → universe_missing（带原因），调用方整档降级不回退
+    legacy 宇宙混口径。
+    """
+    from backend.services.theme.sector_master import adaptors
+
+    b_idx, b_meta = adaptors.board_index_master(db, date, allow_lazy=False)
+    if not b_idx:
+        return {"universe_missing": b_meta.get("reason") or "snapshot_missing",
+                "b_idx": {}, "boards": set(), "members_by_board": {},
+                "base_by_board": {}, "prev_rows": {}, "meta": {}}
+    reg = resolver.registry(db)
+    if reg.get("reason"):
+        # 注册表读失败 → 实体名与别名解析全不可用，宇宙按缺席处理（原因透出），
+        # 不落成员全空的 ok 档
+        return {"universe_missing": str(reg["reason"]),
+                "b_idx": {}, "boards": set(), "members_by_board": {},
+                "base_by_board": {}, "prev_rows": {}, "meta": {}}
+    snap = resolver.snapshot_for(date, db, allow_lazy=False) or {}
+    entities = reg.get("entities") or {}
+    name_by_id = {sid: str((e or {}).get("name") or "")
+                  for sid, e in entities.items()}
+    members_by_board: dict[str, list[str]] = {}
+    for sid, row in (snap.get("sectors") or {}).items():
+        name = name_by_id.get(sid) or ""
+        if not name:
+            continue
+        bucket = members_by_board.setdefault(name, [])
+        for c in row.get("codes") or []:
+            bucket.append(str(c)[-6:])
+
+    def _std(name: Any) -> str | None:
+        resolved = resolver.resolve_sector(name, db)
+        return resolved["name"] if resolved is not None else None
+
+    # T-1 档行键归一：新档自带 sectorId → 标准名；旧档名字按当前别名表解析；
+    # 未解析名保留原名出行（fail-visible 计数）
+    std_prev: dict[str, dict[str, Any]] = {}
+    unresolved: list[str] = []
+    for raw_name, row in (prev_rows or {}).items():
+        sid = str(row.get("sectorId") or "")
+        name = name_by_id.get(sid) if sid else None
+        if not name:
+            name = _std(raw_name)
+        if not name:
+            unresolved.append(str(raw_name))
+            name = str(raw_name)
+        std_prev.setdefault(name, {**row, "board": name})
+
+    boards: set[str] = set(std_prev)
+    for a in (attr or {}).values():
+        for key in ("board", "boardBridge"):
+            vals = a.get(key)
+            for n in (vals if isinstance(vals, list) else [vals]):
+                if n:
+                    boards.add(str(n))
+    base_by_board: dict[str, set[str]] = {}
+    for c in base_codes:
+        for b in resolver.profile(c, date, db, allow_lazy=False):
+            name = str(b.get("name") or "")
+            if name:
+                base_by_board.setdefault(name, set()).add(str(c)[-6:])
+    meta = {"universeN": len(b_idx), "prevRowsUnresolved": sorted(set(unresolved)),
+            "boardMeta": b_meta}
+    return {"b_idx": b_idx, "boards": boards, "members_by_board": members_by_board,
+            "base_by_board": base_by_board, "prev_rows": std_prev, "meta": meta}
