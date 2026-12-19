@@ -80,6 +80,24 @@ def test_fallback_last_parseable_line(monkeypatch):
     assert out["ok"] is True and out["date"] == "2026-11-02"
 
 
+def test_partial_and_aborted_results_expose_gating_fields(monkeypatch):
+    """runner 结果的 ok 是成功档数：部分 degraded / 中止时仍 ≥1，只表示「有档成功」。
+    「零 usage 的 degraded 档数 / 中止 / 未投喂数」必须透出，供调度重试门控判当日是否收口。"""
+    partial = {"ok": 12, "date": "2026-11-02", "labeled": 14,
+               "degraded": 2, "degradedZeroUsage": 2, "tokensUsed": 70458}
+    out = _run_once(monkeypatch, f"{MARKER}{json.dumps(partial, ensure_ascii=False)}\n")
+    assert out["ok"] is True and out["degraded"] == 2
+    assert out["degradedZeroUsage"] == 2
+    assert out["aborted"] is None and out["remaining"] is None
+
+    aborted = {"ok": 1, "date": "2026-11-02", "labeled": 3, "degraded": 2,
+               "degradedZeroUsage": 2, "aborted": "channel_unreachable", "remaining": 5}
+    out = _run_once(monkeypatch, f"{MARKER}{json.dumps(aborted, ensure_ascii=False)}\n")
+    assert out["ok"] is True, "中止前已有成功档：ok 仍为 True（不得伪装成整链失败）"
+    assert out["aborted"] == "channel_unreachable" and out["remaining"] == 5
+    assert out["degradedZeroUsage"] == 2
+
+
 def test_real_cli_output_shape_ends_with_marker(monkeypatch):
     """CLI 出口契约：非 dry-run 必须以标记行输出单行 JSON（锁定 subprocess 侧改动）。"""
     import io

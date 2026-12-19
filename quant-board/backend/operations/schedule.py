@@ -459,7 +459,8 @@ def run_theme_leader_label_once(today: str | None = None, *,
     实测 2026-10-19：13 次真调用 29,014 tokens）。
 
     门控：开关（`THEME_LEADER_LABEL_ENABLED`）→ 交易日（非抛错日历：bridge 宕机不丢一天）→
-    子进程自身幂等（`_id={date}:{code}` 已 `status=ok` 跳过，重跑不重复烧 token）。
+    子进程自身幂等（非强制重跑只重投未投喂档与零 usage 的 degraded 档；有 usage 的
+    degraded 档不当晚重投，归次晨龙虎榜补齐链）。
     时点 17:30：晚于 16:10 的题材语料刷新（当日晚于收盘的催化正文先进库）、15:35 收盘
     名单采集；15:35 名单完整性由 17:00 盘后链预检 run_jiuyan_preflight 补齐保障（2026-11-04）。
     龙虎榜主榜（HisBeOnTheLHB）生成系统性晚于 17:30（2026-11-11 实证：17:30~21:37 仍空，
@@ -518,7 +519,11 @@ def run_theme_leader_label_once(today: str | None = None, *,
                            "leaders": result.get("leaders"), "labeled": result.get("labeled"),
                            "degraded": result.get("degraded"), "tokensUsed": result.get("tokensUsed"),
                            "estimatedTokensBudgetGuard": result.get("estimatedTokensBudgetGuard"),
-                           "questionSetVersion": result.get("questionSetVersion")}
+                           "questionSetVersion": result.get("questionSetVersion"),
+                           # ok 仅表示有档成功；当日是否收口由调度侧按这三项判定
+                           "aborted": result.get("aborted"),
+                           "remaining": result.get("remaining"),
+                           "degradedZeroUsage": result.get("degradedZeroUsage")}
     # 同一步顺带回填**近期未封**的次日结局（零 token，只读库 + 写 outcome 字段）：
     # 否则 pilot 会只攒标签不攒结局，20 日门槛永远算不出来（2026-10-20 加）。
     settled = _settle_recent_theme_leader_days(today)

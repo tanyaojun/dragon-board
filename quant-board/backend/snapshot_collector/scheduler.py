@@ -938,6 +938,53 @@ async def run_jiuyan_attempt(date: str, kind: str) -> dict:
     return await asyncio.to_thread(collect_and_store, date, kind)
 
 
+def _theme_leader_run_satisfied(result: dict | None) -> bool:
+    """题材龙头当日投喂是否收口（run 状态档 lastOk 的判据）：子进程成功、未中止、无零 usage
+    的 degraded 档。零 usage 失败=请求未送达的纯传输失败，非强制重跑只重投零 usage 的
+    degraded 档与未投喂档；有 usage 的 degraded 档不当晚重投，归次晨龙虎榜补齐链。"""
+    if not result or not result.get("ok") or result.get("aborted"):
+        return False
+    return not result.get("degradedZeroUsage")
+
+
+async def _theme_leader_slot_tick(sched: "SnapshotCollectorScheduler",
+                                  state: dict, now: datetime.datetime,
+                                  trading_date: str, run_once: Any) -> None:
+    """题材层龙头投喂槽决策（17:30 起每日首跑 + 限次退避重试，开关门控由调用方持有）。
+
+    - first_run/retry_due/attempts 走持久化日档，重启不补跑烧 jev；
+    - 限次退避重试：通道/取数/子进程失败不一次判死；首跑后仍有零 usage 的 degraded 档、
+      或通道中止留有未投喂档，同样不记终态——子进程幂等，非强制重跑只重投零 usage 的
+      degraded 档与未投喂档；有 usage 的 degraded 档不当晚重投，归次晨龙虎榜补齐链。
+      每日至多 `_THEME_LEADER_MAX_ATTEMPTS` 次，两次间隔 ≥ `_THEME_LEADER_RETRY_AFTER`。
+    """
+    key = "theme_leader_label"
+    th_first, _th_doc = _persisted_first_run(
+        key, trading_date, in_memory_done=key in state["done"])
+    th_retry = (False if th_first else _persisted_retry_due(
+        key, trading_date,
+        max_attempts=_THEME_LEADER_MAX_ATTEMPTS,
+        retry_after_s=_THEME_LEADER_RETRY_AFTER.total_seconds(),
+        now=now))
+    if not (th_first or th_retry):
+        return
+    state["done"].add(key)
+    attempts = _label_state_mark_attempt(key, trading_date, now=now)
+    state["theme_leader_attempts"] = attempts
+    if not th_first:
+        logger.info("theme leader label 重试第 %s 次（%s）", attempts, trading_date)
+    leader_result = await asyncio.to_thread(run_once, trading_date)
+    _label_state_mark_result(
+        key, trading_date, attempts=attempts,
+        ok=_theme_leader_run_satisfied(leader_result),
+        result=leader_result, now=now)
+    sched._theme_leader_last = {
+        **leader_result, "attempt": attempts,
+        "at": now.isoformat(timespec="seconds")}
+    logger.info("theme leader label %s: %s", trading_date,
+                json.dumps(leader_result, ensure_ascii=False, default=str)[:200])
+
+
 async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
     """交易日 15:35 采 final（每日 ≤1 次）；authFailed 自愈重试一次
     （清缓存重新解析，可触发浏览器铸造/登录，见 jiuyan_auth），仍失败如实记状态。
@@ -1078,44 +1125,14 @@ async def run_jiuyan_loop(sched: "SnapshotCollectorScheduler") -> None:
                         await _auction_leader_slot_tick(
                             sched, state, now, trading_date,
                             run_auction_leader_label_once)
-                # 题材层龙头投喂（17:30，2026-10-30 用户裁决改时）：独立集合/独立题集代际。
-                # **限次退避重试**：失败（通道/取数/子进程）不一次判死——否则 8001 重启撞上
-                # 通道短暂不可用就会让那一天永远补不上（2026-10-20 实测：代理挂 → 9/9 degraded）。
-                # 规则：每日最多 `_THEME_LEADER_MAX_ATTEMPTS` 次，两次间隔 ≥ `_THEME_LEADER_RETRY_AFTER`。
+                # 题材层龙头投喂（17:30）：独立集合/独立题集代际；首跑/限次退避重试/收口判据
+                # 在 _theme_leader_slot_tick。
                 if now.time() >= _THEME_LEADER_LABEL_AT:
                     from backend.operations.schedule import (
                         run_theme_leader_label_once, theme_leader_label_enabled)
                     if theme_leader_label_enabled():
-                        # A 持久化（2026-11-19 用户裁决，同构推广）：同上，防重启补跑
-                        # 重烧 jev（本链每日 ≈112k tokens，重启失忆代价最大）。
-                        th_first, _th_doc = _persisted_first_run(
-                            "theme_leader_label", trading_date,
-                            in_memory_done="theme_leader_label" in state["done"])
-                        th_retry = (False if th_first else _persisted_retry_due(
-                            "theme_leader_label", trading_date,
-                            max_attempts=_THEME_LEADER_MAX_ATTEMPTS,
-                            retry_after_s=_THEME_LEADER_RETRY_AFTER.total_seconds(),
-                            now=now))
-                        if th_first or th_retry:
-                            state["done"].add("theme_leader_label")
-                            attempts = _label_state_mark_attempt(
-                                "theme_leader_label", trading_date, now=now)
-                            state["theme_leader_attempts"] = attempts
-                            if not th_first:
-                                logger.info("theme leader label 重试第 %s 次（%s）",
-                                            attempts, trading_date)
-                            leader_result = await asyncio.to_thread(
-                                run_theme_leader_label_once, trading_date)
-                            _label_state_mark_result(
-                                "theme_leader_label", trading_date,
-                                attempts=attempts, ok=bool(leader_result.get("ok")),
-                                result=leader_result, now=now)
-                            sched._theme_leader_last = {
-                                **leader_result, "attempt": attempts,
-                                "at": now.isoformat(timespec="seconds")}
-                            logger.info("theme leader label %s: %s", trading_date,
-                                        json.dumps(leader_result, ensure_ascii=False,
-                                                   default=str)[:200])
+                        await _theme_leader_slot_tick(
+                            sched, state, now, trading_date, run_theme_leader_label_once)
                 # 龙虎榜补齐（B，2026-11-11 用户裁决）：00:30 凌晨 / 07:10 次晨，
                 # 零 token 探针 + 有新数据才定向重跑（lookback 自愈在函数内）。
                 for bf_time, bf_slot in _THEME_LEADER_LHB_BACKFILL_SLOTS:

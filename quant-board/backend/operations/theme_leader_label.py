@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from backend.analysis.hotlist import theme_event_digest as digest
 from backend.snapshot_collector.trading_calendar import TZ_SHANGHAI
-from backend.analysis.hotlist.jev_driver_ammo import DEFAULT_DATASET_ID
+from backend.analysis.hotlist.jev_driver_ammo import DEFAULT_DATASET_ID, _usage_tokens
 
 logger = logging.getLogger(__name__)
 from backend.analysis.hotlist.jev_lhb_ammo import collect_lhb_facts
@@ -1739,6 +1739,20 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     done = {str(d.get("code")) for d in done_docs if d.get("code")}
     done_boards = {str(d.get("board")) for d in done_docs
                    if d.get("docKind") == DOC_KIND_SECTOR and d.get("board")}
+    n_ok_leaders, n_ok_sector_docs = len(done), len(done_boards)
+    # 非 force 重跑的重投面 = 未投喂档 + 零 usage 的 degraded 档（请求未送达的纯传输失败）；
+    # 有 usage 的 degraded 档已计费，不当晚重投——并入跳过集合，归次晨龙虎榜补齐链
+    skipped_used_degraded = 0
+    if not force:
+        for d in col.find({"tradingDate": date, "status": "degraded"},
+                          {"code": 1, "board": 1, "docKind": 1, "usage": 1}):
+            if _usage_tokens(d.get("usage")) <= 0:
+                continue
+            skipped_used_degraded += 1
+            if d.get("docKind") == DOC_KIND_SECTOR and d.get("board"):
+                done_boards.add(str(d["board"]))
+            elif d.get("code"):
+                done.add(str(d["code"]))
     # v17：板块判答预载（库读兜底：重跑/板块 doc 已 ok 场景构建时即可注入；同轮新跑
     # 板块 doc 尚未标注，由下方标注循环先板块后个股在标注前注入，预登记 v17 §2.4-1）
     sector_answers_by_board: dict[str, dict] = {}
@@ -1978,6 +1992,7 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             "sectorDocs": len(sector_todo_boards),
             "excludedNotTheme": len(excluded), "excludedBoards": excluded_boards,
             "alreadyLabeled": len(already),
+            "skippedUsedDegraded": skipped_used_degraded,
             "questionSetVersion": QUESTION_SET_VERSION_THEME_LEADER,
             "questionSetHash": QUESTION_SET_HASH_THEME_LEADER,
             "baselineMeta": baseline_meta,
@@ -1998,7 +2013,11 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         return plan
     if not built_all:
         rec = reconcile_superseded_leaders(db, date, rows_full)
-        print(f"{date} 无需投喂（{len(done)} 只龙头 + {len(done_boards)} 板块 doc 已 status=ok，幂等跳过）")
+        used_degraded_note = (
+            f"；另有 {skipped_used_degraded} 档有 usage 的 degraded 不重投，归次晨龙虎榜补齐链"
+            if skipped_used_degraded else "")
+        print(f"{date} 无需投喂（{n_ok_leaders} 只龙头 + {n_ok_sector_docs} 板块 doc "
+              f"已 status=ok，幂等跳过）{used_degraded_note}")
         return {**plan, "labeled": 0, "reconcile": rec}
     if not confirm_budget:
         raise SystemExit(
@@ -2006,7 +2025,7 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             f"（{date}；{len(todo)} 龙头 doc + {len(sector_todo_boards)} 板块 doc，v12 拆题包络），"
             f"估算 ≤{tokens} tokens（叙事 {plan['charsTotal']} 字，上界口径）。"
             f"确认预算请加 --confirm-budget；先看文本用 --dry-run。")
-    n_ok = n_used = transport_fails = 0
+    n_ok = n_used = n_degraded_zero_usage = transport_fails = 0
     for i, b in enumerate(built_all, 1):
         if b["docKind"] == DOC_KIND_LEADER:
             # v17：标注前先剔除构建期预载注入的判定行、再按本轮缓存重注（review m1：
@@ -2027,6 +2046,7 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                               sample_origin=sample_origin)
         n_ok += 1 if ok else 0
         n_used += used
+        n_degraded_zero_usage += 1 if (not ok and used == 0) else 0
         if b["docKind"] == DOC_KIND_SECTOR:
             sb = str(b["rows"][0]["board"])
             if ok:
@@ -2051,14 +2071,20 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             rec = reconcile_superseded_leaders(db, date, rows_full)
             return {**plan, "labeled": i, "ok": n_ok, "degraded": i - n_ok,
                     "tokensUsed": n_used, "aborted": "channel_unreachable",
+                    "degradedZeroUsage": n_degraded_zero_usage,
                     "reconcile": rec,
                     "remaining": len(built_all) - i,
                     "error": {"code": "jev_channel_unreachable",
                               "message": f"连续 {transport_fails} 次调用零 usage 失败，已中止；"
-                                         "检查 jev 通道（JEV_TYPESAFE_PROXY 代理/CF 令牌）后 --force 重跑"}}
+                                         "检查 jev 通道（JEV_TYPESAFE_PROXY 代理/CF 令牌）后重跑"
+                                         "（不带 --force：只补未投喂成功的档）"}}
     rec = reconcile_superseded_leaders(db, date, rows_full)
+    # degradedZeroUsage：零 usage 的 degraded 档数（请求未送达的纯传输失败）——调度侧据此判定
+    # 当日是否收口、是否限次重试补齐；非强制重跑只重投零 usage 的 degraded 档与未投喂档，
+    # 有 usage 的 degraded 档不当晚重投（已计费），归次晨龙虎榜补齐链
     return {**plan, "labeled": len(built_all), "ok": n_ok,
-            "degraded": len(built_all) - n_ok, "tokensUsed": n_used, "reconcile": rec}
+            "degraded": len(built_all) - n_ok, "tokensUsed": n_used,
+            "degradedZeroUsage": n_degraded_zero_usage, "reconcile": rec}
 
 
 def main() -> None:

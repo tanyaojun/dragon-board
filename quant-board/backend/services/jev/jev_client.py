@@ -16,10 +16,14 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import os
+import ssl
 import time
 import urllib.error
 import urllib.request
+
+logger = logging.getLogger(__name__)
 
 
 # CF 账户 ID 单一来源（2026-10-05 M2：此前字面量散落 4 处；仍可用 JEV_CF_ACCOUNT 覆盖）
@@ -34,6 +38,11 @@ DEFAULT_ACCOUNT_ID = "921cf15176f84c90ea49865334af32c6"
 # 全部失败仍返回最后一次 failure envelope（fail-visible，绝不伪造成功）。
 # 尝试次数 = len(JEV_RETRY_DELAYS) + 1（首试 + 4 段退避，共 5 次）。
 JEV_RETRY_DELAYS: tuple[float, ...] = (2.0, 5.0, 15.0, 30.0)
+
+# 建连期 TLS EOF（对端在握手阶段关闭连接）的档内重连：此时请求尚未写出——不消耗 token、亚秒即败，
+# 重连不占上列退避档的尝试次数。链路整体不可用时仍由退避档与调用方的通道中止兜底。
+JEV_CONNECT_TRIES = 4
+JEV_CONNECT_RETRY_DELAY = 0.5
 
 
 def _envelope_completed(envelope: dict) -> bool:
@@ -50,6 +59,27 @@ def _envelope_completed(envelope: dict) -> bool:
 _CF_OPENER = urllib.request.build_opener()
 
 
+def _is_connect_eof(exc: BaseException) -> bool:
+    """握手阶段 EOF。urllib 只把 request() 内（建连/隧道/握手/写请求）的 OSError 包成 URLError；
+    实践中 SSLEOFError 来自握手阶段对端关闭连接，此时请求尚未写出；请求完整写出后的失败
+    发生在读响应阶段、异常原样抛出（不包成 URLError）——故 URLError(SSLEOFError) 时重连
+    不会重复提交。"""
+    return isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, ssl.SSLEOFError)
+
+
+def _open_with_connect_retry(opener, req, timeout):
+    """opener.open；握手阶段 EOF 档内重连（至多 JEV_CONNECT_TRIES 次建连），其余异常原样抛出。"""
+    for attempt in range(1, JEV_CONNECT_TRIES + 1):
+        try:
+            return opener.open(req, timeout=timeout)
+        except urllib.error.URLError as exc:
+            if attempt == JEV_CONNECT_TRIES or not _is_connect_eof(exc):
+                raise
+            logger.warning("jev 通道 TLS 握手中断，档内重连（第 %d/%d 次）",
+                           attempt, JEV_CONNECT_TRIES - 1)
+            time.sleep(JEV_CONNECT_RETRY_DELAY)
+
+
 def _call_primary(account_id: str, api_token: str, state: dict, questions: dict,
                   model: str = "typesafe/jev", timeout: int = 60) -> tuple[dict, int]:
     """单次 CF ai/run 调用；网络层/非法响应体不拋异常，返回 failure envelope（fail-visible）。"""
@@ -60,7 +90,7 @@ def _call_primary(account_id: str, api_token: str, state: dict, questions: dict,
     req.add_header("Content-Type", "application/json")
     t0 = time.time()
     try:
-        with _CF_OPENER.open(req, timeout=timeout) as r:
+        with _open_with_connect_retry(_CF_OPENER, req, timeout) as r:
             return json.loads(r.read()), int((time.time() - t0) * 1000)
     except urllib.error.HTTPError as e:
         try:
@@ -118,7 +148,7 @@ def _call_typesafe_primary(api_token: str, state, questions: dict,
               if proxy else urllib.request.build_opener())
     t0 = time.time()
     try:
-        with opener.open(req, timeout=timeout) as r:
+        with _open_with_connect_retry(opener, req, timeout) as r:
             return _typesafe_to_envelope(json.loads(r.read())), int((time.time() - t0) * 1000)
     except urllib.error.HTTPError as e:
         try:

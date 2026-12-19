@@ -7,7 +7,7 @@
 锁定口径：
 1. `--dry-run` 零调用、零写入，但要打印"将来真下发的文本"；
 2. 无 `--confirm-budget` 的实跑必须被预算护栏挡住（SystemExit）；
-3. 幂等：当日 `status=ok` 的龙头再次运行时跳过（不重复烧 token）；
+3. 幂等：当日 `status=ok` 的龙头再次运行时跳过（不重复烧 token），有 usage 的 degraded 档同样跳过（不当晚重投，归次晨龙虎榜补齐链）；
 4. **禁止 look-ahead 泄漏**：结构基线样本窗口以当日为右边界（可含"前一日龙头→今日结局"），
    但绝不包含当日龙头的次日结局（当日 outcome 未知）；
 5. THS 池缺失 → fail-visible 返回，不静默空跑。
@@ -284,8 +284,70 @@ def test_degraded_call_is_recorded_not_swallowed(env, monkeypatch):
     out = L.run("2026-10-19", confirm_budget=True)
     doc = db[L.COLLECTION].docs["2026-10-19:603278"]
     assert out["ok"] == 2 and out["degraded"] == 2
+    assert out["degradedZeroUsage"] == 2, "零 usage 的 degraded 档计入（调度重试门控依据）"
     assert doc["status"] == "degraded"
     assert doc["leaderNextdayContinue"] is None and doc["responseRaw"] is not None
+
+
+def test_degraded_with_usage_not_counted_as_zero_usage(env, monkeypatch):
+    """有 usage 的 degraded（模型答了但缺题）不计入 degradedZeroUsage：重投同样耗 token，
+    不触发当晚限次重试。"""
+    import itertools
+    calls, db = env
+    partial = {"result": {"state": "Completed", "result": {
+        "model": "jev-test",
+        "answers": {k: v for k, v in ENVELOPE["result"]["result"]["answers"].items()
+                    if k in L.SECTOR_QUESTIONS},
+        "usage": {"total_tokens": 900}}}, "success": True}
+    seq = itertools.chain(itertools.repeat((ENVELOPE, 12), 2), itertools.repeat((partial, 8)))
+    monkeypatch.setattr(L, "_dispatch_jev", lambda n, q: next(seq))
+    out = L.run("2026-10-19", confirm_budget=True)
+    assert out["ok"] == 2 and out["degraded"] == 2
+    assert out["degradedZeroUsage"] == 0 and out["tokensUsed"] == 2 * 900 + 2 * 1234
+    assert db[L.COLLECTION].docs["2026-10-19:603278"]["errorCode"] == "partial_answers"
+
+
+def test_rerun_refeeds_only_zero_usage_degraded(env, monkeypatch, capsys):
+    """非强制重跑只重投零 usage 的 degraded 档与未投喂档；有 usage 的 degraded 档
+    （已计费）并入跳过集合不当晚重投，归次晨龙虎榜补齐链。"""
+    import itertools
+    _calls, db = env
+    used_degraded = {"result": {"state": "Completed", "result": {
+        "model": "jev-test",
+        "answers": {k: v for k, v in ENVELOPE["result"]["result"]["answers"].items()
+                    if k in L.SECTOR_QUESTIONS},
+        "usage": {"total_tokens": 900}}}, "success": True}
+    zero_usage_degraded = {"result": {"state": "Completed", "result": {"answers": {}}}}
+    seq = itertools.chain(
+        [(ENVELOPE, 12), (ENVELOPE, 12), (used_degraded, 8), (zero_usage_degraded, 5)],
+        itertools.repeat((ENVELOPE, 12)))
+    dispatches: list = []
+
+    def counting_dispatch(n, q):
+        dispatches.append((n, q))
+        return next(seq)
+
+    monkeypatch.setattr(L, "_dispatch_jev", counting_dispatch)
+    out1 = L.run("2026-10-19", confirm_budget=True)
+    assert out1["ok"] == 2 and out1["degraded"] == 2
+    assert out1["degradedZeroUsage"] == 1, "仅零 usage 的 603188 计入重试门控"
+    col = db[L.COLLECTION]
+    assert col.docs["2026-10-19:603278"]["status"] == "degraded"
+    assert col.docs["2026-10-19:603278"]["usage"] == {"total_tokens": 900}
+    computed_at = col.docs["2026-10-19:603278"]["computedAt"]
+    # 第二次（非 force）：只重投零 usage 的 603188，有 usage 的 603278 不重投
+    dispatches.clear()
+    out2 = L.run("2026-10-19", confirm_budget=True)
+    assert len(dispatches) == 1 and out2["labeled"] == 1
+    assert out2["skippedUsedDegraded"] == 1
+    assert col.docs["2026-10-19:603278"]["computedAt"] == computed_at, "有 usage 的 degraded 档不重投"
+    assert col.docs["2026-10-19:603278"]["usage"] == {"total_tokens": 900}
+    assert col.docs["2026-10-19:603188"]["status"] == "ok"
+    # 第三次：零 usage 档已补齐，全部收口零调用
+    dispatches.clear()
+    out3 = L.run("2026-10-19", confirm_budget=True)
+    assert dispatches == [] and out3["labeled"] == 0 and out3["skippedUsedDegraded"] == 1
+    assert "另有 1 档有 usage 的 degraded 不重投，归次晨龙虎榜补齐链" in capsys.readouterr().out
 
 
 def test_baseline_window_excludes_current_day(monkeypatch):
@@ -920,6 +982,7 @@ def test_channel_unreachable_aborts_early_not_all_calls(env, monkeypatch):
     assert out["ok"] == 0 and out["aborted"] == "channel_unreachable"
     assert out["error"]["code"] == "jev_channel_unreachable"
     assert out["remaining"] == 2 and out["tokensUsed"] == 0, "v12 拆题：4 次中中止于第 2 次"
+    assert out["degradedZeroUsage"] == 2
 
 
 def test_single_transient_failure_does_not_abort(env, monkeypatch):
@@ -935,6 +998,7 @@ def test_single_transient_failure_does_not_abort(env, monkeypatch):
     monkeypatch.setattr(L, "_dispatch_jev", fake_dispatch)
     out = L.run("2026-10-19", confirm_budget=True)
     assert out.get("aborted") is None and out["ok"] == 3 and out["degraded"] == 1
+    assert out["degradedZeroUsage"] == 1
     assert len(calls) == 4, "v12 拆题：单次抖动不中止，其余 3 次照常成功"
 
 
