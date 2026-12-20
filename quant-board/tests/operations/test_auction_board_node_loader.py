@@ -84,10 +84,7 @@ def _prev_nodes_doc():
 
 @pytest.fixture
 def patch_heavy(monkeypatch):
-    """重依赖 monkeypatch：板块宇宙/试盘行/晋级池/家数史。本文件以 fake 库走
-    legacy 成员装配分支，主数据模式显式钉 legacy（断言不随运行环境漂移）。"""
-    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
-                        lambda settings=None: False)
+    """重依赖 monkeypatch：板块宇宙/试盘行/晋级池/家数史。"""
     monkeypatch.setattr("backend.services.jev.jiuyan_board.board_index",
                         lambda db, **kw: (
                             {"600002": "算力", "600100": "算力",
