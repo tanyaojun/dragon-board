@@ -54,6 +54,22 @@ def _pool_boards(wzs_doc: dict[str, Any] | None) -> set[tuple[str, str]]:
 _BAR_OFFSET = 250
 
 
+def _state_board_key(db: Any, board: str, sector_id: Any = None) -> str:
+    """状态机续态键的板块段：master 模式=link_key（行挂实体 ID 且实体在役 → 按 ID；
+    ID 指向退役/未知实体或未挂 ID → 按当前别名表解析取在役实体，再退归一名等值），
+    分组名漂移不再劈开同一板块的状态机；legacy=板块名原值（行为逐字不变）。"""
+    from backend.services.theme.sector_master.mode import master_mode
+    if master_mode():
+        from backend.services.theme.sector_master.resolver import link_key, registry
+        sid = str(sector_id or "").strip()
+        if sid:
+            entity = (registry(db).get("entities") or {}).get(sid)
+            if entity is not None and entity.get("status") == "active":
+                return f"id:{sid}"
+        return link_key(board, None, db) or str(board)
+    return str(board)
+
+
 def _gain10_new_high_codes(db: Any, date: str,
                            leader_rows: list[dict]) -> set[str]:
     """Q2=A：龙一 10 日涨幅创近 20 日新高的 code 集合（缺日线如实不算）。"""
@@ -82,20 +98,49 @@ def _gain10_new_high_codes(db: Any, date: str,
 
 def _reconcile_with_labels(db: Any, date: str,
                            leader_rows: list[dict]) -> list[str]:
-    """Q7:A 双轨对账：重算龙一行 vs 台账行结构事实（漂移披露不覆盖）。"""
+    """Q7:A 双轨对账：重算龙一行 vs 台账行结构事实（漂移披露不覆盖）。
+
+    对账键：legacy=(板块名, 轨) 名字等值；master=续态键（行挂实体 ID 优先、按名
+    解析退归一名，分组名≠标准名的板块不再被当「台账未覆盖」跳过），gap 文案板块
+    名=重算行名（master=实体标准名）。"""
+    from backend.services.theme.sector_master.mode import master_mode
     gaps: list[str] = []
     docs = list(db["hotlist_jev_theme_leader_labels"].find(
         {"tradingDate": date, "status": "ok", "leaderSuperseded": {"$ne": True}},
-        {"board": 1, "code": 1, "name": 1, "segmentRows": 1, "structure": 1}))
-    label_by_key: dict[tuple[str, str], dict] = {}
-    for d in docs:
+        {"board": 1, "code": 1, "name": 1, "segmentRows": 1, "structure": 1,
+         "sectorId": 1}))
+
+    def _doc_seg(d: dict) -> str:
         seg = None
         for sr in d.get("segmentRows") or []:
             if sr.get("code") == d.get("code"):
                 seg = sr.get("segment")
                 break
-        seg = seg or "legacy"
-        label_by_key[(str(d.get("board")), str(seg))] = d
+        return seg or "legacy"
+
+    if master_mode():
+        from backend.services.theme.sector_master.resolver import link_key
+
+        def _row_key(board: str, sid: Any) -> str:
+            return link_key(board, sid, db) or board
+
+        label_by_key: dict[tuple[str, str], dict] = {}
+        for d in docs:
+            label_by_key[(_row_key(str(d.get("board")), d.get("sectorId")),
+                          _doc_seg(d))] = d
+        for r in leader_rows:
+            key = (_row_key(str(r.get("board")), r.get("sectorId")),
+                   str(r.get("segment") or "main"))
+            lab = label_by_key.get(key)
+            if lab is None:
+                continue   # 台账未覆盖该板块/轨（回填样本/门拦截），非漂移
+            if str(lab.get("code")) != str(r.get("code")):
+                gaps.append(f"{date} {r.get('board')}({key[1]}): 重算龙一 {r.get('code')} "
+                            f"vs 台账 {lab.get('code')}（漂移披露，不覆盖）")
+        return gaps
+    label_by_key = {}
+    for d in docs:
+        label_by_key[(str(d.get("board")), _doc_seg(d))] = d
     for r in leader_rows:
         key = (str(r.get("board")), str(r.get("segment") or "main"))
         lab = label_by_key.get(key)
@@ -158,20 +203,31 @@ def collect_day_inputs(db: Any, date: str, dataset_id: str,
 def build_and_save_theme_cycle(db: Any, dates: list[str],
                                dataset_id: str = "dragonboard_live",
                                *, force: bool = False) -> dict[str, Any]:
-    """升序重放 dates 并落库（幂等 upsert，每板块×轨每日一文档）。
+    """升序重放 dates 并落库（幂等 upsert，每来源板块名×轨每日一文档）。
 
     重放起点状态取库中 dates[0] 前一交易日已落库态（断点续跑）；无 → None
-    （首见定态，Q1=B）。返回汇总。"""
-    # 续跑：读首日前一日的库态作为重放起点
+    （首见定态，Q1=B）。master 模式当日 universe 先按续态键归并（同实体多来源名
+    一组，每实体×轨每日只步进一次），组内各来源名各出一份同状态文档；legacy 每
+    名自成一组（行为逐字不变）。返回汇总。"""
+    from backend.services.theme.sector_master.mode import master_mode
+    master = master_mode()
+    registry_error = None
+    if master:
+        # 注册表读失败：名字解析不可用，续态键退名字等值；原因随档披露，不阻断落档
+        from backend.services.theme.sector_master import resolver
+        registry_error = resolver.registry(db).get("reason")
+    # 续跑：读首日前一日的库态作为重放起点（master 模式板块段换续态键，见 _state_board_key）
     pre_states: dict[tuple[str, str], dict] = {}
     if dates:
         prev_dates = trading_dates_before(db, dates[0], 1, dataset_id)
         if prev_dates:
             for d in db[COLLECTION].find({"tradingDate": prev_dates[0]},
                                          {"board": 1, "segment": 1, "state": 1,
-                                          "windowOpenedOn": 1, "terminatedOn": 1,
-                                          "cycleRound": 1}):
-                pre_states[(str(d["board"]), str(d.get("segment") or "main"))] = d
+                                          "sectorId": 1, "windowOpenedOn": 1,
+                                          "terminatedOn": 1, "cycleRound": 1}):
+                b = str(d["board"])
+                pre_states[(_state_board_key(db, b, d.get("sectorId")) if master else b,
+                            str(d.get("segment") or "main"))] = d
 
     inputs = [collect_day_inputs(db, d, dataset_id) for d in dates]
 
@@ -204,13 +260,37 @@ def build_and_save_theme_cycle(db: Any, dates: list[str],
         universe = (set(inp["nodes"])
                     | {b for (b, _s) in ld_by_key}
                     | {b for (b, _s) in ev_by_key})
+        # 当日 universe 按续态键归并（master=同实体多来源名一组；legacy=名字等值，
+        # 每名自成一组），每个 (续态键, 轨) 当日只步进一次
+        groups: dict[str, list[str]] = {}
         for board in sorted(universe):
-            for segment in sorted({s for (b, s) in ev_by_key if b == board}
-                                  | {s for (b, s) in ld_by_key if b == board}
-                                  or {"main"}):
-                key = (board, segment)
-                ld = ld_by_key.get(key)
-                in_pool = key in pool
+            sector_id = None
+            if master:
+                from backend.services.theme.sector_master import resolver
+                _hit = resolver.resolve_sector(board, db)
+                sector_id = (_hit or {}).get("sectorId")
+            state_board = _state_board_key(db, board, sector_id) if master else board
+            groups.setdefault(state_board, []).append(board)
+        for state_board in sorted(groups):
+            names = groups[state_board]   # sorted(universe) 迭代序=名字升序
+            sector_id = (state_board[3:]
+                         if master and state_board.startswith("id:") else None)
+            segs: set[str] = set()
+            for b in names:
+                segs |= {s for (n, s) in ev_by_key if n == b}
+                segs |= {s for (n, s) in ld_by_key if n == b}
+            for segment in sorted(segs or {"main"}):
+                key = (state_board, segment)
+                # 组内当日原料按原始名取数后归并（原料键=名字等值；key=跨日续态键）
+                node_vals = {b: inp["nodes"][b] for b in names if b in inp["nodes"]}
+                distinct_nodes = list(dict.fromkeys(node_vals.values()))
+                node = distinct_nodes[0] if len(distinct_nodes) == 1 else None
+                merged_events: list[str] = []
+                for b in names:
+                    merged_events.extend(ev_by_key.get((b, segment)) or [])
+                ld = next((ld_by_key[(b, segment)] for b in names
+                           if (b, segment) in ld_by_key), None)
+                in_pool = any((b, segment) in pool for b in names)
                 opened_on = windows.get(key)
                 # Q4:A：窗满=断板开窗后交易日差 ≥3（k≥3 出池当日记窗满）；
                 # 不以池在位判窗满（池含任意断板股，热门板块池永非空）
@@ -218,8 +298,8 @@ def build_and_save_theme_cycle(db: Any, dates: list[str],
                                and opened_on not in recent_days)
                 window_open = opened_on is not None
                 new_state, transition = step_day(
-                    states.get(key), node=inp["nodes"].get(board),
-                    event_types=ev_by_key.get(key) or [],
+                    states.get(key), node=node,
+                    event_types=merged_events,
                     leader_broken=bool(ld) and ld.get("leaderSealedToday") is False,
                     leader_advanced=bool(ld) and ld.get("leaderSealedToday") is True
                     and isinstance(ld.get("streak"), int) and ld["streak"] >= 2,
@@ -238,28 +318,43 @@ def build_and_save_theme_cycle(db: Any, dates: list[str],
                         and transition.get("trigger") == "cycle_restart":
                     rounds[key] = rounds.get(key, 0) + 1
                 states[key] = new_state
-                doc = {"_id": f"{day}:{board}:{segment}",
-                       "tradingDate": day, "board": board, "segment": segment,
-                       "state": new_state,
-                       "stateCn": STATE_LABELS_CN.get(new_state, new_state),
-                       "prev": transition["from"] if transition else new_state,
-                       "migrated": transition is not None,
-                       "transition": transition,
-                       "evidence": {"node": inp["nodes"].get(board),
-                                    "events": ev_by_key.get(key) or [],
-                                    "leaderSealedToday": (ld or {}).get("leaderSealedToday"),
-                                    "streak": (ld or {}).get("streak"),
-                                    "gain10NewHigh": bool(ld and ld.get("gain10NewHigh")) or None,
-                                    "inPool": in_pool or None,
-                                    "windowFull": window_full or None},
-                       "windowOpenedOn": windows.get(key)
-                           if new_state != "terminal" else None,
-                       "terminatedOn": terminated.get(key),
-                       "cycleRound": rounds.get(key, 0),
-                       "cycleReconcileGaps": inp["reconcile_gaps"] or None,
-                       "generatedAt": datetime.now(timezone.utc).isoformat()}
-                db[COLLECTION].replace_one({"_id": doc["_id"]}, doc, upsert=True)
-                summary["rows"] += 1
+                evidence = {"node": node,
+                            "events": merged_events,
+                            "leaderSealedToday": (ld or {}).get("leaderSealedToday"),
+                            "streak": (ld or {}).get("streak"),
+                            "gain10NewHigh": bool(ld and ld.get("gain10NewHigh")) or None,
+                            "inPool": in_pool or None,
+                            "windowFull": window_full or None}
+                if master and len(node_vals) >= 2:
+                    # 组内 ≥2 个名字有节点行：逐名节点值随档披露（冲突=不可判的原料事实）
+                    evidence["sourceNodes"] = dict(node_vals)
+                window_opened_on = (windows.get(key)
+                                    if new_state != "terminal" else None)
+                terminated_on = terminated.get(key)
+                cycle_round = rounds.get(key, 0)
+                generated_at = datetime.now(timezone.utc).isoformat()
+                for b in names:
+                    doc = {"_id": f"{day}:{b}:{segment}",
+                           "tradingDate": day, "board": b, "segment": segment,
+                           "state": new_state,
+                           "stateCn": STATE_LABELS_CN.get(new_state, new_state),
+                           "prev": transition["from"] if transition else new_state,
+                           "migrated": transition is not None,
+                           "transition": transition,
+                           "evidence": dict(evidence),
+                           "windowOpenedOn": window_opened_on,
+                           "terminatedOn": terminated_on,
+                           "cycleRound": cycle_round,
+                           "cycleReconcileGaps": inp["reconcile_gaps"] or None,
+                           "generatedAt": generated_at}
+                    if master:
+                        doc["sectorId"] = sector_id or None
+                        if registry_error:
+                            doc["masterRegistryError"] = str(registry_error)
+                        if len(names) >= 2:
+                            doc["sourceNames"] = list(names)
+                    db[COLLECTION].replace_one({"_id": doc["_id"]}, doc, upsert=True)
+                    summary["rows"] += 1
                 if transition:
                     summary["migrated"] += 1
         if inp["reconcile_gaps"]:

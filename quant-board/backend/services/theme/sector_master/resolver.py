@@ -82,6 +82,20 @@ def resolve_sector(name: object, db: Any) -> dict | None:
             "policy": str((entity.get("membership") or {}).get("policy") or "")}
 
 
+def link_key(board: object, sector_id: object = None, db: Any = None) -> str | None:
+    """跨档关联键：已挂实体 ID 的行按 ID；未挂 ID 的行（切换前档）按当前别名表把
+    板块名解析成实体 ID；解析失败的名字退回归一名精确等值键（不猜）。空名返回 None。
+    """
+    sid = str(sector_id or "").strip()
+    if sid:
+        return f"id:{sid}"
+    hit = resolve_sector(board, db) if db is not None else None
+    if hit is not None:
+        return f"id:{hit['sectorId']}"
+    norm = rules.normalize_name(board)
+    return f"name:{norm}" if norm else None
+
+
 def snapshot_for(date: str, db: Any, *, today: str | None = None,
                  allow_lazy: bool = True) -> dict | None:
     """date 的板块日成员快照（当日 08:50 档口径，历史重放不取未来）。

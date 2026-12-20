@@ -34,6 +34,7 @@ from backend.analysis.hotlist.sector_nodes_auction import (
 )
 from backend.core.limit_rules import is_limit_up_pct
 from backend.operations.auction_market_snapshot import load_auction_snapshot
+from backend.operations.sector_series_basis import series_basis
 
 COLLECTION = "hotlist_jev_auction_sector_nodes"
 
@@ -102,8 +103,9 @@ def load_auction_board_inputs(db: Any, date: str, *,
     master 模式档级 meta 另带：membershipBasis=sector_master、universeN
     （成员宇宙=主数据快照全成员计数）、membershipSnapshotDate（成员宇宙
     所依据的快照日；全无快照为 None）、prevRowsUnresolved（T-1 档未解析名）、
-    masterStale=当日档缺回落 ≤date 最新旧档的披露（boardMeta.stale 同真）、
-    masterUnavailable（≤date 全无快照/注册表读失败原因，整档降级）。
+    trialRowsUnresolved（试盘行集未解析名）、rowsetSources（行集各来源入集
+    计数）、masterStale=当日档缺回落 ≤date 最新旧档的披露（boardMeta.stale
+    同真）、masterUnavailable（≤date 全无快照/注册表读失败原因，整档降级）。
     snap_rows 给定（含空 dict）→ 直接用作全市场行情行（撮合后行情注入位），
     不再读 market_quotes_auction；None → 现行竞价快照路径。
     """
@@ -419,12 +421,20 @@ def settle_auction_sector_nodes(db: Any, date: str) -> dict[str, Any]:
            "frozenAt": now.isoformat(timespec="seconds"),
            "rows": rows, "meta": {**meta, "unknownN": n_unknown}}
     if meta.get("membershipBasis") == "sector_master":
-        # 实体关联键：行级 sectorId（冻结行键集之外的新增键，既有行键不变）+ 档级版本
+        # 实体关联键：行级 sectorId/masterBasis（冻结行键集之外的新增键，既有行键
+        # 不变；masterBasis=该行读数按主数据成员宇宙计算，行板块解析到实体才 True）
+        # + 档级版本、未解析名（T-1 行 ∪ 试盘行集）与家数序列跨基准披露（竞价档
+        # n1/countSeries 尾段取自 T-1 收盘节点档，切换后窗口内跨两种成员基准）
         from backend.services.theme.sector_master import resolver
         out["masterVersion"] = resolver.registry(db).get("version")
+        unresolved: set[str] = set(meta.get("prevRowsUnresolved") or [])
+        unresolved.update(meta.get("trialRowsUnresolved") or [])
         for r in rows:
-            r["sectorId"] = (resolver.resolve_sector(str(r.get("board") or ""), db)
-                             or {}).get("sectorId")
+            hit = resolver.resolve_sector(str(r.get("board") or ""), db)
+            r["sectorId"] = (hit or {}).get("sectorId")
+            r["masterBasis"] = hit is not None
+        out["unresolvedNames"] = sorted(unresolved)
+        out["seriesBasis"] = series_basis(db, date, basis="sector_master")
     return out
 
 

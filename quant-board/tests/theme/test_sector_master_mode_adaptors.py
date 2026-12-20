@@ -200,6 +200,8 @@ def test_static_members_master_shape_and_unresolved():
 
 def test_jiuyan_board_index_flips_with_mode(monkeypatch):
     from backend.services.jev import jiuyan_board
+    # legacy 段显式钉 legacy（.env.local 可把缺省切到 master，不钉随环境红绿不一）
+    monkeypatch.setattr(mode, "master_mode", lambda settings=None: False)
     db = _master_db()
     idx, meta = jiuyan_board.board_index(db, "2026-12-18", allow_lazy=False)
     assert idx == {}   # legacy：产业镜像集合无数据 → 空索引
@@ -211,6 +213,8 @@ def test_jiuyan_board_index_flips_with_mode(monkeypatch):
 
 def test_root_alias_map_flips_with_mode(monkeypatch):
     from backend.services.jev import jiuyan_industry_root
+    # legacy 段显式钉 legacy（.env.local 可把缺省切到 master，不钉随环境红绿不一）
+    monkeypatch.setattr(mode, "master_mode", lambda settings=None: False)
     db = FakeDB()   # legacy：种子回落（无库内覆盖行）
     legacy = jiuyan_industry_root.root_alias_map(db)
     assert "康宁概念" in legacy        # 种子仍在
@@ -616,8 +620,8 @@ def test_auction_inputs_master_rowset_includes_trial_attribution(monkeypatch):
 
 
 def test_auction_settle_master_row_sector_id_outside_frozen_keys(monkeypatch):
-    """master 结算：行级 sectorId 是冻结行键集之外的新增键，既有行键不变；
-    档级带 membershipBasis 与 masterVersion。"""
+    """master 结算：行级 sectorId/masterBasis 是冻结行键集之外的新增键，既有行键不变；
+    档级带 membershipBasis、masterVersion、unresolvedNames、seriesBasis。"""
     from backend.operations import auction_sector_nodes as asn
     db = _auction_master_env(monkeypatch)
     doc = asn.settle_auction_sector_nodes(db, "2026-12-18")
@@ -626,12 +630,142 @@ def test_auction_settle_master_row_sector_id_outside_frozen_keys(monkeypatch):
     for r in doc["rows"]:
         assert set(asn._SETTLE_ROW_KEYS) <= set(r)
         assert r["sectorId"] is not None
+        assert r["masterBasis"] is True   # 行板块解析到实体 = 读数按主数据成员宇宙
     # 行集=T-1 标准名（试盘行为空）：只出存储芯片一行
     assert [r["board"] for r in doc["rows"]] == ["存储芯片"]
     assert doc["rows"][0]["sectorId"] == "sm-0001"
+    # 全部行解析到实体、试盘行为空 → 档级未解析名为空集
+    assert doc["unresolvedNames"] == []
+    # 归档基准披露：结构四键（masterDocDays/mixed 按库内实档计数，此处只钉形状）
+    assert set(doc["seriesBasis"]) == {"basis", "windowDays", "masterDocDays", "mixed"}
+    assert doc["seriesBasis"]["basis"] == "sector_master"
+    assert doc["seriesBasis"]["windowDays"] == 21
     # 成员宇宙按快照全成员：存储芯片 3 只成员、600001 竞价涨停 → n0a=1、promA=1
     # （600001 在昨日封板池）；光伏组件不在行集不出行（600004 的涨停不计入）
     inputs = asn.load_auction_board_inputs(db, "2026-12-18")
     rd = asn.auction_board_readings(inputs, "存储芯片")
     assert rd["memberN"] == 3 and rd["knownN"] == 1
     assert rd["n0a"] == 1 and rd["promA"] == 1
+
+
+class _FilterCol(FakeCol):
+    """find 按等值/$lt/$ne 过滤的假集合（series_basis 档数计数须真过滤）。"""
+
+    def find(self, q=None, proj=None):
+        return [dict(d) for d in self.docs if self._match(d, q)]
+
+
+def test_auction_settle_series_basis_counts_master_docs(monkeypatch):
+    """归档基准披露按实档计数：窗口内 membershipBasis=sector_master 的收盘节点档
+    2 档 → masterDocDays=2、mixed=True（不足 21，序列仍跨两种成员基准）；读失败
+    → masterDocDays=None、mixed=None（不伪 0）。"""
+    from backend.operations import auction_sector_nodes as asn
+    db = _auction_master_env(monkeypatch)
+    db._cols["hotlist_jev_sector_nodes"] = _FilterCol([
+        {"_id": "2026-12-17:SECTOR_NODES", "tradingDate": "2026-12-17", "rows": [
+            {"board": "存储芯片", "node": "weakening", "count": 2,
+             "leader": {"code": "600001"}, "ladderShape": {"first": 1},
+             "countSeries": []}]},
+        {"_id": "2026-12-15:SECTOR_NODES", "tradingDate": "2026-12-15",
+         "membershipBasis": "sector_master", "rows": []},
+        {"_id": "2026-12-16:SECTOR_NODES", "tradingDate": "2026-12-16",
+         "membershipBasis": "sector_master", "rows": []},
+    ])
+    resolver.reset_sector_master_cache()
+    doc = asn.settle_auction_sector_nodes(db, "2026-12-18")
+    assert doc["seriesBasis"] == {"basis": "sector_master", "windowDays": 21,
+                                  "masterDocDays": 2, "mixed": True}
+
+    class _BoomCol:
+        """整表读取（归档档数计数）抛错；单档读取照常缺档，失败只落在计数一处。"""
+
+        def find(self, q=None, proj=None):
+            raise RuntimeError("db down")
+
+        def find_one(self, q=None, proj=None, **kw):
+            return None
+
+    db2 = _auction_master_env(monkeypatch)
+    db2._cols["hotlist_jev_sector_nodes"] = _BoomCol()
+    resolver.reset_sector_master_cache()
+    doc2 = asn.settle_auction_sector_nodes(db2, "2026-12-18")
+    assert doc2["seriesBasis"]["masterDocDays"] is None
+    assert doc2["seriesBasis"]["mixed"] is None
+
+
+def test_auction_settle_unresolved_names_union(monkeypatch):
+    """档级未解析名 = T-1 行未解析名 ∪ 试盘行集未解析名（去重排序）；未解析行
+    masterBasis=False 不伪装主数据口径。"""
+    from backend.operations import auction_sector_nodes as asn
+    import backend.operations.auction_trial_derive as atd
+    db = _auction_master_env(monkeypatch)
+    db._cols["hotlist_jev_sector_nodes"] = _FilterCol([
+        {"_id": "2026-12-17:SECTOR_NODES", "tradingDate": "2026-12-17", "rows": [
+            {"board": "旧名", "node": "weakening", "count": 1,   # 指向退役实体的别名
+             "sectorId": "sm-0004",
+             "leader": {"code": "600002"}, "ladderShape": {"first": 1},
+             "countSeries": []}]},
+        {"_id": "2026-12-15:SECTOR_NODES", "tradingDate": "2026-12-15",
+         "membershipBasis": "sector_master", "rows": []},
+    ])
+    resolver.reset_sector_master_cache()
+    monkeypatch.setattr(atd, "load_trial_rows",
+                        lambda db_, date: ({"600003": {"pct0925": 5.0}}, {"state": "ok"}))
+    monkeypatch.setattr("backend.services.jev.jiuyan_board.board_attribution",
+                        lambda db_, rows, date=None: {
+                            "600003": {"board": "全新分组", "boardBridge": ["光伏组件"]}})
+    doc = asn.settle_auction_sector_nodes(db, "2026-12-18")
+    row_by_board = {r["board"]: r for r in doc["rows"]}
+    # 「旧名」别名目标实体已退役 → 按名重解析仍失败：原名出行、不标主数据口径
+    assert row_by_board["旧名"]["masterBasis"] is False
+    assert row_by_board["旧名"]["sectorId"] is None
+    assert row_by_board["光伏组件"]["masterBasis"] is True
+    assert row_by_board["全新分组"]["masterBasis"] is False
+    assert doc["unresolvedNames"] == ["全新分组", "旧名"]
+
+
+def test_universe_master_rowset_sources_disclosure(monkeypatch):
+    """行集来源披露：prevRows=T-1 归一标准名数、trialBoard/trialBridge=试盘行两键
+    去重名数；试盘行未解析名单列披露；行集本身不变（并集原值）。"""
+    from backend.services.theme.sector_master import readers
+    db = _master_db()
+    prev_rows = {"存储芯片": {"board": "存储芯片", "sectorId": "sm-0001", "count": 2}}
+    attr = {"600003": {"board": "光伏组件", "boardBridge": ["存储芯片"]},
+            "600009": {"board": "全新分组"}}
+    out = readers.auction_board_universe_master(db, "2026-12-18", prev_rows, set(), attr)
+    assert out["meta"]["rowsetSources"] == {"prevRows": 1, "trialBoard": 2,
+                                            "trialBridge": 1}
+    assert out["boards"] == {"存储芯片", "光伏组件", "全新分组"}
+    assert out["meta"]["trialRowsUnresolved"] == ["全新分组"]
+    assert out["meta"]["prevRowsUnresolved"] == []
+    # 试盘行为空：trial 两键计数为 0（结构化在案，不缺席）
+    out2 = readers.auction_board_universe_master(db, "2026-12-18", prev_rows, set(), {})
+    assert out2["meta"]["rowsetSources"] == {"prevRows": 1, "trialBoard": 0,
+                                             "trialBridge": 0}
+    # 宇宙缺席（无快照）：整层降级，不落伪行集来源计数
+    db3 = _master_db()
+    db3._cols.pop(COLLECTION_SNAPSHOT)
+    out3 = readers.auction_board_universe_master(db3, "2026-12-18", prev_rows, set(), attr)
+    assert out3.get("universe_missing") and out3["meta"] == {}
+
+
+def test_universe_master_retired_sector_id_row_reresolved():
+    """T-1 行 sectorId 指向退役实体：按行板块名重解析取在役实体出行（行挂新
+    sectorId）；重解析不到按原名出行并计入未解析，不沿用退役实体名；旧档无 ID
+    行经别名补挂在役实体。"""
+    from backend.services.theme.sector_master import readers
+    db = _master_db()
+    prev_rows = {
+        # sectorId 指向退役实体 sm-0004，但名字「存储」是在役别名 → 重解析到 sm-0001
+        "存储": {"board": "存储", "sectorId": "sm-0004", "count": 2},
+        # 旧档无 ID：别名「组件」解析到 sm-0002
+        "组件": {"board": "组件", "count": 1},
+        # 别名目标实体已退役且名字解析不到：原名出行 + 未解析计数
+        "旧名": {"board": "旧名", "sectorId": "sm-0004", "count": 1},
+    }
+    out = readers.auction_board_universe_master(db, "2026-12-18", prev_rows, set(), {})
+    assert set(out["prev_rows"]) == {"存储芯片", "光伏组件", "旧名"}
+    assert out["prev_rows"]["存储芯片"]["sectorId"] == "sm-0001"
+    assert out["prev_rows"]["光伏组件"]["sectorId"] == "sm-0002"
+    assert out["prev_rows"]["旧名"]["sectorId"] is None
+    assert out["meta"]["prevRowsUnresolved"] == ["旧名"]

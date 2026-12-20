@@ -384,8 +384,10 @@ def board_count_history(db: Any, date: str, days: int = 5,
 
     深度/延续题判据要「板块家数扩张中/萎缩」，此前语料只有今日/昨日两点。
     复用 `day_leader_rows`（boardN 与结构行同一实现，不造第二套口径）；THS 池缺失的
-    日子整日跳过（如实留缺口，不插值）；板块名逐日未收录 = 该日无该板块（韭研分组
-    名逐日可变，只做精确匹配，不做近似拼接——fail-visible）。
+    日子整日跳过（如实留缺口，不插值）。序列键随模式：master = 实体标准名（同一
+    实体的多个分组名/别名并入一行，未解析分组保留原名），消费方必须按标准名取数；
+    legacy = 分组名逐日精确等值（板块名逐日未收录 = 该日无该板块，不做近似拼接
+    ——fail-visible）。
     """
     prev_dates = sorted({str(d["tradingDate"]) for d in db["jiuyan_action"].find(
         {"kind": "jiuyan_action", "tradingDate": {"$lt": date},

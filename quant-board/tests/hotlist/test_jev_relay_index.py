@@ -1499,8 +1499,11 @@ def test_leader_succession_reports_prev_leader_status(monkeypatch):
     assert "今日换龙头" in text and "旧龙头今日断板" in text
 
 
-def test_relay_structure_pseudo_board_never_becomes_mainline():
+def test_relay_structure_pseudo_board_never_becomes_mainline(monkeypatch):
     """韭研泛板块（其他/公告/新股）不得当主线：真题材优先且必披露剔除。"""
+    # 泛板块按名字名单判定的 legacy 口径（master 口径按实体类型判定，另有用例）
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
     boards = {
         _D2: {"其他": [{"code": "600701", "name": "杂A", "num": "2天2板", "time": "09:30"}],
                "半导体": [{"code": "600702", "name": "芯B", "num": "2天2板", "time": "09:31"}]},

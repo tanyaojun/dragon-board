@@ -91,6 +91,8 @@ from backend.operations.theme_leader_baseline import (
 from backend.operations.theme_leader_seal_stats import live_base_rate
 from backend.services.jev.jev_client import parse_jev_response
 from backend.services.jev.jev_sentiment_compute import _dispatch_jev
+from backend.services.theme.sector_master import resolver
+from backend.services.theme.sector_master.mode import master_mode
 
 # P1-1 改道（2026-11-07 用户裁决先调研，5 探针实证后定案）：jev 平台（jev-1.14.0）
 # answer schema 服务端锁死（{type,choice,confidence,probabilities}，题面硬性要求也吐不出
@@ -1575,6 +1577,17 @@ def _label_one(db, col, date: str, built: dict,
         # fail-visible）：家数序列缺席/周期缺席审计可观测，不占叙事字
         doc["boardHistoryState"] = built.get("boardHistoryState")
         doc["cycleState"] = built.get("cycleState")
+    if master_mode():
+        # 写入口归一：打标档成员=选股人群按板块分组（label_group 基准，非板块成分）；
+        # sectorId 供跨档按实体关联；档名未解析在该档自身记 unresolvedNames（逐档
+        # replace_one，无整日容器；历史档不改写）
+        doc["membershipBasis"] = "label_group"
+        doc["masterVersion"] = resolver.registry(db).get("version")
+        _rs = resolver.resolve_sector(str(doc.get("board") or ""), db)
+        doc["sectorId"] = _rs["sectorId"] if _rs is not None else None
+        doc["boardSystem"] = "jiuyan_action"
+        if _rs is None and doc.get("board"):
+            doc["unresolvedNames"] = [str(doc["board"])]
     doc.update({
         "ammoVersion": AMMO_VERSION_THEME_LEADER,
         # A（2026-11-11 用户裁决）：龙虎榜缺席结构化留痕（叙事整行缺席时审计/补齐链
@@ -1770,6 +1783,18 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     # S1（2026-10-24b）：近 5 日各板块封板家数序列，全日一算（逐日 day_leader_rows，
     # boardN 与结构行同源）；板块名逐日未收录/THS 池缺失日如实留缺口
     board_history = board_count_history(db, date, days=BOARD_HISTORY_DAYS, dataset_id=dataset_id)
+    if master_mode():
+        # 家数序列键域=实体标准名（day_leader_rows master 分支）；本链消费键=打标
+        # 分组名，解析到标准名取同一序列，未解析名按原名取（无键=如实缺口不伪 0）
+        _hist_alias: dict[str, list[tuple[str, int]]] = {}
+        for _b in {str(r.get("board") or "") for r in rows}:
+            if not _b or _b in board_history:
+                continue
+            _rs = resolver.resolve_sector(_b, db)
+            _series = board_history.get(_rs["name"]) if _rs is not None else None
+            if _series:
+                _hist_alias[_b] = _series
+        board_history = {**board_history, **_hist_alias}
     # v12 新原料（AMMO 2026-10-28a）：KPL 板块强度 + 直播播报（各一次取数全板块共用）
     # 涨停原因映射（2026-11-11 改源：单一事实源 kpl_daban_pool.reason_items，一次取全日共用）
     strength_payload = fetch_plate_strength(date)

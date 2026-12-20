@@ -324,7 +324,7 @@ def load_name_universe(db: Any, since: str, days: int = 60,
                         up_to: str | None = None) -> dict:
     """七个板块名体系的名字全集（提案与未解析名单的原料）。
 
-    返回 {"names": {归一名: {"raw", "systems", "dates"}}, "errors": {集合: 异常类型名}}。
+    返回 {"names": {归一名: {"raw", "systems", "dates"}}, "errors": {集合: 异常类型名或降级原因}}。
     systems 计数口径：close_node / label_group 每个 (交易日, 名) 计 1；
     auction_leader / theme_leader 每条 sector 文档计 1；tree / kpl_theme /
     coarse_root 无日期各计 1（coarse_root 取 jiuyan_board.board_index 值域）。
@@ -393,7 +393,10 @@ def load_name_universe(db: Any, since: str, days: int = 60,
     try:
         from backend.services.jev import jiuyan_board
         # 名字全集扫描只读：当日无档不触发懒构建（粗桶名体系按已有快照取）
-        index, _meta = jiuyan_board.board_index(db, allow_lazy=False)
+        index, board_meta = jiuyan_board.board_index(db, allow_lazy=False)
+        if isinstance(board_meta, dict) and board_meta.get("reason"):
+            # 读失败未抛异常的降级（meta.reason）与抛异常同形上报，不静默当成功空表
+            errors["jiuyan_board.board_index"] = str(board_meta["reason"])
     except Exception as exc:  # noqa: BLE001 — 粗桶名缺失降级，不阻断名字全集
         errors["jiuyan_board.board_index"] = type(exc).__name__
         index = {}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -123,6 +124,9 @@ def _patch_board_index(monkeypatch):
 
 
 def test_cli_baseline(capsys, monkeypatch):
+    # legacy 行为断言显式钉 legacy（.env.local 可把缺省切到 master，不钉随环境红绿不一）
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
     db = _make_db()
     code, out = _run(["baseline", "--since", "2026-12-01", "--date", _DATE],
                      db, monkeypatch, capsys)
@@ -306,3 +310,31 @@ def test_cli_output_is_utf8_json(capsys, monkeypatch):
     out = json.loads(text)
     assert out["ok"] is False and code == 1
     assert "未找到实体或别名" in text   # ensure_ascii=False：中文按原文输出
+
+
+# ══════════ observe（切换观察期，只读） ══════════
+
+def test_cli_observe_not_detected_exit_nonzero(capsys, monkeypatch):
+    """收盘节点档全为旧基准且未给 --since → ok=False 非零退出（不落产物）。"""
+    db = _make_db()
+    code, out = _run(["observe"], db, monkeypatch, capsys)
+    assert code == 1 and out["ok"] is False
+    assert "未侦测到切换" in out["reason"]
+    assert out["savedTo"] is None
+
+
+def test_cli_observe_ok_with_json_backup(tmp_path, capsys, monkeypatch):
+    """侦测到起点 → 逐日披露；--json 落 data/backups/sector_master/（测试内改指向 tmp）。"""
+    from backend.operations import sector_master_observe as observe_mod
+    db = _make_db()
+    db._cols[sources.COLLECTION_SECTOR_NODES].docs.append({
+        "_id": f"{_AXIS[0]}:SECTOR_NODES", "tradingDate": _AXIS[0],
+        "membershipBasis": "sector_master", "masterVersion": "v1",
+        "rows": [{"board": "存储芯片", "count": 1}], "aggExtraRows": []})
+    monkeypatch.setattr(observe_mod, "_BACKUP_DIR", tmp_path)
+    code, out = _run(["observe", "--days", "2", "--json"], db, monkeypatch, capsys)
+    assert code == 0 and out["ok"] is True
+    assert out["switchStart"] == _AXIS[0]
+    assert out["observedDays"] == 2
+    assert out["daysRows"] and out["daysRows"][0]["date"] == _AXIS[0]
+    assert out["savedTo"] and Path(out["savedTo"]).exists()

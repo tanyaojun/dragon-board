@@ -350,6 +350,70 @@ def test_rerun_refeeds_only_zero_usage_degraded(env, monkeypatch, capsys):
     assert "另有 1 档有 usage 的 degraded 不重投，归次晨龙虎榜补齐链" in capsys.readouterr().out
 
 
+def test_master_mode_writes_sector_master_tuple(env, monkeypatch):
+    """master 模式打标档四元组：membershipBasis=label_group + masterVersion +
+    sectorId + boardSystem；档名未解析在该档自身记 unresolvedNames、sectorId=None；
+    legacy 模式不新增任何键。"""
+    calls, db = env
+    monkeypatch.setattr(L, "master_mode", lambda settings=None: True)
+    monkeypatch.setattr(
+        L.resolver, "resolve_sector",
+        lambda name, db_: ({"sectorId": "sm-1", "name": "机器人", "type": "industry",
+                            "policy": "tree_node"} if name == "机器人" else None))
+    monkeypatch.setattr(L.resolver, "registry", lambda db_: {"version": "v1.0"})
+    out = L.run("2026-10-19", confirm_budget=True)
+    assert len(calls) == 4
+    col = db[L.COLLECTION]
+    resolved_sector = col.docs["2026-10-19:board:机器人"]
+    assert resolved_sector["membershipBasis"] == "label_group"
+    assert resolved_sector["masterVersion"] == "v1.0"
+    assert resolved_sector["sectorId"] == "sm-1"
+    assert resolved_sector["boardSystem"] == "jiuyan_action"
+    assert "unresolvedNames" not in resolved_sector
+    resolved_leader = col.docs["2026-10-19:603278"]
+    assert resolved_leader["membershipBasis"] == "label_group"
+    assert resolved_leader["sectorId"] == "sm-1"
+    assert resolved_leader["boardSystem"] == "jiuyan_action"
+    unresolved_sector = col.docs["2026-10-19:board:化工"]
+    assert unresolved_sector["sectorId"] is None
+    assert unresolved_sector["unresolvedNames"] == ["化工"]
+    unresolved_leader = col.docs["2026-10-19:603188"]
+    assert unresolved_leader["sectorId"] is None
+    assert unresolved_leader["unresolvedNames"] == ["化工"]
+    # legacy 模式（默认）四元组不出现
+    monkeypatch.setattr(L, "master_mode", lambda settings=None: False)
+    calls.clear()
+    L.run("2026-10-19", confirm_budget=True, force=True)
+    for did in ("2026-10-19:board:机器人", "2026-10-19:603278"):
+        doc = col.docs[did]
+        for k in ("membershipBasis", "masterVersion", "sectorId", "boardSystem",
+                  "unresolvedNames"):
+            assert k not in doc
+
+
+def test_master_mode_board_history_by_standard_name(env, monkeypatch):
+    """master 家数序列键域=实体标准名：打标分组名经解析取同一序列（分组名≠
+    标准名仍能取到）；未解析分组按原名取（无键=如实缺口 boardHistoryState=missing，
+    不伪序列）。"""
+    calls, db = env
+    monkeypatch.setattr(L, "master_mode", lambda settings=None: True)
+    monkeypatch.setattr(
+        L.resolver, "resolve_sector",
+        lambda name, db_: ({"sectorId": "sm-1", "name": "机器人标准名",
+                            "type": "industry", "policy": "tree_node"}
+                           if name == "机器人" else None))
+    monkeypatch.setattr(L.resolver, "registry", lambda db_: {"version": "draft"})
+    monkeypatch.setattr(L, "board_count_history",
+                        lambda db_, date, days=5, dataset_id=None: {
+                            "机器人标准名": [("2026-10-16", 5), ("2026-10-15", 3)]})
+    L.run("2026-10-19", confirm_budget=True)
+    col = db[L.COLLECTION]
+    # 分组名「机器人」解析到标准名 → 取到序列（boardHistoryState 非 missing）
+    assert col.docs["2026-10-19:603278"]["boardHistoryState"] is None
+    # 未解析分组「化工」按原名取，无键 → 如实缺席
+    assert col.docs["2026-10-19:603188"]["boardHistoryState"] == "missing"
+
+
 def test_baseline_window_excludes_current_day(monkeypatch):
     """结构基线样本窗口右边界=当日（含"前一日龙头→今日结局"），不含当日龙的次日结局。"""
     seen: dict = {}
@@ -757,6 +821,9 @@ def test_day_leader_rows_board_face_expansion(monkeypatch):
     """day_leader_rows 2026-10-24c 扩容：梯队形态/次高/炸板面/昨日总数（同名板块精确匹配）。"""
     import backend.operations.theme_leader_baseline as B
     import backend.operations.jev_label_jiuyan as J
+    # legacy 行为断言显式钉 legacy（.env.local 可把缺省切到 master，不钉随环境红绿不一）
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
 
     info_today = {"603278": {}, "603280": {},
                   "603281": {"zhaban": True}, "603282": {"zhaban": True}}
@@ -816,6 +883,9 @@ def test_day_leader_rows_prev_still_same_board_scope(monkeypatch):
     """
     import backend.operations.theme_leader_baseline as B
     import backend.operations.jev_label_jiuyan as J
+    # legacy 行为断言显式钉 legacy（.env.local 可把缺省切到 master，不钉随环境红绿不一）
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
     from backend.analysis.hotlist.theme_leader_ammo import structure_line
 
     info = {"603278": {}, "603280": {}, "603290": {}}
@@ -1161,6 +1231,9 @@ def test_day_leader_rows_space_mode_unsealed_leader(monkeypatch):
     """
     import backend.operations.theme_leader_baseline as B
     import backend.operations.jev_label_jiuyan as J
+    # legacy 行为断言显式钉 legacy（.env.local 可把缺省切到 master，不钉随环境红绿不一）
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
 
     def fake_sealed(db_, date, dataset_id=None):
         if date == "2026-10-26":
@@ -1213,6 +1286,9 @@ def test_day_leader_rows_space_mode_multi_pool_day_keeps_recent_streak(monkeypat
     （d-3 首板、d-1 二板、今日断板）曾系统性塌成首板、丢失空间板组资格。"""
     import backend.operations.theme_leader_baseline as B
     import backend.operations.jev_label_jiuyan as J
+    # legacy 行为断言显式钉 legacy（.env.local 可把缺省切到 master，不钉随环境红绿不一）
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
 
     def fake_sealed(db_, date, dataset_id=None):
         sealed = {"603278"} if date in ("2026-10-23", "2026-10-27") else {"603089"}
@@ -1249,6 +1325,9 @@ def test_day_leader_rows_space_mode_limit_down_excluded(monkeypatch):
     涨跌幅不可考 → 保留（不猜，fail-visible）。"""
     import backend.operations.theme_leader_baseline as B
     import backend.operations.jev_label_jiuyan as J
+    # legacy 行为断言显式钉 legacy（.env.local 可把缺省切到 master，不钉随环境红绿不一）
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
 
     def fake_sealed(db_, date, dataset_id=None):
         if date == "2026-10-26":

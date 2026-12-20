@@ -591,3 +591,27 @@ v3 + 审计 `2026-09-30-emotion-score-audit.md` + 校准 `2026-09-30-emotion-sco
   criteria 三档默认子句加「（未触发移档时）」消除默认/移档子句重叠，叙事行零改动；终检声明核验
   5/5 verified、0 矛盾 0 不支持，gate 动作 escalate（评审置信度 + 影响面，同 vA10 先例），提交前用户
   复核。前向验证满 5 个交易日复盘。合同唯一来源：预登记 `docs/hotlist-jev/auction-leader-vA11-absorb-sector-reanchor-preregistration-20261218.md`。
+
+## 板块主数据 P5（2026-12-19：同轴切换与观察）
+
+- 消费链接线已完成，**生产已切 master**：代码默认值仍为 `legacy`
+  （`Settings.sector_master_mode`）；本机 `quant-board/.env.local` 自 2026-12-19 21:49 起为
+  `QUANT_BOARD_SECTOR_MASTER_MODE=master`，:8002/:8000/:8008/:8001 已于 2026-12-20 08:42 重启
+  生效，生产此刻即 master 模式在运行（调度拉起的竞价打标/题材周期子进程按拉起时磁盘代码运行）。
+  全部 master 逻辑在 `master_mode()` 判定之后，legacy 行为逐字不变；回退 = 改 `.env.local`
+  （或环境变量）+ 重启。
+- 本批接线：接力链主装配（`jev_relay_index.py` 三日板块按实体关联键归并、行 `sectorId`/`masterBasis`/
+  `isEventBucket`、档级 `membershipBasis`/`masterVersion`/`unresolvedNames`）与题材周期状态机
+  （`theme_cycle.py` 续态键改 `link_key`、文档加 `sectorId`、`/theme-leaders` join additive
+  `cycleSectorId`）。
+- 观察命令：`./.venv/Scripts/python.exe -m backend.operations.sector_master observe [--since] [--days]
+  [--json]`（只读、零写库；起点自动侦测收盘节点档最早 master 档；`--json` 落
+  `data/backups/sector_master/`）。观察期自首个 master 收盘节点档起 5 个交易日，用该命令逐日披露
+  做回退决策。
+- 题材周期档 master 口径：同一实体的多个来源名（节点档名/事件名/龙头行名）当日归并为一个续态键，
+  每实体×轨每日只步进一次；组内各来源名各出一份同状态文档（`_id` 仍按原始名，消费方按名查档不受
+  影响）；节点取值冲突记不可判（`evidence.node=None`，不择一），并以文档级 `sourceNames` 与
+  `evidence.sourceNodes` 披露组内名字与逐名节点值；`summary.migrated` 每键每日只计一次。主数据注册表读失败时
+  不阻断落档（续态键退名字等值、`sectorId` 为 null，文档带 `masterRegistryError`）。
+- 测试纪律：断言 legacy 行为的测试必须显式钉 `master_mode=False`——本机 `.env.local` 可把缺省切到
+  master，不钉会随环境红绿不一。

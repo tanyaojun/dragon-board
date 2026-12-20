@@ -73,15 +73,60 @@ _KIND = "sector_nodes"
 
 
 def _prev_nodes_of(db: Any, prev_date: str | None) -> dict[str, str] | None:
-    """昨日节点（doc 读口）；昨日文档缺失 → None（弱转强不贴标，注记）。"""
+    """昨日节点（doc 读口）；昨日文档缺失 → None（弱转强不贴标，注记）。
+
+    master 模式返回跨档关联键索引 {link_key: node}（行挂实体 ID 优先；未挂 ID 的
+    切换前旧档名按当前别名表解析；两边都解析失败退归一名精确等值；单边解析失败
+    =键不相等不关联，prevNode 如实缺席不伪值），消费侧 _prev_nodes_linked 换回
+    板块名键；legacy 按板块名精确等值直接返回 {板块名: node}。
+    """
     if not prev_date:
         return None
+    from backend.services.theme.sector_master.mode import master_mode
+    if master_mode():
+        return _prev_nodes_keyed(db, prev_date)
     doc = db[COLLECTION].find_one({"_id": f"{prev_date}:SECTOR_NODES"}, {"rows.node": 1,
                                                                         "rows.board": 1})
     if not doc:
         return None
     return {str(r["board"]): str(r["node"]) for r in doc.get("rows") or []
             if r.get("board") and r.get("node")}
+
+
+def _prev_nodes_keyed(db: Any, prev_date: str) -> dict[str, str] | None:
+    """master 模式昨日节点索引：键=link_key（行实体 ID / 别名表解析 / 归一名兜底）。
+
+    同键多行（多分组名归并同一实体）时后行覆盖前行，与 legacy 名字键覆盖语义一致。
+    """
+    from backend.services.theme.sector_master.resolver import link_key
+    doc = db[COLLECTION].find_one({"_id": f"{prev_date}:SECTOR_NODES"},
+                                  {"rows.node": 1, "rows.board": 1, "rows.sectorId": 1})
+    if not doc:
+        return None
+    idx: dict[str, str] = {}
+    for r in doc.get("rows") or []:
+        if not (r.get("board") and r.get("node")):
+            continue
+        key = link_key(r["board"], r.get("sectorId"), db)
+        if key:
+            idx[key] = str(r["node"])
+    return idx
+
+
+def _prev_nodes_linked(db: Any, keyed: dict[str, str],
+                       board_sids: dict[str, str]) -> dict[str, str]:
+    """关联键索引 → 当日板块名键：板块按 link_key(板块, 行实体 ID) 取昨日节点。
+
+    行实体 ID 缺席（未解析分组）时 link_key 内部按当前别名表解析、再退归一名
+    等值；两边键不相等（单边解析失败）即不关联，prevNode 缺席不伪值。
+    """
+    from backend.services.theme.sector_master.resolver import link_key
+    out: dict[str, str] = {}
+    for board, sid in board_sids.items():
+        key = link_key(board, sid, db)
+        if key and key in keyed:
+            out[board] = keyed[key]
+    return out
 
 
 def _promotion_by_board(db: Any, prev_date: str | None, date: str,
@@ -451,7 +496,19 @@ def settle_day(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID) -> dict
     count_hist = board_count_history(db, date, days=21, dataset_id=dataset_id)
     # V4-E 量能观察序列（展示投影非判据）：与家数序列同日期轴
     vol_hist = _member_ratio_history(db, date, days=21, dataset_id=dataset_id)
-    prev_nodes = _prev_nodes_of(db, prev_date)
+    from backend.services.theme.sector_master.mode import master_mode
+    if master_mode():
+        # master 跨档关联：三日窗口行集的板块实体归属（行 sectorId 首见优先），
+        # 昨日节点按 link_key 关联后换回板块名键供装配层消费
+        board_sids: dict[str, str] = {}
+        for r in (today_rows or []) + (prev_rows or []) + (prev2_rows or []):
+            b = str(r.get("board") or "")
+            if b and b not in board_sids:
+                board_sids[b] = str(r.get("sectorId") or "")
+        keyed = _prev_nodes_of(db, prev_date)
+        prev_nodes = None if keyed is None else _prev_nodes_linked(db, keyed, board_sids)
+    else:
+        prev_nodes = _prev_nodes_of(db, prev_date)
     # v2：聚合先行（判档消费 aggN10——条款 1 资金先手分支/条款 2 防守注记）
     agg_rows = _agg_rows_compute(db, date, dataset_id)
     agg_by_board = {str(ar["board"]): ar["aggN10"] for ar in agg_rows}
@@ -495,7 +552,6 @@ def settle_day(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID) -> dict
     static_mapped = sum(1 for v in static_by_board.values() if v.get("mapped"))
     # master 写入口归一：行挂实体 ID 与成员基准旗标，档级记 membershipBasis /
     # masterVersion / unresolvedNames（历史档不改写；读侧按当前别名表解析旧档名字）
-    from backend.services.theme.sector_master.mode import master_mode
     master_unresolved: list[str] = []
     if master_mode():
         from backend.services.theme.sector_master import resolver as _sm_resolver
@@ -545,6 +601,10 @@ def settle_day(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID) -> dict
         doc["membershipBasis"] = "sector_master"
         doc["masterVersion"] = _sm_resolver.registry(db).get("version")
         doc["unresolvedNames"] = sorted(set(master_unresolved))
+        # 归档窗口成员基准披露：masterDocDays=已按主数据口径落档的收盘节点档数
+        # （不足窗口天数 = 归档序列仍跨切换前后两种成员基准）
+        from backend.operations.sector_series_basis import series_basis
+        doc["seriesBasis"] = series_basis(db, date, basis="sector_master")
     db[COLLECTION].replace_one({"_id": doc["_id"]}, doc, upsert=True)
     dist: dict[str, int] = {}
     for r in built["rows"]:

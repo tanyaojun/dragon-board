@@ -634,12 +634,51 @@ def _boards_of(db: Any, date: str) -> dict[str, list[dict[str, Any]]]:
     return out
 
 
-def _sector_top3_streaks(db: Any, date: str, names: list[str], limit: int = 10
-                         ) -> dict[str, int]:
+def _master_assoc_key(name: str, resolved: dict[str, Any] | None, db: Any) -> str:
+    """master 三日关联键（resolver.link_key 单源）：已挂实体按 ID，未挂档名按当前
+    别名表解析，再退归一名；键不可得的空名退原名等值。"""
+    from backend.services.theme.sector_master import resolver
+    return resolver.link_key(name, (resolved or {}).get("sectorId"), db) or name
+
+
+def _boards_view_master(db: Any, dates: list[str]) -> dict[str, Any]:
+    """master 模式三日板块取数视图：{by_day: {日期: {关联键: 股票}}, display: {键: 展示名}}。
+
+    每日分组按关联键归并（同实体的多个别名分组并为一组，按 code 去重保序）；
+    展示名=实体标准名（未解析=首个分组原值）。名字等值查找在 master 路径的
+    单一收敛点：板块行三日统计、题材演化、top3 连续天数、同桶基线均经此取数。
+    """
+    from backend.services.theme.sector_master import resolver
+    view: dict[str, Any] = {"by_day": {}, "display": {}}
+    for d in dates:
+        agg: dict[str, list[dict[str, Any]]] = {}
+        seen: dict[str, set[str]] = {}
+        for name, stocks in _boards_of(db, d).items():
+            resolved = resolver.resolve_sector(name, db)
+            key = _master_assoc_key(name, resolved, db)
+            disp = str(resolved["name"]) if resolved else name
+            view["display"].setdefault(key, disp)
+            have = seen.setdefault(key, set())
+            for st in stocks:
+                code = str(st.get("code") or "")[-6:]
+                if not code:
+                    # 无 code 行不去重、保序并入（与 legacy 计数对齐）
+                    agg.setdefault(key, []).append(st)
+                elif code not in have:
+                    have.add(code)
+                    agg.setdefault(key, []).append(st)
+        view["by_day"][d] = agg
+    return view
+
+
+def _sector_top3_streaks(db: Any, date: str, names: list[str], limit: int = 10,
+                         *, view: dict[str, Any] | None = None) -> dict[str, int]:
     """各板块「连续位居题材家数 top3」天数（自今日向回，中断即止；0=今日不在 top3）。
 
     2026-10-19 v6 单源抽取（原为 `theme_evolution_line` 内联闭包）：题材演化段与
     板块接力链段共用同一算法，一次取数供多板块共用（原实现每板块重复 10 次查库）。
+    `view` 给出时 names 为关联键（master 路径，家数经视图按实体归并）；缺省为
+    legacy 名字精确等值。
     """
     if not names:
         return {}
@@ -647,7 +686,7 @@ def _sector_top3_streaks(db: Any, date: str, names: list[str], limit: int = 10
     dates = prev + [date]
     tops: dict[str, list[str]] = {}
     for d in dates:
-        b = _boards_of(db, d)
+        b = view["by_day"].get(d) if view is not None else _boards_of(db, d)
         tops[d] = sorted(b, key=lambda k: -len(b[k]))[:3] if b else []
     out: dict[str, int] = {}
     for name in names:
@@ -661,9 +700,61 @@ def _sector_top3_streaks(db: Any, date: str, names: list[str], limit: int = 10
     return out
 
 
+def _theme_evolution_line_master(db: Any, date: str, lookback: int = 5) -> str:
+    """题材演化（master 关联口径）：top3/昨日家数/重合/连续天数按关联键取，展示名
+    =实体标准名（未解析=分组原值）；文本形状与 legacy 同构。"""
+    prev_dates = trading_dates_before(db, date, 1)
+    if not prev_dates:
+        return "题材演化：无昨日交易日"
+    hist_dates = trading_dates_before(db, date, lookback - 1) if lookback > 1 else []
+    streak_dates = trading_dates_before(db, date, 9)
+    need = sorted({date, prev_dates[-1], *hist_dates, *streak_dates}, reverse=True)
+    view = _boards_view_master(db, need)
+    cur_b = view["by_day"].get(date) or {}
+    prev_b = view["by_day"].get(prev_dates[-1]) or {}
+    if not cur_b or not prev_b:
+        return "题材演化：韭研 final 缺失"
+    disp = view["display"]
+    cur_top = sorted(cur_b, key=lambda k: -len(cur_b[k]))[:3]
+    prev_top = sorted(prev_b, key=lambda k: -len(prev_b[k]))[:3]
+    overlap = len(set(cur_top) & set(prev_top))
+    # 真连板随行（与 legacy 同规）：streak_map 按 (dataset, date) 缓存
+    streaks = jiuyan_streak_map(db, date)
+    rows = []
+    for key in cur_top:
+        name = disp.get(key) or key
+        prev_n = len(prev_b.get(key) or [])
+        top_stock = dragon_rows(cur_b[key], streaks=streaks, top=1)
+        cur_max = _range_num_txt(top_stock[0]) if top_stock else "首板"
+        if top_stock:
+            st = top_stock[0].get("streak")
+            if isinstance(st, int):
+                cur_max += f"（连板{st}板）"
+            elif top_stock[0].get("boards"):
+                cur_max += "（连板不可算）"
+        delta = f"（昨日 {prev_n} 只{'↑扩容' if len(cur_b[key]) > prev_n else '↓缩容' if len(cur_b[key]) < prev_n else '持平'}）" if prev_n else "（新题材）"
+        rows.append(f"{name} {len(cur_b[key])}只·最高{cur_max}{delta}")
+    history = []
+    for hd in hist_dates:
+        hb = view["by_day"].get(hd) or {}
+        if hb:
+            top = sorted(hb, key=lambda k: -len(hb[k]))[:3]
+            history.append(f"{hd[5:]}: {'/'.join(f'{disp.get(t) or t}({len(hb[t])})' for t in top)}")
+    # 连续在榜天数（自今日向回数，中断即止）——单源 `_sector_top3_streaks`
+    top3_streaks = _sector_top3_streaks(db, date, cur_top, view=view)
+    streak_txt = "；".join(f"{disp.get(k) or k} 连续{top3_streaks.get(k, 0)}日top3"
+                           for k in cur_top)
+    hist_txt = f"\n近5日题材榜：{' ； '.join(history)}" if history else ""
+    return (f"题材演化：今日 top3 [{' / '.join(rows)}]；与昨日 top3 重合 {overlap}/3；连续性：{streak_txt}"
+            f"（{'top3 延续' if overlap >= 2 else '轮动换线' if overlap == 1 else '全面换血'}）{hist_txt}")
+
+
 def theme_evolution_line(db: Any, date: str, lookback: int = 5) -> str:
     """昨日 top3 题材今日地位 + 近5日题材榜（主线持续天数证据；v9 删 theme_pulse 后保留作
     relay_index/relay_phase 的题材结构参照，删题不删叙事）。"""
+    from backend.services.theme.sector_master.mode import master_mode
+    if master_mode():
+        return _theme_evolution_line_master(db, date, lookback)
     prev_dates = trading_dates_before(db, date, 1)
     if not prev_dates:
         return "题材演化：无昨日交易日"
@@ -710,6 +801,37 @@ def theme_evolution_line(db: Any, date: str, lookback: int = 5) -> str:
 # ── 段 2b'：题材证据块（v7 D5，韭研产业树+投资日历确定性拼装）─────────────────
 
 
+def _theme_evidence_lines_master(db: Any, date: str, top: int = 3) -> list[str]:
+    """题材事件命中行（master 关联口径）：top3 板块按关联键归并取数，展示名=实体
+    标准名（未解析=分组原值）；命中匹配仍单源 build_theme_evidence_block。"""
+    view = _boards_view_master(db, [date])
+    cur_b = view["by_day"].get(date) or {}
+    if not cur_b:
+        return []   # 韭研 final 缺失已由题材梯队表主锚标记披露，不重复
+    state = corpus_state(db, date=date)
+    if not state.get("ok"):
+        return ["题材事件：语料未采集"]
+    disp = view["display"]
+    keys = sorted(cur_b, key=lambda k: -len(cur_b[k]))[:top]
+    rows: list[str] = []
+    for k in keys:
+        name = disp.get(k) or k
+        block = build_theme_evidence_block(db, board_name=name, date=date,
+                                           include_l2=False)
+        hits: list[str] = []
+        for ev in block.get("events") or []:
+            hot = f"（热度 {ev.get('hotVal')}）" if ev.get("hotVal") is not None else ""
+            hits.append(f"当日 {ev.get('day')} {ev.get('title')}{hot}")
+        for ev in block.get("calendar") or []:
+            tag = f"[{ev.get('tagName')}]" if ev.get("tagName") else ""
+            hits.append(f"既定 {ev.get('date')}{tag} {ev.get('brief')}")
+        if hits:
+            rows.append(f"· {name}：{'；'.join(hits)}")
+    if not rows:
+        return []   # 全 top3 无命中 → 整块缺席，不留「无匹配」占位
+    return ["题材事件（top3 板块）："] + rows
+
+
 def theme_evidence_lines(db: Any, date: str, top: int = 3) -> list[str]:
     """top3 板块题材事件命中行（v10 精简：仅渲染事件/日历命中）。
 
@@ -719,6 +841,9 @@ def theme_evidence_lines(db: Any, date: str, top: int = 3) -> list[str]:
     采集保留例外事实行。匹配单源 = theme_event_digest.build_theme_evidence_block
     （结构化 events/calendar 字段），本函数只做 relay 侧命中投影，禁二次匹配实现。
     """
+    from backend.services.theme.sector_master.mode import master_mode
+    if master_mode():
+        return _theme_evidence_lines_master(db, date, top)
     cur_b = _boards_of(db, date)
     if not cur_b:
         return []   # 韭研 final 缺失已由题材梯队表主锚标记披露，不重复
@@ -815,6 +940,74 @@ def high_position_trajectory_lines(db: Any, date: str, dataset_id: str = DEFAULT
 # ── 段 3：题材梯队表 top5 ───────────────────────────────────────────────────
 
 
+def _theme_ladder_lines_master(db: Any, date: str, top: int = 5,
+                               mainline: str | None = None) -> list[str]:
+    """题材梯队表（master 关联口径）：top5 按关联键归并取数，展示名=实体标准名
+    （未解析=分组原值）；主线板块按展示名换关联键强制纳入；龙一台账按标准名对位
+    （master 模式收盘节点档行板块=标准名），未解析名不在台账 → 逐板块注记回退。"""
+    prev_dates = trading_dates_before(db, date, 1)
+    view = _boards_view_master(db, ([prev_dates[-1]] if prev_dates else []) + [date])
+    cur_b = view["by_day"].get(date) or {}
+    if not cur_b:
+        return ["题材梯队表：韭研 final 缺失"]
+    prev_b = view["by_day"].get(prev_dates[-1]) or {} if prev_dates else {}
+    disp = view["display"]
+    streaks = jiuyan_streak_map(db, date)
+    failed_items, failed_found = _ths_failed_items(db, date, DEFAULT_DATASET_ID)
+    zhaban_codes = set(failed_items) if failed_found else set()
+    lines = ["题材梯队表："]
+    from backend.operations.sector_nodes import ledger_leaders, reanchor_dragons
+    ledger = ledger_leaders(db, date)
+    ledger_anchored = ledger is not None
+    if ledger is None:
+        lines.append("·龙一档缺失")
+    ranked_keys = sorted(cur_b, key=lambda k: -len(cur_b[k]))
+    # 主线板块（展示名）换关联键强制纳入 top5（家数多≠主线）
+    main_key = next((k for k, v in disp.items() if v == mainline), None) \
+        if mainline else None
+    if main_key and main_key in cur_b and main_key not in ranked_keys[:top]:
+        ranked_keys = [main_key] + ranked_keys[:top - 1]
+    else:
+        ranked_keys = ranked_keys[:top]
+    for k in ranked_keys:
+        name = disp.get(k) or k
+        # 龙序：龙一=空间龙一档（三链合一）；龙二/三=dragon_rows 补位；档缺失回退原口径
+        dragons_rows = dragon_rows(cur_b[k], streaks=streaks)
+        board_fallback_note = ""
+        if ledger_anchored:
+            if name in (ledger or {}):
+                dragons_rows = reanchor_dragons({name: dragons_rows}, ledger or {})[name]
+            else:
+                # 锚定日个别板块不在龙一台账（无龙头行/空间缺料跳过）：逐板块注记回退，
+                # 不吃掉表头的全局锚定声明
+                board_fallback_note = "·龙一档缺该板块"
+        dragons = []
+        for i, d in enumerate(dragons_rows[:3], 1):
+            code = d.get("code")
+            st = d.get("streak")
+            if d.get("ledgerUnsealed"):
+                # 断板反包龙一（今日未封）：区间高度如实缺位，不伪装「首板」
+                height_txt = "断板反包·今日未封"
+                st_txt = ""
+            else:
+                height_txt = _range_num_txt(d)
+                if code in zhaban_codes:
+                    st_txt = "·今日炸板"
+                elif isinstance(st, int):
+                    st_txt = f"·连板{st}板"
+                elif d.get("boards"):
+                    st_txt = "·连板不可算"
+                else:
+                    st_txt = ""
+            dragons.append(f"{d.get('role') or '龙' + '一二三'[i-1]} {d['name']}({height_txt} "
+                           f"{d['time'] or '?'}{st_txt})")
+        prev_n = len(prev_b.get(k) or [])
+        tag = "（主线）" if main_key is not None and k == main_key else ""
+        lines.append(f"· {name}{tag}：{' / '.join(dragons)}｜昨日 {prev_n} 只"
+                     f"{board_fallback_note}")
+    return lines
+
+
 def theme_ladder_lines(db: Any, date: str, top: int = 5,
                        mainline: str | None = None) -> list[str]:
     """top5 题材：龙一/二/三（高度优先/封板时间次之；v11 补遗裁决 a 恢复龙二/三，
@@ -827,6 +1020,9 @@ def theme_ladder_lines(db: Any, date: str, top: int = 5,
     2026-10-19 v6：增 `mainline` 参数——主线板块可能不在家数 top5（家数多但无高位股的
     板块会遮住它），故强制纳入并置顶（预注册 §三）；个股标签聚合口径不变。
     """
+    from backend.services.theme.sector_master.mode import master_mode
+    if master_mode():
+        return _theme_ladder_lines_master(db, date, top=top, mainline=mainline)
     prev_dates = trading_dates_before(db, date, 1)
     cur_b = _boards_of(db, date)
     if not cur_b:
@@ -844,7 +1040,7 @@ def theme_ladder_lines(db: Any, date: str, top: int = 5,
     if ledger is None:
         lines.append("·龙一档缺失")
     ranked_names = sorted(cur_b, key=lambda k: -len(cur_b[k]))
-    # 主线板块强制纳入 top5（家数多≠主线；用户 2026-10-19 裁决口径）
+    # 主线板块强制纳入 top5（家数多≠主线）
     if mainline and mainline in cur_b and mainline not in ranked_names[:top]:
         ranked_names = [mainline] + ranked_names[:top - 1]
     else:
@@ -858,7 +1054,7 @@ def theme_ladder_lines(db: Any, date: str, top: int = 5,
                 dragons_rows = reanchor_dragons({name: dragons_rows}, ledger or {})[name]
             else:
                 # 锚定日个别板块不在龙一台账（无龙头行/空间缺料跳过）：逐板块注记回退，
-                # 不吃掉表头的全局锚定声明（P2-11 评审）
+                # 不吃掉表头的全局锚定声明
                 board_fallback_note = "·龙一档缺该板块"
         # v11 补遗（2026-11-18 用户裁决 a，推翻 v10 B3 删除）：恢复龙二/三——龙一未封日
         # 实际封板身位披露 + 板内深度结构参照；与前端领涨列同构（dragon_rows 单源）。
@@ -1033,16 +1229,21 @@ def _mainline_sustain(db: Any, date: str, board_name: str,
                       pool: dict[str, dict[str, Any]],
                       boards_today: dict[str, list[dict[str, Any]]],
                       streaks: dict[str, int | None],
-                      dataset_id: str) -> dict[str, Any] | None:
+                      dataset_id: str, *,
+                      key: str | None = None,
+                      view: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """主线板块的同桶基线桶键（封板口径；v7 D5 评审修复）。
 
     与 SUSTAIN 表构建口径（theme_leader_baseline.day_leader_rows）逐项对齐：
     家数=板块内真实封板股（触板池 − THS 炸板池）；龙一=rank_board_stocks 真连板
     序（非区间 M 序）。THS 池缺失日二分不可用 → 按触板口径并打 `touchCaliber`
     （调用方披露，不静默混口径）；板块无成员 → None（fail-visible，不猜桶）。
+    `view`/`key` 给出时（master 路径）成员经三日板块视图按关联键取。
     """
     sealed, found = _sealed_codes(db, date, set(pool), dataset_id)
-    members = [s for s in boards_today.get(board_name) or []
+    src = (view["by_day"].get(date, {}).get(key)
+           if view is not None else boards_today.get(board_name)) or []
+    members = [s for s in src
                if (str(s.get("code") or "")[-6:]) in sealed]
     if not members:
         return None
@@ -1121,49 +1322,105 @@ def _relay_structure_inner(db: Any, date: str, dataset_id: str = DEFAULT_DATASET
             if c not in pool:
                 out["degraded"].append(f"{c} 不在今日韭研池")
 
-    names: list[str] = []
-    for d in axis:
-        for n in boards[d]:
-            if n not in names:
-                names.append(n)
-    if not names:
-        out["degraded"].append("韭研板块结构为空")
-        return out
-    # 个股归属（存活/晋级/龙头）取 _pool_of 首个板块；家数/最高板按韭研全部归属不去重
-    surv_by = Counter(pool[c].get("board") for c in survivors if c in pool and pool[c].get("board"))
-    prom_by = Counter(pool[c].get("board") for c in promoted_today
-                      if c in pool and pool[c].get("board"))
-    rows: list[dict[str, Any]] = []
-    _event_bucket_flag = None
     from backend.services.theme.sector_master.mode import master_mode
-    if master_mode():
-        # 事件桶判定单源=主数据实体域（event/style），前端本地词表退役
+    master = master_mode()
+    view: dict[str, Any] | None = None
+    rows: list[dict[str, Any]] = []
+    if master:
+        # master 三日板块：分组按关联键归并（同实体多别名并一组、按 code 去重），
+        # 展示名=实体标准名（未解析=首个分组原值）；行带 sectorId/masterBasis
         from backend.services.theme.sector_master import resolver
-        _event_bucket_flag = {}
-        for _n in names:
-            _rs = resolver.resolve_sector(_n, db)
-            _event_bucket_flag[_n] = bool(_rs) and _rs.get("type") in ("event", "style")
-    for n in names:
-        d0 = _sector_day_stat(boards[date].get(n) or [], streaks)
-        # 韭研 final 缺失日 → stat=None（渲染写「缺失」），不得落成「0 只」（AGENTS §4.0 伪 0）
-        row = {
-            "name": n,
-            "d2": (_sector_day_stat(boards[dates["d2"]].get(n) or [])
-                   if dates["d2"] and pools[dates["d2"]] else None),
-            "d1": (_sector_day_stat(boards[dates["d1"]].get(n) or [])
-                   if dates["d1"] and pools[dates["d1"]] else None),
-            "d0": d0,
-            "survivors": surv_by.get(n, 0) if chain_ok else None,
-            "survivorNames": (sorted(pool[c].get("name") or c for c in survivors
-                                     if c in pool and pool[c].get("board") == n)
-                              if chain_ok else []),
-            "promoted": prom_by.get(n, 0) if chain_ok else None,
-            "top3Streak": 0,
-            "dragon": d0.get("top"),
-        }
-        if _event_bucket_flag is not None:
-            row["isEventBucket"] = _event_bucket_flag.get(n, False)
-        rows.append(row)
+        # 视图日期集=三日轴 ∪ 连续 top3 回看窗（_sector_top3_streaks 缺省回看 9 日；
+        # 视图外的日期连续计数即中断，回看窗各日须在视图内）
+        view = _boards_view_master(
+            db, list(dict.fromkeys(trading_dates_before(db, date, 9) + axis)))
+        keys: list[str] = []
+        for d in axis:
+            for k in (view["by_day"].get(d) or {}):
+                if k not in keys:
+                    keys.append(k)
+        if not keys:
+            out["degraded"].append("韭研板块结构为空")
+            return out
+        _reg = resolver.registry(db)
+        _reg_entities = _reg.get("entities") or {}
+        if _reg.get("reason"):
+            # 注册表读失败：名字解析与事件桶判定不可用（板块按名字等值归并、泛板块
+            # 未排除、isEventBucket 全假），后果如实入 degraded，不回退名单口径
+            out["degraded"].append(
+                "主数据注册表读失败（" + str(_reg["reason"])
+                + "）：板块按名字等值归并、泛板块未排除、isEventBucket 全假")
+
+        def _key_of(name: str) -> str:
+            return _master_assoc_key(name, resolver.resolve_sector(name, db), db)
+
+        def _is_event(k: str) -> bool:
+            # 事件桶判定单源=主数据实体域（event/style）；未解析名（name: 键）不作事件桶
+            return str((_reg_entities.get(k[3:] if k.startswith("id:") else "")
+                        or {}).get("type") or "") in ("event", "style")
+
+        # 个股归属（存活/晋级）按关联键归并：池内首个板块名 → 关联键
+        surv_by = Counter(_key_of(str(pool[c].get("board"))) for c in survivors
+                          if c in pool and pool[c].get("board"))
+        prom_by = Counter(_key_of(str(pool[c].get("board"))) for c in promoted_today
+                          if c in pool and pool[c].get("board"))
+        day_view = view["by_day"]
+        for k in keys:
+            d0 = _sector_day_stat((day_view.get(date) or {}).get(k) or [], streaks)
+            # 韭研 final 缺失日 → stat=None（渲染写「缺失」），不得落成「0 只」（AGENTS §4.0 伪 0）
+            row = {
+                "name": view["display"].get(k) or k,
+                "sectorId": k[3:] if k.startswith("id:") else None,
+                "masterBasis": k.startswith("id:"),
+                "masterKey": k,
+                "d2": (_sector_day_stat((day_view.get(dates["d2"]) or {}).get(k) or [])
+                       if dates["d2"] and pools[dates["d2"]] else None),
+                "d1": (_sector_day_stat((day_view.get(dates["d1"]) or {}).get(k) or [])
+                       if dates["d1"] and pools[dates["d1"]] else None),
+                "d0": d0,
+                "survivors": surv_by.get(k, 0) if chain_ok else None,
+                "survivorNames": (sorted(pool[c].get("name") or c for c in survivors
+                                         if c in pool and pool[c].get("board")
+                                         and _key_of(str(pool[c].get("board"))) == k)
+                                  if chain_ok else []),
+                "promoted": prom_by.get(k, 0) if chain_ok else None,
+                "top3Streak": 0,
+                "dragon": d0.get("top"),
+                "isEventBucket": _is_event(k),
+            }
+            rows.append(row)
+    else:
+        names: list[str] = []
+        for d in axis:
+            for n in boards[d]:
+                if n not in names:
+                    names.append(n)
+        if not names:
+            out["degraded"].append("韭研板块结构为空")
+            return out
+        # 个股归属（存活/晋级/龙头）取 _pool_of 首个板块；家数/最高板按韭研全部归属不去重
+        surv_by = Counter(pool[c].get("board") for c in survivors if c in pool and pool[c].get("board"))
+        prom_by = Counter(pool[c].get("board") for c in promoted_today
+                          if c in pool and pool[c].get("board"))
+        for n in names:
+            d0 = _sector_day_stat(boards[date].get(n) or [], streaks)
+            # 韭研 final 缺失日 → stat=None（渲染写「缺失」），不得落成「0 只」（AGENTS §4.0 伪 0）
+            row = {
+                "name": n,
+                "d2": (_sector_day_stat(boards[dates["d2"]].get(n) or [])
+                       if dates["d2"] and pools[dates["d2"]] else None),
+                "d1": (_sector_day_stat(boards[dates["d1"]].get(n) or [])
+                       if dates["d1"] and pools[dates["d1"]] else None),
+                "d0": d0,
+                "survivors": surv_by.get(n, 0) if chain_ok else None,
+                "survivorNames": (sorted(pool[c].get("name") or c for c in survivors
+                                         if c in pool and pool[c].get("board") == n)
+                                  if chain_ok else []),
+                "promoted": prom_by.get(n, 0) if chain_ok else None,
+                "top3Streak": 0,
+                "dragon": d0.get("top"),
+            }
+            rows.append(row)
 
     def _rank_key(r: dict[str, Any]) -> tuple:
         d0 = r.get("d0") or {}
@@ -1183,8 +1440,16 @@ def _relay_structure_inner(db: Any, date: str, dataset_id: str = DEFAULT_DATASET
         return None
 
     ranked = sorted(rows, key=_rank_key)
+    if master:
+        def _is_pseudo(r: dict[str, Any]) -> bool:
+            # 泛板块=事件/风格实体（isEventBucket 行级旗标，前端本地词表退役）；
+            # 未解析名不作泛板块
+            return bool(r.get("isEventBucket"))
+    else:
+        def _is_pseudo(r: dict[str, Any]) -> bool:
+            return r["name"] in _PSEUDO_BOARDS
     # 主线优先选真题材，泛板块只在真题材全无证据时傅底（均显式披露）
-    real_rows = [r for r in ranked if r["name"] not in _PSEUDO_BOARDS]
+    real_rows = [r for r in ranked if not _is_pseudo(r)]
     main_row: dict[str, Any] | None = None
     basis: str | None = None
     for cand in [*real_rows, *ranked]:
@@ -1193,15 +1458,26 @@ def _relay_structure_inner(db: Any, date: str, dataset_id: str = DEFAULT_DATASET
             main_row, basis = cand, b
             break
     pseudo_top: str | None = None
-    if main_row and main_row["name"] not in _PSEUDO_BOARDS and ranked:
-        if ranked[0]["name"] in _PSEUDO_BOARDS and ranked[0]["name"] != main_row["name"]:
+    if main_row and not _is_pseudo(main_row) and ranked:
+        if _is_pseudo(ranked[0]) and ranked[0] is not main_row:
             pseudo_top = ranked[0]["name"]
     display_names = [r["name"] for r in ranked[:5]]
     if main_row and main_row["name"] not in display_names:
         display_names = [main_row["name"]] + display_names[:4]
-    st = _sector_top3_streaks(db, date, display_names)
-    for r in rows:
-        r["top3Streak"] = st.get(r["name"], 0)
+    main_key: str | None = (main_row or {}).get("masterKey") if master else None
+    if master:
+        # 连续 top3 按关联键取数（视图归并）；行名仍为展示名
+        st = _sector_top3_streaks(
+            db, date,
+            [r["masterKey"] for r in ([main_row] if main_row and main_row not in ranked[:5]
+                                      else []) + ranked[:5]],
+            view=view)
+        for r in rows:
+            r["top3Streak"] = st.get(r["masterKey"], 0)
+    else:
+        st = _sector_top3_streaks(db, date, display_names)
+        for r in rows:
+            r["top3Streak"] = st.get(r["name"], 0)
     if main_row:
         out["mainline"] = {
             "name": main_row["name"],
@@ -1218,10 +1494,15 @@ def _relay_structure_inner(db: Any, date: str, dataset_id: str = DEFAULT_DATASET
             # M 序龙一的 streak/time 不必然是真连板龙一的，直接入桶 = 同桶不同桶。
             # 龙序单源 rank_board_stocks（theme_leader_baseline 同款，禁第二套）。
             "sustain": _mainline_sustain(db, date, main_row["name"], pool, boards[date],
-                                         streaks, dataset_id),
+                                         streaks, dataset_id,
+                                         key=main_key, view=view),
             "pseudoExcluded": pseudo_top,
             "chainOk": chain_ok,
         }
+        if master:
+            out["mainline"]["sectorId"] = (main_key[3:]
+                                           if main_key and main_key.startswith("id:")
+                                           else None)
         order = {n: i for i, n in enumerate(display_names)}
         out["sectors"] = sorted([r for r in ranked if r["name"] in display_names],
                                 key=lambda r: order.get(r["name"], 99))
@@ -1261,10 +1542,20 @@ def _relay_structure_inner(db: Any, date: str, dataset_id: str = DEFAULT_DATASET
         out["degraded"].append("情绪龙头不可算")
 
     if main_row:
-        dragons = dragon_rows(boards[date].get(main_row["name"]) or [],
-                              streaks=streaks, top=3)
+        if master:
+            # master：主线龙一按关联键取当日归并成员（同实体多别名并一组）
+            dragons = dragon_rows(((view or {}).get("by_day") or {}).get(date, {}).get(main_key)
+                                  or [], streaks=streaks, top=3)
+        else:
+            dragons = dragon_rows(boards[date].get(main_row["name"]) or [],
+                                  streaks=streaks, top=3)
         out["mainlineDragon"] = dragons[0] if dragons else None
         out["leaderIsMainlineDragon"] = bool(dragons) and dragons[0].get("code") == total_code
+
+    if master:
+        # 关联键仅作装配期归并，不落档（行级跨档键=sectorId/masterBasis）
+        for r in rows:
+            r.pop("masterKey", None)
 
     out["genesis"] = _leader_genesis(
         db, date, total_code, total_entry,
@@ -1294,6 +1585,14 @@ def _relay_structure_inner(db: Any, date: str, dataset_id: str = DEFAULT_DATASET
     else:
         out["degraded"].append("龙头更替不可算")
     return out
+
+
+def _sector_row_pseudo(s: dict[str, Any]) -> bool:
+    """行级泛板块判定：master 行带 isEventBucket 旗标直接消费（事件/风格实体）；
+    legacy 行按名单等值（行为不变）。"""
+    if "isEventBucket" in s:
+        return bool(s.get("isEventBucket"))
+    return s.get("name") in _PSEUDO_BOARDS
 
 
 def sector_relay_lines(struct: dict[str, Any]) -> list[str]:
@@ -1339,9 +1638,9 @@ def sector_relay_lines(struct: dict[str, Any]) -> list[str]:
                    f"({d0.get('maxBoardText') or '首板'}"
                    f"·连板{_streak_txt(dragon.get('streak'))})" if dragon else "龙一 不可算")
         if main.get("name") == s.get("name"):
-            tag = "（主线·泛板块）" if s.get("name") in _PSEUDO_BOARDS else "（主线）"
+            tag = "（主线·泛板块）" if _sector_row_pseudo(s) else "（主线）"
         else:
-            tag = "（泛板块）" if s.get("name") in _PSEUDO_BOARDS else ""
+            tag = "（泛板块）" if _sector_row_pseudo(s) else ""
         # 「连续top3 0日」不渲染：0 不携带信息（今日不在家数 top3 的板块本就不该占位），
         # 今日 top3 及其连续天数已由「题材演化」段给出，此处只作补充证据。
         streak_txt = (f"｜连续top3 {s.get('top3Streak')}日"
@@ -2190,6 +2489,25 @@ def run_relay_index_day(db: Any, dates: list[str], *,
                "errorCode": parsed.get("errorCode"), "errorDetail": parsed.get("errorDetail"),
                "responseRaw": None if parsed["ok"] else env,
                "computedAt": time.strftime("%Y-%m-%dT%H:%M:%S")}
+        from backend.services.theme.sector_master.mode import master_mode
+        if master_mode():
+            # 写入口档级四元组：master 档记成员基准与注册表版本；unresolvedNames=
+            # 三日分组解析不到实体的名字（去重排序，如实披露不伪解析）
+            from backend.services.theme.sector_master import resolver
+            doc["membershipBasis"] = "sector_master"
+            _doc_reg = resolver.registry(db)
+            doc["masterVersion"] = _doc_reg.get("version")
+            if _doc_reg.get("reason"):
+                # 注册表读失败档级披露（读数层按名字等值降级，原因随档可审计）
+                doc["masterRegistryError"] = str(_doc_reg["reason"])
+            _unresolved: set[str] = set()
+            for d in (struct.get("dates") or {}).values():
+                if not d:
+                    continue
+                for name in _boards_of(db, d):
+                    if name and resolver.resolve_sector(name, db) is None:
+                        _unresolved.add(name)
+            doc["unresolvedNames"] = sorted(_unresolved)
         # 节点定格：已定档随档不改写；未定档以本次落库值首次定档（重跑≠改写历史节点）
         _apply_settlement(col.find_one({"_id": doc["_id"]}), doc, db, dataset_id)
         col.replace_one({"_id": doc["_id"]}, doc, upsert=True)

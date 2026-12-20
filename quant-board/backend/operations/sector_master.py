@@ -340,6 +340,15 @@ def _cmd_dryrun(db: Any, args: Any) -> dict:
     return run_dryrun(db, dates, args.dataset_id)
 
 
+def _cmd_observe(db: Any, args: Any) -> dict:
+    """切换观察期只读汇总（零写库；--json 落 data/backups/sector_master/）。"""
+    from backend.operations import sector_master_observe as observe_mod
+    out = observe_mod.observe(db, since=args.since, days=max(1, int(args.days or 5)))
+    if getattr(args, "json", False) and out.get("ok"):
+        observe_mod.save_json(out)
+    return out
+
+
 def _cmd_backfill(db: Any, args: Any) -> dict:
     store = SectorMasterStore(db)
     days = list(sources.trading_dates(db, start=args.from_date, end=args.to_date))
@@ -375,6 +384,7 @@ _COMMANDS = {
     "dryrun": _cmd_dryrun,
     "backfill": _cmd_backfill,
     "show": _cmd_show,
+    "observe": _cmd_observe,
 }
 
 
@@ -417,6 +427,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("show", help="实体详情：别名、成员、来源交叉读数")
     p.add_argument("name_or_id")
     p.add_argument("--date", default=None, help="成员日期（默认今天）")
+    p = sub.add_parser("observe", help="只读：master 切换观察期逐日披露（signals 只陈述事实）")
+    p.add_argument("--since", default=None,
+                   help="观察起点（缺省自动侦测收盘节点档最早 master 档；侦测不到非零退出）")
+    p.add_argument("--days", type=int, default=5, help="观察交易日数（默认 5）")
+    p.add_argument("--json", action="store_true", help="结果落 data/backups/sector_master/")
     return ap
 
 

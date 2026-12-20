@@ -374,3 +374,440 @@ def test_replay_restart_rounds_and_fresh_window():
     rows_d8 = [r for r in by_date["D8"]["rows"] if r["board"] == "甲"]
     assert rows_d8[0]["state"] == "mainrise"
     assert rows_d8[0]["cycleRound"] == 1
+
+
+# ---------- 操作层：master 跨日按实体续态 ----------
+
+class _RegistryCol:
+    """注册表假件：find 全量（registry 无过滤查询）、find_one 按 _id 等值（release）。"""
+
+    def __init__(self, docs=None):
+        self.docs = [dict(d) for d in (docs or [])]
+
+    def find(self, q=None, proj=None):
+        return [dict(d) for d in self.docs]
+
+    def find_one(self, q=None, proj=None, **kw):
+        for d in self.docs:
+            if all(d.get(k) == v for k, v in (q or {}).items()):
+                return dict(d)
+        return None
+
+
+def _master_ops_db(entities=(), aliases=()):
+    """ops 假库 + 主数据注册表（实体/别名）。"""
+    import backend.operations.theme_cycle as ops
+    db = _FakeDb()
+    db._cols["sector_master"] = _RegistryCol(list(entities))
+    db._cols["sector_master_alias"] = _RegistryCol(list(aliases))
+    return db
+
+
+_STORAGE_ENTITIES = [{"_id": "_release", "version": "v9t"},
+                     {"_id": "sm-0001", "name": "存储芯片", "type": "industry",
+                      "status": "active"}]
+_STORAGE_ALIASES = [{"_id": "存储芯片", "sectorId": "sm-0001", "state": "active"},
+                    {"_id": "存储", "sectorId": "sm-0001", "state": "active"}]
+
+
+def test_ops_master_alias_drift_continues_state(monkeypatch):
+    """master：分组名漂移（旧名→新名同实体）跨日续态；文档带 sectorId、board 存原值。"""
+    import backend.operations.theme_cycle as ops
+    from backend.services.theme.sector_master import resolver
+    resolver.reset_sector_master_cache()
+    db = _master_ops_db(_STORAGE_ENTITIES, _STORAGE_ALIASES)
+    col = db[ops.COLLECTION]
+    # 旧档无 sectorId：续态键按当前别名表解析（旧名→实体）
+    col.docs["2026-11-01:存储:main"] = {
+        "_id": "2026-11-01:存储:main", "tradingDate": "2026-11-01",
+        "board": "存储", "segment": "main", "state": "mainrise",
+        "windowOpenedOn": None, "terminatedOn": None, "cycleRound": 0}
+    monkeypatch.setattr(ops, "trading_dates_before",
+                        lambda db_, date, n, ds=None: ["2026-11-01"])
+    monkeypatch.setattr(ops, "collect_day_inputs", lambda *a, **k: {
+        "date": "2026-11-02", "nodes": {"存储芯片": "normal"}, "events": [],
+        "pool_boards": set(), "reconcile_gaps": [], "leaders": []})
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: True)
+    summary = ops.build_and_save_theme_cycle(db, ["2026-11-02"])
+    try:
+        doc = col.docs["2026-11-02:存储芯片:main"]
+        assert summary["rows"] == 1
+        assert doc["board"] == "存储芯片"                  # 来源原值
+        assert doc["sectorId"] == "sm-0001"                # 解析到实体随档落库
+        # 续态：mainrise 无证据不迁移（漂移名未劈开状态机）
+        assert doc["state"] == "mainrise" and doc["prev"] == "mainrise"
+        assert doc["migrated"] is False
+    finally:
+        resolver.reset_sector_master_cache()
+
+
+def test_ops_master_pre_doc_sector_id_preferred(monkeypatch):
+    """master：续跑读前一日档时已落库 sectorId 优先（不重复按名解析）。"""
+    import backend.operations.theme_cycle as ops
+    from backend.services.theme.sector_master import resolver
+
+    def only_std(name, db_):
+        # 续跑档已挂 sectorId → 续态键不再按名解析；当日板块名仍需解析（出 sectorId）
+        if name == "存储芯片":
+            return {"sectorId": "sm-0001", "name": "存储芯片"}
+        raise AssertionError(f"已挂实体 ID 的续跑档不应按名字解析：{name}")
+
+    resolver.reset_sector_master_cache()
+    monkeypatch.setattr(resolver, "resolve_sector", only_std)
+    db = _master_ops_db(_STORAGE_ENTITIES, _STORAGE_ALIASES)
+    col = db[ops.COLLECTION]
+    col.docs["2026-11-01:存储:main"] = {
+        "_id": "2026-11-01:存储:main", "tradingDate": "2026-11-01",
+        "board": "存储", "segment": "main", "state": "wzs", "sectorId": "sm-0001",
+        "windowOpenedOn": None, "terminatedOn": None, "cycleRound": 0}
+    monkeypatch.setattr(ops, "trading_dates_before",
+                        lambda db_, date, n, ds=None: ["2026-11-01"])
+    monkeypatch.setattr(ops, "collect_day_inputs", lambda *a, **k: {
+        "date": "2026-11-02", "nodes": {"存储芯片": "normal"}, "events": [],
+        "pool_boards": set(), "reconcile_gaps": [], "leaders": []})
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: True)
+    try:
+        ops.build_and_save_theme_cycle(db, ["2026-11-02"])
+        doc = col.docs["2026-11-02:存储芯片:main"]
+        assert doc["prev"] == "wzs" and doc["migrated"] is False   # 跨名续态
+        assert doc["sectorId"] == "sm-0001"
+    finally:
+        resolver.reset_sector_master_cache()
+
+
+def test_ops_legacy_board_key_and_doc_unchanged(monkeypatch):
+    """legacy：漂移名不续态（名字键劈开），文档不带 sectorId（行为逐字不变）。"""
+    import backend.operations.theme_cycle as ops
+    db = _master_ops_db(_STORAGE_ENTITIES, _STORAGE_ALIASES)
+    col = db[ops.COLLECTION]
+    col.docs["2026-11-01:旧名:main"] = {
+        "_id": "2026-11-01:旧名:main", "tradingDate": "2026-11-01",
+        "board": "旧名", "segment": "main", "state": "mainrise",
+        "windowOpenedOn": None, "terminatedOn": None, "cycleRound": 0}
+    monkeypatch.setattr(ops, "trading_dates_before",
+                        lambda db_, date, n, ds=None: ["2026-11-01"])
+    monkeypatch.setattr(ops, "collect_day_inputs", lambda *a, **k: {
+        "date": "2026-11-02", "nodes": {"新名": "normal"}, "events": [],
+        "pool_boards": set(), "reconcile_gaps": [], "leaders": []})
+    # legacy 行为断言显式钉 legacy（.env.local 可把缺省切到 master，不钉随环境红绿不一）
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
+    summary = ops.build_and_save_theme_cycle(db, ["2026-11-02"])
+    doc = col.docs["2026-11-02:新名:main"]
+    assert summary["rows"] == 1
+    assert doc["state"] == "weakening"                  # 首见按节点定态（未续态）
+    assert doc["transition"]["trigger"] == "init"
+    assert "sectorId" not in doc
+
+
+def test_ops_master_inputs_bind_by_name_state_by_entity(monkeypatch):
+    """master：当日原料（节点/龙一行/事件）仍按当日名字取，跨日续态按实体键——
+    漂移名下龙一断板照常开窗并迁移（原料键与续态键分离）。"""
+    import backend.operations.theme_cycle as ops
+    from backend.services.theme.sector_master import resolver
+    resolver.reset_sector_master_cache()
+    db = _master_ops_db(_STORAGE_ENTITIES, _STORAGE_ALIASES)
+    col = db[ops.COLLECTION]
+    col.docs["2026-11-01:存储:main"] = {
+        "_id": "2026-11-01:存储:main", "tradingDate": "2026-11-01",
+        "board": "存储", "segment": "main", "state": "mainrise",
+        "windowOpenedOn": None, "terminatedOn": None, "cycleRound": 0}
+    monkeypatch.setattr(ops, "trading_dates_before",
+                        lambda db_, date, n, ds=None: ["2026-11-01"])
+    monkeypatch.setattr(ops, "collect_day_inputs", lambda *a, **k: {
+        "date": "2026-11-02", "nodes": {"存储芯片": "normal"}, "events": [],
+        "pool_boards": set(), "reconcile_gaps": [],
+        "leaders": [{"board": "存储芯片", "segment": "main", "code": "600101",
+                     "leaderSealedToday": False, "streak": None,
+                     "gain10NewHigh": False}]})
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: True)
+    try:
+        ops.build_and_save_theme_cycle(db, ["2026-11-02"])
+        doc = col.docs["2026-11-02:存储芯片:main"]
+        assert doc["state"] == "weakening"                 # 昨日 mainrise → 转弱
+        assert doc["prev"] == "mainrise"                   # 漂移名未劈开状态机
+        assert doc["transition"]["trigger"] == "leader_broken"
+        assert doc["windowOpenedOn"] == "2026-11-02"       # 断板开窗
+        assert doc["sectorId"] == "sm-0001"
+    finally:
+        resolver.reset_sector_master_cache()
+
+
+# ---------- 操作层：master 当日归并（同实体多来源名一组、每键单步） ----------
+
+import backend.operations.theme_cycle as ops   # noqa: E402
+
+_AXIS5 = ["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05"]
+
+# 别名对（与生产同名形态：分组名「国产算力」与标准名「算力」同属一实体）
+_COMPUTE_ENTITIES = [{"_id": "_release", "version": "v9t"},
+                     {"_id": "sm-0001", "name": "算力", "type": "industry",
+                      "status": "active"}]
+_COMPUTE_ALIASES = [{"_id": "算力", "sectorId": "sm-0001", "state": "active"},
+                    {"_id": "国产算力", "sectorId": "sm-0001", "state": "active"}]
+
+
+def _patch_axis5(monkeypatch):
+    monkeypatch.setattr(ops, "trading_dates_before",
+                        lambda db_, date, n, ds=None:
+                            [d for d in _AXIS5 if d < date][-n:])
+
+
+def _patch_master_on(monkeypatch):
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: True)
+
+
+def test_ops_master_events_evidence_and_wzs(monkeypatch):
+    """事件证据按原始名取数：master 下 evidence.events 非空且事件命中迁移 wzs。"""
+    from backend.services.theme.sector_master import resolver
+    resolver.reset_sector_master_cache()
+    db = _master_ops_db(_STORAGE_ENTITIES, _STORAGE_ALIASES)
+    col = db[ops.COLLECTION]
+    col.docs["2026-11-04:存储芯片:main"] = {
+        "_id": "2026-11-04:存储芯片:main", "tradingDate": "2026-11-04",
+        "board": "存储芯片", "segment": "main", "state": "weakening",
+        "sectorId": "sm-0001", "windowOpenedOn": "2026-11-04",
+        "terminatedOn": None, "cycleRound": 0}
+    _patch_axis5(monkeypatch)
+    monkeypatch.setattr(ops, "collect_day_inputs", lambda *a, **k: {
+        "date": "2026-11-05", "nodes": {"存储芯片": "normal"},
+        "events": [{"board": "存储芯片", "segment": "main",
+                    "type": "leaderRebound"}],
+        "pool_boards": set(), "reconcile_gaps": [], "leaders": []})
+    _patch_master_on(monkeypatch)
+    try:
+        summary = ops.build_and_save_theme_cycle(db, ["2026-11-05"])
+        doc = col.docs["2026-11-05:存储芯片:main"]
+        assert summary["rows"] == 1
+        assert doc["state"] == "wzs"
+        assert doc["transition"]["trigger"] == "wzs_event"
+        assert doc["evidence"]["events"] == ["leaderRebound"]   # 事件证据非空
+        assert doc["sectorId"] == "sm-0001"
+    finally:
+        resolver.reset_sector_master_cache()
+
+
+def test_ops_master_same_day_alias_single_step(monkeypatch):
+    """同日两名字同实体：每键单步，两份文档状态字段一致，rows=2 而 migrated 只计 1。"""
+    from backend.services.theme.sector_master import resolver
+    resolver.reset_sector_master_cache()
+    db = _master_ops_db(_COMPUTE_ENTITIES, _COMPUTE_ALIASES)
+    col = db[ops.COLLECTION]
+    col.docs["2026-11-04:算力:main"] = {
+        "_id": "2026-11-04:算力:main", "tradingDate": "2026-11-04",
+        "board": "算力", "segment": "main", "state": "weakening",
+        "sectorId": "sm-0001", "windowOpenedOn": None,
+        "terminatedOn": None, "cycleRound": 0}
+    _patch_axis5(monkeypatch)
+    # 事件挂在别名「国产算力」、龙一行挂在标准名「算力」：组内归并后单次步进
+    monkeypatch.setattr(ops, "collect_day_inputs", lambda *a, **k: {
+        "date": "2026-11-05", "nodes": {"算力": "normal"},
+        "events": [{"board": "国产算力", "segment": "main",
+                    "type": "leaderRebound"}],
+        "pool_boards": set(), "reconcile_gaps": [],
+        "leaders": [{"board": "算力", "segment": "main", "code": "600101",
+                     "leaderSealedToday": True, "streak": None,
+                     "gain10NewHigh": False}]})
+    _patch_master_on(monkeypatch)
+    try:
+        summary = ops.build_and_save_theme_cycle(db, ["2026-11-05"])
+        assert summary["rows"] == 2
+        assert summary["migrated"] == 1        # 每键单步：迁移计数不随别名放大
+        d_std = col.docs["2026-11-05:算力:main"]
+        d_alias = col.docs["2026-11-05:国产算力:main"]
+        for k in ("state", "prev", "migrated", "transition", "windowOpenedOn",
+                  "terminatedOn", "cycleRound"):
+            assert d_std[k] == d_alias[k]
+        assert d_std["state"] == "wzs" and d_std["prev"] == "weakening"
+        assert d_std["evidence"]["events"] == ["leaderRebound"]
+        assert d_std["sourceNames"] == ["国产算力", "算力"]
+        assert d_alias["sourceNames"] == ["国产算力", "算力"]
+        assert d_std["sectorId"] == "sm-0001" == d_alias["sectorId"]
+    finally:
+        resolver.reset_sector_master_cache()
+
+
+def test_ops_master_node_conflict_undecidable(monkeypatch):
+    """legacy 节点档双名 + 窗满：节点值冲突（ice/brewing）→ node=None 不可判，
+    不择一不猜 → 不得终结；逐名节点值随 evidence.sourceNodes 披露。"""
+    from backend.services.theme.sector_master import resolver
+    resolver.reset_sector_master_cache()
+    db = _master_ops_db(_COMPUTE_ENTITIES, _COMPUTE_ALIASES)
+    col = db[ops.COLLECTION]
+    col.docs["2026-11-04:算力:main"] = {
+        "_id": "2026-11-04:算力:main", "tradingDate": "2026-11-04",
+        "board": "算力", "segment": "main", "state": "weakening",
+        "sectorId": "sm-0001", "windowOpenedOn": "2026-11-01",
+        "terminatedOn": None, "cycleRound": 0}
+    _patch_axis5(monkeypatch)
+    # 节点档两行=两个来源名各一值（重放切换前日子的真实形态）；无龙一行
+    monkeypatch.setattr(ops, "collect_day_inputs", lambda *a, **k: {
+        "date": "2026-11-05", "nodes": {"国产算力": "ice", "算力": "brewing"},
+        "events": [], "pool_boards": set(), "reconcile_gaps": [], "leaders": []})
+    _patch_master_on(monkeypatch)
+    try:
+        summary = ops.build_and_save_theme_cycle(db, ["2026-11-05"])
+        assert summary["rows"] == 2 and summary["migrated"] == 0
+        for did in ("2026-11-05:算力:main", "2026-11-05:国产算力:main"):
+            doc = col.docs[did]
+            assert doc["state"] == "weakening"     # 冲突不择一 → 不终结不迁主升
+            assert doc["evidence"]["node"] is None
+            assert doc["terminatedOn"] is None
+            assert doc["evidence"]["sourceNodes"] == {"国产算力": "ice",
+                                                      "算力": "brewing"}
+            assert doc["sourceNames"] == ["国产算力", "算力"]
+    finally:
+        resolver.reset_sector_master_cache()
+
+
+def test_ops_master_alias_node_standard_leader_one_step(monkeypatch):
+    """别名只有节点行、龙一行挂在标准名下：断板信号驱动那一次步进并开窗，
+    两份文档同带 windowOpenedOn；单名有节点 → 取该值且不出 sourceNodes。"""
+    from backend.services.theme.sector_master import resolver
+    resolver.reset_sector_master_cache()
+    db = _master_ops_db(_STORAGE_ENTITIES, _STORAGE_ALIASES)
+    col = db[ops.COLLECTION]
+    col.docs["2026-11-04:存储芯片:main"] = {
+        "_id": "2026-11-04:存储芯片:main", "tradingDate": "2026-11-04",
+        "board": "存储芯片", "segment": "main", "state": "mainrise",
+        "sectorId": "sm-0001", "windowOpenedOn": None,
+        "terminatedOn": None, "cycleRound": 0}
+    _patch_axis5(monkeypatch)
+    monkeypatch.setattr(ops, "collect_day_inputs", lambda *a, **k: {
+        "date": "2026-11-05", "nodes": {"存储": "brewing"},
+        "events": [], "pool_boards": set(), "reconcile_gaps": [],
+        "leaders": [{"board": "存储芯片", "segment": "main", "code": "600101",
+                     "leaderSealedToday": False, "streak": None,
+                     "gain10NewHigh": False}]})
+    _patch_master_on(monkeypatch)
+    try:
+        summary = ops.build_and_save_theme_cycle(db, ["2026-11-05"])
+        assert summary["rows"] == 2 and summary["migrated"] == 1
+        for did in ("2026-11-05:存储芯片:main", "2026-11-05:存储:main"):
+            doc = col.docs[did]
+            assert doc["state"] == "weakening" and doc["prev"] == "mainrise"
+            assert doc["transition"]["trigger"] == "leader_broken"
+            assert doc["windowOpenedOn"] == "2026-11-05"
+            assert doc["evidence"]["node"] == "brewing"
+            assert "sourceNodes" not in doc["evidence"]   # 单名有节点不披露
+        assert col.docs["2026-11-05:存储芯片:main"]["sourceNames"] == \
+            ["存储", "存储芯片"]
+    finally:
+        resolver.reset_sector_master_cache()
+
+
+def test_ops_master_pre_doc_retired_sector_id_reresolve(monkeypatch):
+    """续跑档 sectorId 指向注册表没有的实体 → 按名重解析取在役实体续态，
+    不沿用退役 ID 劈开状态机。"""
+    from backend.services.theme.sector_master import resolver
+    resolver.reset_sector_master_cache()
+    db = _master_ops_db(_STORAGE_ENTITIES, _STORAGE_ALIASES)
+    col = db[ops.COLLECTION]
+    col.docs["2026-11-04:存储:main"] = {
+        "_id": "2026-11-04:存储:main", "tradingDate": "2026-11-04",
+        "board": "存储", "segment": "main", "state": "mainrise",
+        "sectorId": "sm-9999",              # 注册表无此实体（退役/未知）
+        "windowOpenedOn": None, "terminatedOn": None, "cycleRound": 0}
+    _patch_axis5(monkeypatch)
+    monkeypatch.setattr(ops, "collect_day_inputs", lambda *a, **k: {
+        "date": "2026-11-05", "nodes": {"存储芯片": "normal"},
+        "events": [], "pool_boards": set(), "reconcile_gaps": [], "leaders": []})
+    _patch_master_on(monkeypatch)
+    try:
+        ops.build_and_save_theme_cycle(db, ["2026-11-05"])
+        doc = col.docs["2026-11-05:存储芯片:main"]
+        assert doc["prev"] == "mainrise" and doc["migrated"] is False
+        assert doc["sectorId"] == "sm-0001"
+    finally:
+        resolver.reset_sector_master_cache()
+
+
+def test_ops_master_doc_then_legacy_resume(monkeypatch):
+    """跨模式回退：master 档（带 sectorId）之后切回 legacy → 按原始名键续态，
+    文档不带 sectorId。"""
+    from backend.services.theme.sector_master import resolver
+    resolver.reset_sector_master_cache()
+    db = _master_ops_db(_STORAGE_ENTITIES, _STORAGE_ALIASES)
+    col = db[ops.COLLECTION]
+    col.docs["2026-11-04:存储芯片:main"] = {
+        "_id": "2026-11-04:存储芯片:main", "tradingDate": "2026-11-04",
+        "board": "存储芯片", "segment": "main", "state": "mainrise",
+        "sectorId": "sm-0001", "windowOpenedOn": None,
+        "terminatedOn": None, "cycleRound": 0}
+    monkeypatch.setattr(ops, "trading_dates_before",
+                        lambda db_, date, n, ds=None: ["2026-11-04"])
+    monkeypatch.setattr(ops, "collect_day_inputs", lambda *a, **k: {
+        "date": "2026-11-05", "nodes": {"存储芯片": "normal"},
+        "events": [], "pool_boards": set(), "reconcile_gaps": [], "leaders": []})
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
+    try:
+        ops.build_and_save_theme_cycle(db, ["2026-11-05"])
+        doc = col.docs["2026-11-05:存储芯片:main"]
+        assert doc["prev"] == "mainrise" and doc["migrated"] is False
+        assert "sectorId" not in doc
+    finally:
+        resolver.reset_sector_master_cache()
+
+
+def test_ops_master_reconcile_by_entity_for_legacy_label_rows(monkeypatch):
+    """master 重放切换前日子——台账行=legacy 形态（board=分组名「核聚变」、
+    无 sectorId），重算行 board=标准名「可控核聚变」→ 按实体键对账命中，
+    龙一代码不一致照常产出 gap；legacy 名字等值键对不上、照旧跳过。"""
+    from backend.services.theme.sector_master import resolver
+    resolver.reset_sector_master_cache()
+    ents = [{"_id": "_release", "version": "v9t"},
+            {"_id": "sm-0001", "name": "可控核聚变", "type": "industry",
+             "status": "active"}]
+    aliases = [{"_id": "可控核聚变", "sectorId": "sm-0001", "state": "active"},
+               {"_id": "核聚变", "sectorId": "sm-0001", "state": "active"}]
+    db = _master_ops_db(ents, aliases)
+    db["hotlist_jev_theme_leader_labels"].docs["2026-11-05:核聚变"] = {
+        "_id": "2026-11-05:核聚变", "tradingDate": "2026-11-05",
+        "board": "核聚变", "status": "ok", "code": "600102",
+        "segmentRows": [{"code": "600102", "segment": "main"}]}
+    rows = [{"board": "可控核聚变", "segment": "main", "code": "600101"}]
+    _patch_master_on(monkeypatch)
+    try:
+        gaps = ops._reconcile_with_labels(db, "2026-11-05", rows)
+        assert gaps == ["2026-11-05 可控核聚变(main): 重算龙一 600101 "
+                        "vs 台账 600102（漂移披露，不覆盖）"]
+    finally:
+        resolver.reset_sector_master_cache()
+    # legacy：名字等值对不上（核聚变 ≠ 可控核聚变）→ 按旧口径跳过
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
+    assert ops._reconcile_with_labels(db, "2026-11-05", rows) == []
+
+
+def test_ops_master_registry_read_failure_disclosed_not_blocked(monkeypatch):
+    """注册表读失败：不阻断落档——续态键退名字等值、文档 sectorId=None 并随档带
+    masterRegistryError；legacy 模式不读注册表、文档不带该键。"""
+    import backend.services.theme.sector_master.resolver as resolver
+    resolver.reset_sector_master_cache()
+    db = _master_ops_db(_STORAGE_ENTITIES, _STORAGE_ALIASES)
+    col = db[ops.COLLECTION]
+    _patch_axis5(monkeypatch)
+    monkeypatch.setattr(ops, "collect_day_inputs", lambda *a, **k: {
+        "date": "2026-11-05", "nodes": {"存储芯片": "normal"}, "events": [],
+        "pool_boards": set(), "reconcile_gaps": [], "leaders": []})
+    monkeypatch.setattr(resolver, "registry",
+                        lambda db_: {"version": None, "entities": {}, "aliases": {},
+                                     "loadedAt": None, "reason": "read_failed: RuntimeError"})
+    _patch_master_on(monkeypatch)
+    try:
+        summary = ops.build_and_save_theme_cycle(db, ["2026-11-05"])
+        doc = col.docs["2026-11-05:存储芯片:main"]
+        assert summary["rows"] == 1 and doc["state"] == "weakening"   # 首见按节点定态，照常落档
+        assert doc["sectorId"] is None
+        assert doc["masterRegistryError"] == "read_failed: RuntimeError"
+    finally:
+        resolver.reset_sector_master_cache()
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
+    ops.build_and_save_theme_cycle(db, ["2026-11-05"])
+    assert "masterRegistryError" not in col.docs["2026-11-05:存储芯片:main"]

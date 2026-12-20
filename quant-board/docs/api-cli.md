@@ -3210,6 +3210,7 @@ cd d:\dragon-board\quant-board
 | `dryrun --dates <日,日>` | 只读：master 链收盘档回放（生产档作 legacy 基线、写捕获库零落盘；逐板块 diff 分类 nameOnly/memberUniverse/leaderRechoose/nodeFlip/unresolved，含封板家数同源重算对照表） |
 | `backfill --from <日> [--to] [--force]` | 按交易日轴逐日回填补档 |
 | `show <板块名或ID> [--date]` | 实体详情：别名、成员、来源交叉读数、节点/题材成分 |
+| `observe [--since] [--days] [--json]` | 只读：master 切换观察期逐日披露六路档挂载状态与缺口（收盘/竞价节点档、两套打标档、接力档、题材周期档、主数据快照/注册表）；起点缺省自动侦测收盘节点档最早 `membershipBasis=sector_master` 档，侦测不到非零退出且不落产物；signals 只陈述事实不设阈值；零写库（快照一律 `allow_lazy=False`），`--json` 结果落 `data/backups/sector_master/observe-<起>-<止>.json`；集合读失败随 `errors`/`readFailed` 上报，不当「缺档/链停」事实源；「切换起点后旧基准」信号只按自动侦测起点产出（`--since` 手给起点不作依据）。`sector_master observe` 与其他子命令同样输出 JSON，中文表格走直跑入口 `python -m backend.operations.sector_master_observe` |
 
 评审-发布闭环：`import` 改实体后须 `build --force` 重建当日快照，再 `qa` → `publish`；可复现门在未重建时
 返回 `digest_mismatch` 拦截发布。调度器（`SectorMasterScheduler`，交易日 08:50 构建+提案+质检、带补跑、
@@ -3220,4 +3221,10 @@ cd d:\dragon-board\quant-board
 读数层模式开关 `QUANT_BOARD_SECTOR_MASTER_MODE=legacy\|master`（默认 `legacy`，`Settings.sector_master_mode`）：
 master 模式下名字解析/成员/主归属/事件桶全部经主数据解析器（原语分支：`root_alias_map` / `root_index` /
 `board_index` / `board_attribution` / `static_members` / 事件桶词表），读口 additive 字段（`sectorId` /
-`boardsAll` / `isEventBucket`）随之生效；回退 = 改环境变量 + 重启。
+`boardsAll` / `isEventBucket`）随之生效；回退 = 改环境变量 + 重启。master 模式接力档（`hotlist_jev_relay_index`）
+新增档级 `membershipBasis="sector_master"` / `masterVersion` / `unresolvedNames`（三日分组解析不到实体的名字，
+去重排序），`relayStructure.sectors[]` 行带 `sectorId` / `masterBasis` / `isEventBucket`（三日板块按实体
+关联键归并，板块行 `name`=实体标准名、未解析=分组原值；`mainline` 带 `sectorId`，泛板块判定走
+`isEventBucket`）；master 模式题材周期档（`hotlist_jev_theme_cycle`）每文档带 `sectorId`（解析到实体，
+未解析为 null；`board` 仍存来源原值），跨日续态键按实体关联（分组名漂移不再劈开状态机），`/theme-leaders`
+join 行 additive 透出 `cycleSectorId`（legacy 档不产出该键）。master 模式同一实体当日多来源名（节点档名/事件名/龙头行名）归并为一个续态键、每实体×轨每日只步进一次，组内各来源名各出一份同状态文档：文档带 `sourceNames`（组内原始名升序），`evidence.node` 为组内节点合并值（取值冲突 = null 不可判），`evidence.sourceNodes`（≥2 个名字有节点行时）为 {原始名: 节点}；`summary.migrated` 每键每日只计一次。主数据注册表读失败时不阻断落档：续态键退名字等值、`sectorId` 为 null，文档带 `masterRegistryError`（读失败原因）。
