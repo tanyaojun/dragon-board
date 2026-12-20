@@ -14,6 +14,8 @@ KPL 行情下 8 页（板块行情/个股行情/竞价试盘/板块竞价/最快
 """
 from __future__ import annotations
 
+import re
+
 import pytest
 
 
@@ -56,13 +58,18 @@ def test_per_page_date_inputs_retired(html: str):
 
 
 def test_per_page_refresh_buttons_retired(html: str, js: str):
-    """页内「回实时/回最新/今日/刷新」按钮退役；刷新归口顶部「刷新」。"""
+    """页内「回实时/回最新/今日/刷新」按钮退役；刷新归口顶部「刷新」。
+
+    顶栏「今日」不在此列：那是档期分页的今日实时页直达入口（见
+    test_relay_page_date_paging），与已退役的页内今日按钮无关。"""
+    topbar = re.search(r'<header class="topbar">.*?</header>', html, re.S).group(0)
+    page_html = html.replace(topbar, '')
     for stale in ('onclick="kplBackToLive()"', 'onclick="kplDabanBackToLive(',
                   'onclick="atBackToLatest()"', 'onclick="pbBackToLatest()"',
                   'onclick="fkBackToLatest()"', 'onclick="kplLhbRefresh()"',
                   'onclick="kplLhbTodayBtn()"', 'onclick="kplRegLoad(true)"',
                   '>回实时<', '>回最新<', '>今日<'):
-        assert stale not in html, f"页内按钮应退役：{stale}"
+        assert stale not in page_html, f"页内按钮应退役：{stale}"
     # 顶部「刷新」= loadAll + 当前 KPL 页 force 重载
     assert 'onclick="loadAll(); kplGlobalDateRefresh(true)"' in html, \
         "顶部刷新应同时路由当前 KPL 页（force）"

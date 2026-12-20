@@ -376,6 +376,8 @@ async function loadAll(){
   $('srcPill').className = (series && series.ok === false) ? 'pill bad' : 'pill';
   $('srcPill').innerHTML = (series && series.ok === false)
     ? '<span class="dot"></span>数据暂不可用' : '<span class="dot"></span>数据源正常';
+  // 档期定位（日期分页）：requested 无档 → 框值定位生效日并重载，本回合渲染作废
+  if (applyDateSnap(date, series, slots)) return;
   STATE.series = series.series || [];
   STATE.day = series.day || null;
   STATE.wzsBaseline = series.wzsBaseline || null;

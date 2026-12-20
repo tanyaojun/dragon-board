@@ -256,19 +256,48 @@ function zoneKey(z){
 }
 function setHitFilter(k){ STATE.hitFilter = k; renderZoneHits(); }
 function jumpDate(d){ $('date').value = d; STATE.relayFocus = null; loadAll(); }
-// 顶栏日期快捷切换：上一日只认 series 交易日；下一日候选并入今天——
+// 顶栏日期=档期分页器：上一日/下一日只在存档交易日序列上翻页（页面=单日档）；
+// 今日实时页不并入翻页候选，由「今日」按钮直达（当日档随时可能落库，不可卡死在端点）
 function shiftDate(dir){
-  const cur = $('date').value || ymdLocal(new Date());   // 空=实时当日语义，参与比较不退化为空串
+  const cur = $('date').value || ymdLocal(new Date());
   const dates = (STATE.series || []).map(s => s.tradingDate).filter(Boolean).sort();
   if (!dates.length) return;
-  const pool = dir < 0 ? dates : Array.from(new Set(dates.concat(ymdLocal(new Date())))).sort();
-  // 今天尚无 series 档时仍可前进到今天，不卡在端点
-  const cand = pool.filter(d => dir < 0 ? d < cur : d > cur);
-  const next = cand.length ? (dir < 0 ? cand[cand.length - 1] : cand[0]) : cur;
+  const cand = dates.filter(d => dir < 0 ? d < cur : d > cur);
+  const next = cand.length ? (dir < 0 ? cand[cand.length - 1] : cand[0]) : null;
   if (!next || next === cur) return;
   $('date').value = next;
   $('date').dispatchEvent(new Event('change'));
 }
+// 回到今日实时页：盘中实时槽位语义（当日无档的读口各自标注生效日，不整页定位）
+function gotoToday(){
+  $('date').value = ymdLocal(new Date());
+  $('date').dispatchEvent(new Event('change'));
+}
+// 档期定位（snap）：页面只显示日期框所指档期的数据，框值必须=真实存档日或今日实时页。
+// 主时间轴=情绪档(/series)+接力档(relay-index)：requested 无档 → 框值定位到生效日并显式
+// 提示，重载后读口精确命中即稳态；今日例外不定位（盘中实时语义，当日档随时可能落库），
+// 周末除外（周末永无当日档，打开即定位最近存档交易日）。次级源（打标/复盘）缺口不在
+// 此定位，只在其页面内按 dateFallback 标注生效日（缺位可见，不整页连坐）。返回是否已定位重载。
+function applyDateSnap(requested, series, slots){
+  const hint = $('dateHint');
+  const today = ymdLocal(new Date());
+  const wd = new Date().getDay();
+  const fb = (slots && slots.dateFallback) || (series && series.dateFallback) || null;
+  const snap = (fb && fb.served && fb.served !== requested
+    && (requested !== today || wd === 0 || wd === 6)) ? fb.served : null;
+  if (snap){
+    $('date').value = snap;
+    _snapHintServed = snap;
+    if (hint) hint.textContent = requested + ' 无档 · 已定位 ' + snap;
+    $('date').dispatchEvent(new Event('change'));
+    return true;
+  }
+  // 定位重载回合（requested=生效日）保留提示；翻到其它档期后清除
+  if (_snapHintServed && _snapHintServed !== requested) _snapHintServed = null;
+  if (hint && !_snapHintServed) hint.textContent = '';
+  return false;
+}
+let _snapHintServed = null;
 
 function renderDiagPanel(agg){
   const b = bandDoc(); const el = $('diagBands'); if (!el) return;

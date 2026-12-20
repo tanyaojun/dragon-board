@@ -23,9 +23,11 @@
       <div class="spacer"></div>
       <button id="kplGateBtn" onclick="kplToggleGate()" disabled title="订阅门控：开启时仅交易时段建连">开启订阅</button>
       <button onclick="kplOpenGateEditor()" title="订阅时段窗口设置">设置</button>
-      <button onclick="shiftDate(-1)" title="切换到上一交易日">‹ 上一日</button>
+      <button onclick="shiftDate(-1)" title="翻到上一个存档交易日">‹ 上一日</button>
       <input type="date" id="date">
-      <button onclick="shiftDate(1)" title="切换到下一交易日">下一日 ›</button>
+      <button onclick="shiftDate(1)" title="翻到下一个存档交易日">下一日 ›</button>
+      <button onclick="gotoToday()" title="回到今日实时页（当日无档的读口各自标注生效日）">今日</button>
+      <span id="dateHint" class="kpl-sub"></span>
       <span class="pill" id="srcPill"><span class="dot"></span>数据源正常</span>
       <span class="pill" id="refreshPill"><span class="dot"></span><span id="refreshAt">未刷新</span></span>
       <button onclick="loadAll(); kplGlobalDateRefresh(true)">刷新</button>

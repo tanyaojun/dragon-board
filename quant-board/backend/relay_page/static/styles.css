@@ -214,6 +214,8 @@
   .main{flex:1;min-width:0;display:flex;flex-direction:column}
   .topbar{display:flex;align-items:center;position:sticky;top:0;z-index:30;background:#fff;border-bottom:1px solid var(--border);
           padding:9px 22px;display:flex;align-items:center;gap:10px;min-height:var(--top-h)}
+  /* 顶栏按钮文案短（上一日/下一日/今日），窗口变窄时禁止折行挤压 */
+  .topbar button{white-space:nowrap;flex-shrink:0}
   .crumb{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
   .crumb b{color:var(--text);font-weight:600}
   .crumb .sep{color:var(--muted2)}
