@@ -989,7 +989,9 @@ def get_auction_trial(date: str | None = None) -> dict[str, Any]:
 
 @router.get("/auction-sector-nodes")
 def get_auction_sector_nodes(date: str | None = None) -> dict[str, Any]:
-    """竞价冻结板块节点读口：冻结档直取 / 过窗结算落库 / 未过窗 not_due（纯读零外呼）。"""
+    """竞价冻结板块节点读口：冻结档直取 / 过窗结算落库 / 未过窗 not_due。master 模式
+    当日撮合窗口内首次读补撮合后行情（≤300 码/批 × ≤10 批，每交易日至多一轮），
+    其余情形纯读零外呼。"""
     from datetime import datetime, timedelta, timezone
     date = (date or "").strip()
     if not date:

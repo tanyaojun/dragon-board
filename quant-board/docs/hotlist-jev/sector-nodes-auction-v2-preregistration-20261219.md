@@ -8,6 +8,8 @@
 > **裁决（2026-12-20）**：「竞价零承接 / 竞价有承接」两档 E1 门未过，不上线（§9.1）；龙头锚轴侧的
 > 板块读数改动并入 vA12「锚档只评可买人群」立项
 > （`auction-leader-vA12-buyable-anchor-preregistration-20261220.md`），不改 vA11。
+> **合并前评审修订（2026-12-20）**：窗内补源每交易日每进程至多一轮 + 同日结算串行（§五 / §十一.3）；
+> 截断名单只收需要新行情码的板块；需码集为空不设撮合前口径标记（§五）；承接态与断零门同口径（§六）。
 
 ## 一、定位与代际
 
@@ -94,12 +96,17 @@ basis 同 a1；notes 只放数据事实与可考性原因。
 
 - **当日撮合窗口内（09:25:00 ≤ 时刻 < 09:30:00）触发冻结**：需码集 = 行集内有 T-1 档行或家数史可考板块的成员 ∪ 昨日龙一代码，
   按优先序取（T-1 档行序板块优先，其次家数史可考板块；板块内龙一优先、成员升序）；在 **3000 码**上限处**整板块截断**并披露
-  被截板块（`meta.pctSource.truncatedBoards`，被截板块记不可考）。行情走 `fetch_full_market_pcts`：池内 matched 权威 →
+  被截板块（`meta.pctSource.truncatedBoards`，被截板块记不可考；溢出点之后无需新行情码的板块——成员行情已全部在
+  matched 档——不占预算、不列入截断）。行情走 `fetch_full_market_pcts`：池内 matched 权威 →
   腾讯 qt 竞价窗口批量行情（**≤300 码/批、≤10 批、单轮无重试**）→ 竞价快照档（`ts ≥` 当日 09:25:00 才可作撮合终值）。
-  结果原地注入同一份装配，不二次整体装配。打标链（`leader_board_readings`）同源入口另计 ≤10 批，两处合计 ≤20 批/日。
+  结果原地注入同一份装配，不二次整体装配。**窗内补源每交易日每进程至多一轮**（进程内认领；轮次已用的后续读走快照
+  路径并记 `meta.windowFetchSkipped=true`），冻结路径外呼恒不超过一轮预算。
+  打标链（`leader_board_readings`）同源入口另计 ≤10 批，两处合计 ≤20 批/日。
 - **窗外或历史日**：走 `market_quotes_auction` 快照路径。`ts ≥` 当日 09:25:00 → 撮合后口径照判；否则 `meta.snapshotProxy=true`
   并记原因（`meta.pctSourceState`），**不产出断零标签**（冰点落 unknown 并注记「快照为撮合前口径，竞价涨停 0 家不可证」）；
   强承接 / 先手为下界读法照常可判。快照缺档 `meta.snapshotProxy=null`（无快照不等于撮合后口径），整档降级（同 a1）。
+  需码集为空（成员与龙一行情全部在 matched 档、读数不依赖快照行）时不设口径标记（`snapshotProxy=false`，
+  `pctSourceState` 记原因），原始 0 按可证处理。
 - 窗内腾讯与快照均未补到行情 → 按快照路径处理，不因注入为空整档降级；仅快照缺档时整档降级（同 a1）。
 - 需码集规模实测（master 口径，生产库只读、零外呼）：12-12 / 12-15 / 12-16 / 12-17 / 12-18 五个交易日需取行情码
   1901 / 1853 / 2013 / 1852 / 1906（约 7 批），3000 上限内零截断。
@@ -113,13 +120,15 @@ basis 同 a1；notes 只放数据事实与可考性原因。
 | n0aRaw | int \| null | null | 成员行情可考者中的竞价涨停原始家数（不施断零门） |
 | memberN | int | 0 | 成员数 |
 | knownN | int | 0 | 成员行情可考数 |
-| cont | str | "unknown" | 竞价承接态五态：none_prev / zero / partial / full / unknown |
+| cont | str | "unknown" | 竞价承接态五态：none_prev / zero / partial / full / unknown（与断零门同口径：家数被判不可考时为 unknown；原始家数见 n0aRaw） |
 
-master 模式下行级另有 `sectorId`（冻结行键集之外的实体关联键），档级有 `masterVersion`（装配层 master 分支既有合同）。
+master 模式下行级另有 `sectorId`、`masterBasis`（冻结行键集之外的实体关联键，主数据合同），档级有 `masterVersion`
+（装配层 master 分支既有合同）。
 
 meta 新增：`pctSource`（窗内路径的行情源读数：matchedN / tencentN / snapshotN / requests / snapshotUsed / snapshotTs /
 missingN / truncatedN / truncatedBoards / reason）、`snapshotProxy`（bool，所用快照为撮合前口径；快照缺档为 null）、`pctSourceState`
-（撮合前口径时的原因与 snapshotTs）。既有 meta 键不变。`version` 在 a2 档为 `"a2"`。
+（快照口径判定的原因与 snapshotTs：撮合前口径 / 需码集为空不依赖快照）、`windowFetchSkipped`（bool，窗内读时当日补源轮次
+已用、本次按快照路径结算）。既有 meta 键不变。`version` 在 a2 档为 `"a2"`。
 
 ## 七、前端（竞价试盘页【节点】列）
 
@@ -143,7 +152,7 @@ missingN / truncatedN / truncatedBoards / reason）、`snapshotProxy`（bool，�
 | A2 | 龙头锚轴·龙一续板上调 | L4∩龙一续板封板率高于 L4∩龙一未涨停或不可考 ≥15pp；逐日同向 ≥2/3；续板龙头 n ≥ 10 |
 | S | 锚档刻度 | M5（M4 + 龙一续板上调）三档：L5 ≥65%、L4 落 [35%, 65%]、低 <15%；且留一日 Brier(M5) ≤ Brier(M4) |
 
-不过门 → 对应轴 / 档不上线。
+样本数门槛按两组各计（对照侧同门槛；较本表单侧措辞更严，本轮各门两组均过线，结论不受影响）。不过门 → 对应轴 / 档不上线。
 
 ### 9.1 结果（窗口 2026-11-17~12-18；报告 `sector-master-reevidence-2026-12-20-a2.md`）
 
@@ -183,16 +192,18 @@ missingN / truncatedN / truncatedBoards / reason）、`snapshotProxy`（bool，�
 
 1. 出标覆盖与不可判：出标板块日占比相对 a1（8/655）的变化；unknown 板块日占比相对 a1（164/655）收窄；
    撮合前口径日（`snapshotProxy=true`）与预算截断板块单列统计；
-2. 行情预算：冻结路径 `requests ≤ 10`/日；与打标链合计 ≤20 批/日；
+2. 行情预算：冻结路径外呼恒 `requests ≤ 10`/日（窗内补源每交易日每进程至多一轮）；与打标链合计 ≤20 批/日；
 3. 两档复评：a2 冻结行已落承接读数（`cont / n0aRaw / memberN / knownN / promA / leaderSealed`），累积满 5 个交易日撮合后口径样本后
    按 §九 E1 原阈值复评（零承接板块日 n ≥ 20、差 ≥15pp、逐日同向 ≥2/3）；过门再按新代际立项，不过门维持不贴标。
 
 ## 十一、已知边界与披露
 
-1. 新出现板块（T-1 无节点档且家数史不可考）不设任何竞价标，读数不出行；
+1. 新出现板块（T-1 无节点档且家数史不可考）不设任何竞价标：行内 node=null 回落 T-1 收盘节点，不取成员行情，读数键按不可考落档；
 2. 历史证据的行情多为撮合前虚拟匹配价（§2.4），撮合后口径的校正靠前向验证；
-3. 冻结由读口懒触发：当日 09:30 前无页面读 → 走快照路径，冰点落 unknown 并披露（`snapshotProxy`）；并发页面读可能触发多次结算
-   （腾讯行情 30 秒缓存且批内码集相同，实际重复外呼概率低），前向验证核对 `meta.pctSource.requests`；
+3. 冻结由读口懒触发：当日 09:30 前无页面读 → 走快照路径，冰点落 unknown 并披露（`snapshotProxy`）。试盘页在竞价时段
+   每 3 秒轮询读口：同日结算串行（进程内每日期锁，并发读只结算一次，其余读直取落库结果）；窗内补源每交易日每进程至多
+   一轮，未固化档（当日 degraded）的重复读只重算、不重复外呼；8000 重启后认领重置（每进程各一轮）。前向验证核对
+   `meta.pctSource.requests` 与 `windowFetchSkipped`；
 4. 窗内注入行情的日子，行级 `amountObs`（成交额观察位，不进判据）只含池内 matched 成交额；
 5. 家数史兜底（`board_count_history`）键域为打标链板块名，标准名行可能取不到 → 这类板块按「新出现板块」不贴标（不伪可考）；
 6. 昨日有封板但竞价承接未命中档的板块（含竞价涨停 0 家）仍回落 T-1 收盘节点——a1 的「误导态」未在本代际处理，读数已在行内；

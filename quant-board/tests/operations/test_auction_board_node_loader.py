@@ -458,10 +458,9 @@ def test_needed_quote_codes_in_order_priority(patch_heavy):
         ["700001", "600100", "000002"]
 
 
-def test_cap_codes_by_board_whole_board(patch_heavy):
-    """整板块截断：加入下一板块会超预算即停止，其后板块全部进 truncated_boards
-    （不做板块内部分截取）。"""
-    db = _fake_db(matched={"600002": {"pct": 10.0, "amount": 1e7}})
+def _cap_inputs(matched):
+    """整板块截断用例装配：T-1 档两行（乙板块/算力）+ 家数史可考的机器人。"""
+    db = _fake_db(matched=matched)
     db["hotlist_jev_sector_nodes"].docs[0]["rows"] = [
         {"board": "乙板块", "node": "weakening", "count": 1,
          "leader": {"code": "700001", "name": "龙一"}},
@@ -470,6 +469,13 @@ def test_cap_codes_by_board_whole_board(patch_heavy):
     ]
     inputs = asn.load_auction_board_inputs(db, _DATE)
     inputs["boards"].add("机器人")
+    return inputs
+
+
+def test_cap_codes_by_board_whole_board(patch_heavy):
+    """整板块截断：加入下一板块会超预算即停止，其后需要新行情码的板块全部进
+    truncated_boards（不做板块内部分截取）；其后无需新码的板块不列入截断。"""
+    inputs = _cap_inputs({"600002": {"pct": 10.0, "amount": 1e7}})
     ordered = ["乙板块", "算力", "机器人"]
     codes, truncated = asn.cap_codes_by_board(inputs, ordered, 2)
     assert codes == ["700001", "600100"] and truncated == ["机器人"]
@@ -477,6 +483,11 @@ def test_cap_codes_by_board_whole_board(patch_heavy):
     assert codes2 == ["700001"] and truncated2 == ["算力", "机器人"]
     codes3, truncated3 = asn.cap_codes_by_board(inputs, ordered, 10)
     assert codes3 == ["700001", "600100", "000002"] and truncated3 == []
+    # 溢出点之后成员行情已全部在 matched 档的板块：不占预算、不列入截断
+    inputs_m = _cap_inputs({"600002": {"pct": 10.0, "amount": 1e7},
+                            "000002": {"pct": 9.99, "amount": 5e6}})
+    codes_m, truncated_m = asn.cap_codes_by_board(inputs_m, ordered, 1)
+    assert codes_m == ["700001"] and truncated_m == ["算力"]
 
 
 # ── a2 读数层断零门（generation 参数） ──
@@ -497,6 +508,7 @@ def test_a2_readings_zero_carry_gates_vs_a1_default(patch_heavy):
     inputs_p["snapshot_proxy"] = True
     rd_p = asn.auction_board_readings(inputs_p, "算力", generation="a2")
     assert rd_p["node"] == "unknown" and rd_p["n0a"] is None
+    assert rd_p["cont"] == "unknown"            # 承接态与断零门同口径
     assert any("快照为撮合前口径，竞价涨停 0 家不可证" in n for n in rd_p["notes"])
     rd_p1 = asn.auction_board_readings(inputs_p, "算力")
     assert rd_p1["node"] is None                    # a1 默认不受该门影响
@@ -634,6 +646,7 @@ def test_leader_truncated_board_unjudgeable_with_matched_limit_up(
     cut = readings["甲板块"]
     assert cut["knownN"] == 1 and cut["n0aRaw"] == 1    # matched 行计入原始读数
     assert cut["n0a"] is None and cut["node"] == "unknown"
+    assert cut["cont"] == "unknown"
     assert any("行情预算截断，成员竞价涨幅不可考" in n for n in cut["notes"])
 
 

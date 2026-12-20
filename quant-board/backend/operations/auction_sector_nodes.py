@@ -22,11 +22,13 @@ fetch_full_market_pcts：matched → 腾讯 qt 竞价窗口批量行情（现价
 才可作撮合终值，早于它=9:20 虚拟匹配口径）。
 
 代际：master 模式出标 a2（判据见 classify_auction_board_day_a2；结算窗内
-按板块优先序整板块补撮合后行情，窗外/历史日快照路径带撮合前口径标记）；
-legacy 模式逐字保持 a1，历史 a1 冻结档不改写。
+按板块优先序整板块补撮合后行情，每交易日每进程至多一轮，其后读走快照
+路径；窗外/历史日快照路径带撮合前口径标记）；legacy 模式逐字保持 a1，
+历史 a1 冻结档不改写。
 """
 from __future__ import annotations
 
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -61,6 +63,13 @@ _SETTLE_ROW_KEYS = ("board", "node", "basis", "notes", "prevNode", "n1",
 # a2 冻结档追加行键（既有键顺序与取值不变，新键追加在后）：断零原始家数、
 # 成员宇宙数、行情可考数、竞价承接五态
 _SETTLE_ROW_KEYS_A2 = ("n0aRaw", "memberN", "knownN", "cont")
+
+# 懒触发读口的重复读防护（进程内）：窗内撮合后行情补源每交易日至多一轮
+# （其后读走快照路径，冻结路径外呼恒不超过一轮预算）；同日结算串行
+_WINDOW_FETCH_CLAIMED: set[str] = set()
+_WINDOW_FETCH_LOCK = threading.Lock()
+_SETTLE_LOCKS: dict[str, threading.Lock] = {}
+_SETTLE_LOCKS_GUARD = threading.Lock()
 
 
 def shanghai_now() -> datetime:
@@ -340,8 +349,9 @@ def needed_quote_codes_in_order(inputs: dict[str, Any]) -> list[str]:
 def cap_codes_by_board(inputs: dict[str, Any], ordered_boards: list[str],
                        cap: int) -> tuple[list[str], list[str]]:
     """需码集整板块预算截断：按板块优先序逐板块累加，加入下一板块会超预算即
-    停止，其后板块全部进 truncated_boards（整板块截断并披露被截板块名，
-    不做板块内部分截取）。"""
+    停止，其后需要新行情码的板块全部进 truncated_boards（整板块截断并披露
+    被截板块名，不做板块内部分截取）；其后无需新码的板块（成员行情已全部
+    在位）不占预算，不列入截断。"""
     codes: list[str] = []
     seen: set[str] = set()
     total = 0
@@ -349,7 +359,9 @@ def cap_codes_by_board(inputs: dict[str, Any], ordered_boards: list[str],
         b_codes = _needed_quote_codes_in_order(inputs, [b])
         b_new = [c for c in b_codes if c not in seen]
         if total + len(b_new) > cap:
-            return codes, list(ordered_boards[i:])
+            return codes, [
+                x for x in ordered_boards[i:]
+                if any(c not in seen for c in _needed_quote_codes_in_order(inputs, [x]))]
         seen.update(b_new)
         codes.extend(b_new)
         total += len(b_new)
@@ -484,7 +496,11 @@ def auction_board_readings(inputs: dict[str, Any],
                        "streak": leader.get("streak")}
     cs = p.get("countSeries")
     count_series = list(cs)[-3:] if isinstance(cs, list) else []
-    cont = board_continuation(n1=n1, n0a_raw=n0a_raw if known_n else None,
+    # 承接态与断零门同口径：a2 下家数被判不可考（撮合前口径/预算截断）时同为 unknown
+    cont_raw = n0a_raw if known_n else None
+    if generation == "a2" and n0a is None:
+        cont_raw = None
+    cont = board_continuation(n1=n1, n0a_raw=cont_raw,
                               member_n=member_n, known_n=known_n)
     return {"board": b, "node": res["node"], "basis": res["basis"],
             "notes": notes, "prevNode": prev_node, "n1": n1, "n0a": n0a,
@@ -500,19 +516,36 @@ def auction_board_readings(inputs: dict[str, Any],
 
 
 def _apply_snapshot_proxy(inputs: dict[str, Any], date: str) -> None:
-    """快照路径口径标记（a2）：快照 ts 早于当日 09:25:00 为 9:20 虚拟匹配口径，
-    竞价涨停 0 家不可证（冰点不判）；快照缺档记 None（无快照不等于撮合后
-    口径）。标记进装配与档级 meta，断零门在读数层落 unknown。"""
+    """快照路径口径标记（a2）：快照缺档记 None（无快照不等于撮合后口径）；快照
+    ts 早于当日 09:25:00 为 9:20 虚拟匹配口径，竞价涨停 0 家不可证（冰点不判）；
+    需码集为空（成员与龙一行情全部在 matched 档、读数不依赖快照行）记 False。
+    标记进装配与档级 meta，断零门在读数层落 unknown。"""
     meta = inputs["meta"]
     ts = meta.get("snapshotTs")
-    proxy = (bool(ts < _auction_day_gate_ms(date))
-             if isinstance(ts, (int, float)) and not isinstance(ts, bool) else None)
+    if not (isinstance(ts, (int, float)) and not isinstance(ts, bool)):
+        proxy = None
+    elif not needed_quote_codes_in_order(inputs):
+        proxy = False
+        meta["pctSourceState"] = {
+            "snapshotTs": ts,
+            "reason": "需码集为空（成员与龙一行情全部在 matched 档），读数不依赖快照"}
+    else:
+        proxy = bool(ts < _auction_day_gate_ms(date))
     inputs["snapshot_proxy"] = proxy
     meta["snapshotProxy"] = proxy
     if proxy:
         meta["pctSourceState"] = {
             "snapshotTs": ts,
             "reason": "快照早于当日 09:25:00（虚拟匹配口径），竞价涨停 0 家不可证"}
+
+
+def _claim_window_fetch(date: str) -> bool:
+    """认领当日窗内撮合后行情补源轮次：每交易日每进程至多一轮，已认领返回 False。"""
+    with _WINDOW_FETCH_LOCK:
+        if date in _WINDOW_FETCH_CLAIMED:
+            return False
+        _WINDOW_FETCH_CLAIMED.add(date)
+        return True
 
 
 def settle_auction_sector_nodes(db: Any, date: str, *,
@@ -522,17 +555,18 @@ def settle_auction_sector_nodes(db: Any, date: str, *,
 
     master 模式升代 a2：当日撮合窗口（09:25:00 ≤ 时刻 < 09:30:00）按板块
     优先序整板块取需码集走 fetch_full_market_pcts 补撮合后行情并注入同一份
-    装配（预算 ≤300 码/批 × ≤10 批，整板块截断披露 truncatedBoards）；窗外/
-    历史日/窗内补源为空走竞价快照档，快照 ts 早于当日 09:25:00 为撮合前口径
-    （snapshotProxy），竞价涨停 0 家不可证（冰点不判）。legacy 模式保持 a1
-    逐字不变，历史冻结档不改写。
+    装配（预算 ≤300 码/批 × ≤10 批，整板块截断披露 truncatedBoards；补源
+    每交易日每进程至多一轮，轮次已用则走快照路径并记 windowFetchSkipped）；
+    窗外/历史日/窗内补源为空走竞价快照档，快照 ts 早于当日 09:25:00 为撮合
+    前口径（snapshotProxy），竞价涨停 0 家不可证（冰点不判）。legacy 模式
+    保持 a1 逐字不变，历史冻结档不改写。
     """
     from backend.services.theme.sector_master.mode import master_mode
     a2 = master_mode()
     now = now or shanghai_now()
     inputs = load_auction_board_inputs(db, date)
     meta = inputs["meta"]
-    if a2 and _in_auction_fetch_window(now, date):
+    if a2 and _in_auction_fetch_window(now, date) and _claim_window_fetch(date):
         codes, truncated = cap_codes_by_board(
             inputs, _settle_board_order(inputs),
             _PCT_FETCH_CHUNK * _PCT_FETCH_MAX_REQUESTS)
@@ -558,6 +592,9 @@ def settle_auction_sector_nodes(db: Any, date: str, *,
             # 腾讯与快照都没补到：不注入，按快照路径处理（不因注入为空整档降级）
             _apply_snapshot_proxy(inputs, date)
     elif a2:
+        if _in_auction_fetch_window(now, date):
+            # 当日窗内补源轮次已用：本次读走快照路径，不重复外呼
+            meta["windowFetchSkipped"] = True
         _apply_snapshot_proxy(inputs, date)
     generation = "a2" if a2 else "a1"
     row_keys = _SETTLE_ROW_KEYS + _SETTLE_ROW_KEYS_A2 if a2 else _SETTLE_ROW_KEYS
@@ -826,10 +863,20 @@ def _persistable(doc: dict[str, Any], date: str | None = None) -> bool:
     return False
 
 
+def _settle_lock(date: str) -> threading.Lock:
+    """同日结算串行锁：懒触发读口下并发读只结算一次，其余读直取其落库结果。"""
+    with _SETTLE_LOCKS_GUARD:
+        lock = _SETTLE_LOCKS.get(date)
+        if lock is None:
+            lock = _SETTLE_LOCKS[date] = threading.Lock()
+        return lock
+
+
 def load_auction_sector_nodes(db: Any, date: str, *, now: datetime | None = None,
                               fetch_fn: Any = None,
                               ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-    """读口单实现：冻结档直取；过窗未冻结 → 结算落库（幂等）+返回；未过窗 → not_due。"""
+    """读口单实现：冻结档直取；过窗未冻结 → 结算落库（幂等）+返回；未过窗 → not_due。
+    同日结算串行（进程内每日期锁，锁内复核冻结档）。"""
     try:
         doc = db[COLLECTION].find_one({"_id": f"{date}:AUCTION_SECTOR_NODES"})
         if doc and doc.get("rows") is not None:
@@ -839,17 +886,24 @@ def load_auction_sector_nodes(db: Any, date: str, *, now: datetime | None = None
     if not auction_nodes_due(date):
         return None, {"state": "not_due", "freezeGate": "09:27:00",
                       "now": shanghai_now().isoformat(timespec="seconds")}
-    try:
-        doc = settle_auction_sector_nodes(db, date, now=now, fetch_fn=fetch_fn)
-    except Exception as exc:  # noqa: BLE001 — 结算失败 fail-visible
-        return None, {"state": f"settle_failed:{type(exc).__name__}",
-                      "reason": str(exc)[:200]}
-    if not _persistable(doc, date):
-        return doc, {"state": "settled_unpersisted", "source": "computed_on_read",
-                     "reason": "原料未闭合（快照缺/板块宇宙缺），不落库固化；下次读重算"}
-    try:
-        db[COLLECTION].replace_one({"_id": doc["_id"]}, doc, upsert=True)
-    except Exception as exc:  # noqa: BLE001 — 落库失败不丢计算结果
-        return doc, {"state": "settled", "source": "computed_on_read",
-                     "persistError": type(exc).__name__}
-    return doc, {"state": "settled", "source": "computed_on_read"}
+    with _settle_lock(date):
+        try:
+            again = db[COLLECTION].find_one({"_id": f"{date}:AUCTION_SECTOR_NODES"})
+        except Exception:  # noqa: BLE001 — 复核读失败按未冻结处理，交结算
+            again = None
+        if again and again.get("rows") is not None:
+            return again, {"state": "frozen", "source": COLLECTION}
+        try:
+            doc = settle_auction_sector_nodes(db, date, now=now, fetch_fn=fetch_fn)
+        except Exception as exc:  # noqa: BLE001 — 结算失败 fail-visible
+            return None, {"state": f"settle_failed:{type(exc).__name__}",
+                          "reason": str(exc)[:200]}
+        if not _persistable(doc, date):
+            return doc, {"state": "settled_unpersisted", "source": "computed_on_read",
+                         "reason": "原料未闭合（快照缺/板块宇宙缺），不落库固化；下次读重算"}
+        try:
+            db[COLLECTION].replace_one({"_id": doc["_id"]}, doc, upsert=True)
+        except Exception as exc:  # noqa: BLE001 — 落库失败不丢计算结果
+            return doc, {"state": "settled", "source": "computed_on_read",
+                         "persistError": type(exc).__name__}
+        return doc, {"state": "settled", "source": "computed_on_read"}
