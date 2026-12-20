@@ -3,8 +3,8 @@
 
 - GET /api/hotlist-jev/trading-calendar：休市日集合 + 抓取时间；源不可用
   ok:false + degraded（fail-visible，前端降级周末判定，不伪造日历）。
-纯读；外部源适配与缓存见 market_proxy/tdx_calendar（独立路由文件，
-避开 hotlist_jev_routes 在途改动）。
+纯读；外部源适配与缓存见 market_proxy/tdx_calendar（单日历单源，不做后端侧
+交易日判定，判定语义在前端 isTradingDay）。
 """
 from __future__ import annotations
 

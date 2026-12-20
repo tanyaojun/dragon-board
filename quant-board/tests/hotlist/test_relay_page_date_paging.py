@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """relay_page 顶栏日期分页守卫（档期分页：页面=单日档，框值=所显示数据归属日）。
 
-需求（2026-12-20 用户裁决）：回退显示方案弃用——选非交易日不得「框值 12-20、
+需求：回退显示方案弃用——选非交易日不得「框值 12-20、
 数据显示 12-18」的暗回退；改为按日期分页：
 1. 上一日/下一日只在存档交易日序列上翻页（今日实时页不并入翻页候选）；
 2. 「今日」按钮直达今日实时页；
@@ -64,7 +64,10 @@ def test_apply_date_snap_contract(html: str) -> None:
     assert "dateFallback" in fn, "定位锚=读口 dateFallback 标记（生效日=数据归属日）"
     assert "dateHint" in fn, "定位必须显式提示（requested → served）"
     assert "dispatchEvent" in fn, "定位后走统一 change 链重载（框值与数据同日）"
-    assert "isTradingDay(requested)" in fn, "非交易日必定位（节假日吃日历，不只周末）"
+    # 今日实时页例外=今日且今日为交易日；其余 requested 主轴 fallback 必定位
+    # （含未来交易日手工输入/日历窗口外节假日/历史缺档，不得残留暗回退页）
+    assert "requested === today && isTradingDay(today)" in fn, "今日交易日例外必须双条件合取"
+    assert "!isTradingDay(requested)" not in fn, "非交易日单条件判定会放过交易日缺档与窗口外节假日"
 
 
 # ── 交易日历接入 ──────────────────────────────────────────────────
@@ -73,8 +76,9 @@ def test_trading_calendar_wired(html: str) -> None:
     """节假日分页吃上交所交易日历（通达信官方节假日接口读口）；降级不阻断。"""
     fetch = _fn(html, "calFetch")
     assert "trading-calendar" in fetch, "日历读口必须接入"
+    assert "600e3" in fetch, "degraded/网络失败均须写退避窗（不逐轮询重打读口）"
     ensure = _fn(html, "calEnsure")
-    assert "fetchedAt" in ensure and "600e3" in ensure, "日历保鲜：当日复用+失败退避，与后端频控预算同档"
+    assert "fetchedAt" in ensure and "_calFailUntil" in ensure, "日历保鲜：当日复用+失败退避窗口生效"
     day_fn = _fn(html, "isTradingDay")
     assert "getDay" in day_fn and "holidays.has" in day_fn, "周末恒休市+节假日吃日历；日历未到降级周末判定"
     snap = _fn(html, "applyDateSnap")

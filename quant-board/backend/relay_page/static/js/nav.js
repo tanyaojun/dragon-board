@@ -285,6 +285,7 @@ function calFetch(){
   return jget('/api/hotlist-jev/trading-calendar').then(r => {
     if (r && r.ok !== false && Array.isArray(r.holidays))
       _cal = { holidays: new Set(r.holidays), fetchedAt: r.fetchedAt };
+    else _calFailUntil = Date.now() + 600e3;   // degraded 档同样退避，不逐轮询重打读口
   }).catch(() => { _calFailUntil = Date.now() + 600e3; });
 }
 // 日历保鲜：成功结果当日复用，失败退避 10 分钟（与后端频控预算同档）
@@ -301,14 +302,16 @@ function isTradingDay(d){
 }
 // 档期定位（snap）：页面只显示日期框所指档期的数据，框值必须=真实存档日或今日实时页。
 // 主时间轴=情绪档(/series)+接力档(relay-index)：requested 无档 → 框值定位到生效日并显式
-// 提示，重载后读口精确命中即稳态；requested 为非交易日（节假日吃日历、日历降级时周末）
-// 必定位，今日实时页例外不定位（当日档随时可能落库）。次级源（打标/复盘）缺口不在
-// 此定位，只在其页面内按 dateFallback 标注生效日（缺位可见，不整页连坐）。返回是否已定位重载。
+// 提示，重载后读口精确命中即稳态（含未来交易日/日历窗口外节假日/历史缺档）；
+// 今日实时页例外不定位（当日档随时可能落库），今日为非交易日（节假日/周末，吃日历）
+// 则定位上一交易日。次级源（打标/复盘）缺口不在此定位，只在其页面内按 dateFallback
+// 标注生效日（缺位可见，不整页连坐）。返回是否已定位重载。
 function applyDateSnap(requested, series, slots){
   const hint = $('dateHint');
+  const today = ymdLocal(new Date());
   const fb = (slots && slots.dateFallback) || (series && series.dateFallback) || null;
   const snap = (fb && fb.served && fb.served !== requested
-    && !isTradingDay(requested)) ? fb.served : null;
+    && !(requested === today && isTradingDay(today))) ? fb.served : null;
   if (snap){
     $('date').value = snap;
     _snapHintServed = snap;
