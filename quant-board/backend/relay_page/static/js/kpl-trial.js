@@ -84,7 +84,7 @@ function kplBidRender(){
   $(conf.p + 'PlateTable').innerHTML = (pn || (!q && allSum.n))
     ? ph + '</tbody>' : '<tbody><tr><td class="empty">' + (q ? '无匹配板块（过滤词无命中）' : '暂无板块（等待推送）') + '</td></tr></tbody>';
   $(conf.p + 'StockTitle').textContent = sel ? sel + ' · 竞价个股'
-    : '全部 · 竞价个股（点左侧板块筛选）';
+    : '全部 · 竞价个股';
   const rows = kplDabanRows('kplbid');
   const pageRows = kplDabanPaginate('kplbid', rows);
   let html = '<thead><tr><th>代码</th><th>名称</th>'

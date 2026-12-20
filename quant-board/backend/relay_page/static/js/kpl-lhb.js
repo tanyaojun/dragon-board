@@ -534,6 +534,11 @@ function kplDabanPoolNote(view){
   const cur = (snap.current_ids || []).length;
   return uni > cur ? ` · 全日曾入池 ${uni} 只（已掉出 ${uni - cur} 只不列示）` : '';
 }
+// ST 股判定：*ST / ST / S*ST / SST 四种前缀变体（仅前缀命中，不误伤含字母的正常名称）
+function kplIsSTName(name){
+  const s = String(name || '').trim();
+  return !!s && (/\*ST/i.test(s) || /^(ST|SST)/i.test(s));
+}
 function kplDabanRows(view, all){
   const conf = DABAN_PAGES[view];
   let rows = ((KPL.daban[conf.pid] || {}).items) || [];
@@ -545,6 +550,8 @@ function kplDabanRows(view, all){
     const cur = new Set(snap.current_ids.map(String));
     rows = rows.filter(r => cur.has(String(r.stock_id)));
   }
+  // 涨停/炸板/跌停池不列示 ST 股：左表家数/板块或原因聚合与右表个股列表同口径（展示层过滤，快照原始数据不动）
+  if (view === 'kplzt' || view === 'kplzb' || view === 'kpldt') rows = rows.filter(r => !kplIsSTName(r.name));
   if (view === 'kplbid') kplDabanEnrichBidRatio(rows);
   if (!all){
     const q = ($(conf.p + 'Search').value || '').trim().toLowerCase();

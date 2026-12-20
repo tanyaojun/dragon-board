@@ -112,7 +112,7 @@ function kplDabanRender(view){
     ? ph + '</tbody>'
     : '<tbody><tr><td class="empty">' + (q ? '无匹配' + esc(aggName) + '（过滤词无命中）' : '暂无' + esc(aggName) + '（等待推送）') + '</td></tr></tbody>';
   $(conf.p + 'StockTitle').textContent = sel ? sel + ' · ' + conf.title + '个股'
-    : '全部 · ' + conf.title + '个股（点左侧' + aggName + '筛选）';
+    : '全部 · ' + conf.title + '个股';
   let html = '<thead><tr><th>代码</th><th>名称</th>'
     + conf.cols.map(c => kthDaban(c.label, view, c.key)).join('') + '</tr></thead><tbody>';
   const pageRows = kplDabanPaginate(view, rows);
