@@ -9,8 +9,9 @@ master 与 legacy 双口径并列）+ M5（M4 + 龙一续板 L4 上调 L5，可�
 三档刻度与门旗；⑤冲突板块候选成员口径
 诊断（粗桶/映射并集/KPL 同名题材三候选集逐板块-日 n1/n0a/承接，仅诊断不挑选
 主源）；⑥板块日结局表（竞价承接零承接/有承接两档 × 当日收盘节点组的板块-日
-结局，双口径并列 + E1 门）。另附收盘链封板家数对照（legacy 侧先按同原料重建
-并与档内值校验，校验通过才出对照）。
+结局，双口径并列 + E1 门）；⑦竞价可买人群候选轴（P=已结算可买行、H=P 中 M4=4
+行：候选轴逐日表 / X1×X2 交叉表 / 三档格与留一日 Brier / 轴门与 S 门）。另附收盘链
+封板家数对照（legacy 侧先按同原料重建并与档内值校验，校验通过才出对照）。
 试盘行经共享读 helper（load_trial_rows）读取：冻结档缺席的日期会按该 helper 的
 幂等规则补写试盘冻结缓存（kpl_auction_trial_frozen），除此之外不写任何集合。
 输出 JSON 落 data/backups/sector_master/，报告 md 落 docs/hotlist-jev/。
@@ -19,6 +20,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import re
 import sys
 from datetime import date as _date
 from pathlib import Path
@@ -768,6 +771,308 @@ def buyable_high_cells(rows: list[dict], sealed_key: str) -> dict:
             "byFade": {k: cell(by_fade.get(k) or []) for k in _BUYABLE_FADE_BUCKETS}}
 
 
+# ── ⑦ 竞价可买人群候选轴 ─────────────────────────────────────────────────────
+
+# ⑦ 候选轴定义（vA12）：test=假设封板率更强的一侧；任一原料不可考的行两侧都
+# 不入；阈值常量一律 import 自 auction_leader_ammo。
+BUYABLE_AXES = (
+    {"code": "X1", "name": "龙一竞价续板", "material": "行级既有键（master 列）",
+     "test": "leaderSealedMaster=True", "ctrl": "leaderSealedMaster=False"},
+    {"code": "X2", "name": "首帧涨停·回落<1pp",
+     "material": "行级既有键；1pp 档沿用 _BUYABLE_FADE_BUCKETS；首帧缺席不入",
+     "test": "firstAtLimit=True 且 fadePp<1",
+     "ctrl": "firstAtLimit=True 且 fadePp≥1，或 firstAtLimit=False（首帧未涨停）"},
+    {"code": "X3", "name": "X1∪X2 合并", "material": "派生轴（X1/X2 取或）",
+     "test": "X1 test 或 X2 test", "ctrl": "X1、X2 均可考且均为对照"},
+    {"code": "X4", "name": "板块承接足", "material": "行级既有键；none_prev/zero/unknown 不入",
+     "test": "contMaster='full'", "ctrl": "contMaster='partial'"},
+    {"code": "X5", "name": "同板跟风占池比",
+     "material": "试盘冻结行重建（与 M4 同源：sector_follow_count）",
+     "test": "followState='counted' 且 followRatio≥SECTOR_FOLLOW_RATIO_TH",
+     "ctrl": "counted 且 <SECTOR_FOLLOW_RATIO_TH"},
+    {"code": "X6", "name": "承接不薄",
+     "material": "试盘冻结行重建（与 M4 同源：absorb_metrics）",
+     "test": "absorbThin=False", "ctrl": "absorbThin=True"},
+    {"code": "X7", "name": "成交消耗率低",
+     "material": "试盘冻结行重建（与 M4 同源：absorb_metrics）",
+     "test": "consumePct<ABSORB_CONSUME_THIN_PCT", "ctrl": "≥ABSORB_CONSUME_THIN_PCT"},
+    {"code": "X8", "name": "剩余封单占流通足",
+     "material": "试盘冻结行重建（与 M4 同源：absorb_metrics）",
+     "test": "residualFloatPct≥ABSORB_RESIDUAL_THIN_FLOAT_PCT",
+     "ctrl": "<ABSORB_RESIDUAL_THIN_FLOAT_PCT"},
+    {"code": "X9", "name": "队列稳定",
+     "material": "试盘冻结行重建（与 M4 同源：absorb_metrics）",
+     "test": "breakRiskLevel='low'", "ctrl": "'mid' 或 'high'"},
+    {"code": "X10", "name": "板内排位前四分位", "material": "已结算档 structFacts",
+     "test": "rankTopQ=True", "ctrl": "rankTopQ=False"},
+    {"code": "X11", "name": "连板高度",
+     "material": "前一交易日 kpl_daban_pool 涨停池日档 items 的 state 读数："
+                 "首板→1 / k连板→k / N天M板→不可考 / 不在场→0；日档缺→不可考",
+     "test": "连板数≥2", "ctrl": "连板数≤1"},
+)
+
+_STATE_CONSEC_RE = re.compile(r"(\d+)连板")
+
+
+def lianban_of_state(state: Any) -> int | None:
+    """涨停池 items 行 state → 连板数（纯函数）：首板→1；k连板→k；N天M板=窗内
+    总板数、末段连板数不可考→None；其余形态/缺席→None。不回溯重算。"""
+    if not isinstance(state, str):
+        return None
+    s = state.strip()
+    if s == "首板":
+        return 1
+    m = _STATE_CONSEC_RE.fullmatch(s)
+    return int(m.group(1)) if m else None
+
+
+def _prev_lianban_states(db: Any, dates: list[str]) -> dict[str, dict]:
+    """打标日 → 前一交易日涨停池日档连板读数（只读）：{"prevDate", "available",
+    "lianban": {code6: 连板数|None}}。前一交易日取涨停池日档日期全集的最近前日；
+    无前日或该日档无 items → available=False（该打标日全行连板不可考）。"""
+    from backend.operations.diagnose_auction_anchor_reestimate import (
+        COLLECTION_DABAN_POOL,
+    )
+    pool_dates = sorted({str(d["_id"]) for d in db[COLLECTION_DABAN_POOL].find({}, {"_id": 1})
+                         if d.get("_id")})
+    prev_cache: dict[str, dict] = {}
+    out: dict[str, dict] = {}
+    for date in dates:
+        prevs = [d for d in pool_dates if d < date]
+        if not prevs:
+            out[date] = {"prevDate": None, "available": False, "lianban": {}}
+            continue
+        prev = prevs[-1]
+        if prev not in prev_cache:
+            doc = db[COLLECTION_DABAN_POOL].find_one({"_id": prev}) or {}
+            items = doc.get("items")
+            if not isinstance(items, list):
+                prev_cache[prev] = {"prevDate": prev, "available": False, "lianban": {}}
+            else:
+                lianban: dict[str, int | None] = {}
+                for it in items:
+                    code6 = str((it or {}).get("stock_id") or "")[-6:]
+                    if code6:
+                        lianban[code6] = lianban_of_state((it or {}).get("state"))
+                prev_cache[prev] = {"prevDate": prev, "available": True,
+                                    "lianban": lianban}
+        out[date] = prev_cache[prev]
+    return out
+
+
+def buyable_axis_value(row: dict, code: str) -> bool | None:
+    """单行候选轴取值（纯函数）：True=test 侧 / False=对照侧 / None=原料不可考
+    （两侧都不入）。数值原料布尔与非数一律不可考，不补 0。"""
+    from backend.analysis.hotlist.auction_leader_ammo import (
+        ABSORB_CONSUME_THIN_PCT,
+        ABSORB_RESIDUAL_THIN_FLOAT_PCT,
+        SECTOR_FOLLOW_RATIO_TH,
+    )
+
+    def _num(v: Any) -> float | None:
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    if code == "X1":
+        v = row.get("leaderSealedMaster")
+        return True if v is True else (False if v is False else None)
+    if code == "X2":
+        at = row.get("firstAtLimit")
+        if at is False:
+            return False
+        fp = _num(row.get("fadePp"))
+        if at is True and fp is not None:
+            return fp < 1
+        return None
+    if code == "X3":
+        x1 = buyable_axis_value(row, "X1")
+        x2 = buyable_axis_value(row, "X2")
+        if x1 is True or x2 is True:
+            return True
+        return False if (x1 is False and x2 is False) else None
+    if code == "X4":
+        v = row.get("contMaster")
+        return True if v == "full" else (False if v == "partial" else None)
+    if code == "X5":
+        if row.get("followState") != "counted":
+            return None
+        v = _num(row.get("followRatio"))
+        return None if v is None else v >= SECTOR_FOLLOW_RATIO_TH
+    if code == "X6":
+        v = row.get("absorbThin")
+        return True if v is False else (False if v is True else None)
+    if code == "X7":
+        v = _num(row.get("consumePct"))
+        return None if v is None else v < ABSORB_CONSUME_THIN_PCT
+    if code == "X8":
+        v = _num(row.get("residualFloatPct"))
+        return None if v is None else v >= ABSORB_RESIDUAL_THIN_FLOAT_PCT
+    if code == "X9":
+        v = row.get("breakRiskLevel")
+        if v == "low":
+            return True
+        return False if v in ("mid", "high") else None
+    if code == "X10":
+        v = row.get("rankTopQ")
+        return True if v is True else (False if v is False else None)
+    if code == "X11":
+        v = row.get("prevLianban")
+        if isinstance(v, int) and not isinstance(v, bool):
+            return v >= 2
+        return None
+    raise ValueError(f"未知候选轴 {code}")
+
+
+def buyable_axis_groups(rows: list[dict]) -> dict[str, dict]:
+    """候选轴分组（纯函数）：每轴出 test 行集 / 对照行集 / 不可考行数。"""
+    out: dict[str, dict] = {}
+    for ax in BUYABLE_AXES:
+        code = ax["code"]
+        test: list[dict] = []
+        ctrl: list[dict] = []
+        unknown = 0
+        for r in rows:
+            v = buyable_axis_value(r, code)
+            if v is True:
+                test.append(r)
+            elif v is False:
+                ctrl.append(r)
+            else:
+                unknown += 1
+        out[code] = {"test": test, "ctrl": ctrl, "unknown": unknown}
+    return out
+
+
+def buyable_cross_cells(rows: list[dict]) -> dict:
+    """X1×X2 交叉表（纯函数）：四格 n/封板数/封板率 + 重叠度；任一侧不可考的行
+    不入格（overlap.unknownN 披露）。"""
+    from backend.operations.diagnose_auction_anchor_reestimate import cell
+    cells: dict[str, list[dict]] = {"bothTest": [], "x1TestX2Ctrl": [],
+                                    "x1CtrlX2Test": [], "bothCtrl": []}
+    unknown = 0
+    for r in rows:
+        x1 = buyable_axis_value(r, "X1")
+        x2 = buyable_axis_value(r, "X2")
+        if x1 is None or x2 is None:
+            unknown += 1
+            continue
+        key = ("bothTest" if x1 and x2
+               else "x1TestX2Ctrl" if x1
+               else "x1CtrlX2Test" if x2 else "bothCtrl")
+        cells[key].append(r)
+    out: dict[str, Any] = {k: cell(v) for k, v in cells.items()}
+    x1_test = cells["bothTest"] + cells["x1TestX2Ctrl"]
+    x2_test = cells["bothTest"] + cells["x1CtrlX2Test"]
+    both = len(cells["bothTest"])
+    out["overlap"] = {
+        "x1TestN": len(x1_test),
+        "x2TestInX1Test": (round(both / len(x1_test), 4) if x1_test else None),
+        "x2TestN": len(x2_test),
+        "x1TestInX2Test": (round(both / len(x2_test), 4) if x2_test else None),
+        "unknownN": unknown}
+    return out
+
+
+# 封板率 Wilson 95% 区间的双侧正态分位
+WILSON_Z_95 = 1.959964
+
+
+def wilson_interval(sealed: Any, n: Any, z: float = WILSON_Z_95) -> tuple | None:
+    """封板率 Wilson 95% 区间（纯函数，百分点）：两态格读数 sealed/n；n 或
+    sealed 非正整数（含空格 n=0）→ None，不伪区间。返回 (下限, 上限)。"""
+    def _count(v: Any) -> int | None:
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+    ns, ks = _count(n), _count(sealed)
+    if not ns or ks is None or ks > ns:
+        return None
+    p = ks / ns
+    denom = 1 + z * z / ns
+    center = (p + z * z / (2 * ns)) / denom
+    half = z * math.sqrt(p * (1 - p) / ns + z * z / (4 * ns * ns)) / denom
+    lo = max(0.0, center - half) * 100
+    hi = min(1.0, center + half) * 100
+    return (round(lo, 1), round(hi, 1))
+
+
+def buyable_select_candidate(passed_codes: list[str], brier_full: dict,
+                             test_n: dict) -> list[str]:
+    """多候选选定排序（纯函数）：留一日 Brier（P 全量口径）最低 → test 行数多
+    → 代号靠前；Brier 缺失排在最后。"""
+    def _key(code: str):
+        b = brier_full.get(code)
+        b_ok = isinstance(b, (int, float)) and not isinstance(b, bool)
+        return (b if b_ok else math.inf, -(test_n.get(code) or 0), code)
+
+    return sorted(passed_codes, key=_key)
+
+
+def buyable_scale_gate(cells: dict, band_evaluable_n: dict,
+                       brier_current: Any, brier_candidate: Any) -> dict:
+    """可买人群 S 门（纯函数）：scale_gate 四项（L5/L4/LOW 带与 Brier 不劣于现行）
+    且三档各格结局可评 n ≥ GATE_MIN_N_AXIS；任一项不过即 FAIL。"""
+    g = scale_gate(cells, brier_current, brier_candidate)
+    ns = {b: int((band_evaluable_n or {}).get(b) or 0) for b in ("L5", "L4", "LOW")}
+    n_ok = all(v >= GATE_MIN_N_AXIS for v in ns.values())
+    g["bandEvaluableN"] = ns
+    g["checks"]["bandNEvaluable"] = n_ok
+    g["passed"] = bool(g["passed"]) and n_ok
+    return g
+
+
+def buyable_scale_candidates(rows: list[dict], axis_passed: dict) -> dict:
+    """可买人群刻度候选（纯函数）：每候选轴在 P 上把其 test 行（M4=4）升 L5、
+    其余行档位不变，出三档格、各格结局可评数与留一日 Brier；基线=现行 M4 三档
+    （可买人群现行无 L5）。只有轴门通过的候选作 S 门判定，其余只披露
+    （axisGatePassed=False、gate=None）。另出「仅可判档行」（现行 M4 非空）的
+    留一日 Brier 稳健性读数（judgeOnly）与候选 L5/L4 格的 Wilson 95% 区间
+    （披露，不进门）；档位不可判行不在任何三档格，但按缺级回落留一日基础率
+    计入 P 全量 Brier。"""
+    from backend.operations import diagnose_auction_anchor_reestimate as dg
+
+    def _evaluable_by_band(level_fn) -> dict[str, int]:
+        by: dict[str, list[dict]] = {}
+        for r in rows:
+            b = dg.three_band(level_fn(r))
+            if b is not None:
+                by.setdefault(b, []).append(r)
+        return {b: sum(1 for r in (by.get(b) or [])
+                       if r.get("outcome") is True or r.get("outcome") is False)
+                for b in ("L5", "L4", "LOW")}
+
+    rows_judge = [r for r in rows if r.get("m4") is not None]
+    cells_m4 = _three_band_cells_by(rows, lambda r: r.get("m4"))
+    brier_m4 = dg.loo_brier(rows, lambda r: r.get("m4"))
+    brier_m4_judge = dg.loo_brier(rows_judge, lambda r: r.get("m4"))
+    out: dict[str, Any] = {"baseline": {"cells": cells_m4, "brier": brier_m4,
+                                        "brierJudgeOnly": brier_m4_judge}}
+    for ax in BUYABLE_AXES:
+        code = ax["code"]
+
+        def level_fn(r: dict, _code: str = code):
+            if r.get("m4") == 4 and buyable_axis_value(r, _code) is True:
+                return 5
+            return r.get("m4")
+
+        cells = _three_band_cells_by(rows, level_fn)
+        brier = dg.loo_brier(rows, level_fn)
+        entry: dict[str, Any] = {
+            "axisGatePassed": bool(axis_passed.get(code)),
+            "cells": cells,
+            "bandEvaluableN": _evaluable_by_band(level_fn),
+            "brier": brier,
+            "brierJudgeOnly": dg.loo_brier(rows_judge, level_fn),
+            "wilson": {b: wilson_interval((cells.get(b) or {}).get("sealed"),
+                                          (cells.get(b) or {}).get("n"))
+                       for b in ("L5", "L4")}}
+        if entry["axisGatePassed"]:
+            entry["gate"] = buyable_scale_gate(cells, entry["bandEvaluableN"],
+                                               brier_m4, brier)
+        else:
+            entry["gate"] = None
+        out[code] = entry
+    return out
+
+
 def _evidence_leader(db: Any, dates: list[str],
                      board_day: dict | None = None) -> dict:
     """龙头档封板率/炸板率分桶（§11 第二条证据）：已结算龙头档 × vA11 高位区
@@ -956,6 +1261,113 @@ def _evidence_leader(db: Any, dates: list[str],
     gates["S"] = {"passed": s_master["passed"],
                   "master": s_master, "legacy": s_legacy}
     out["gates"] = gates
+    # ⑦ 竞价可买人群候选轴：P=已结算可买行（open_at_limit=False，含低位区），
+    # H=P 中 M4=4 行；轴门在 H 上评，刻度候选在 P 上评（H 的 test 行升 L5）。
+    # 行级读数键（leaderSealedMaster/contMaster/首帧）只在高位区行装配，低位行
+    # 不可考；X5–X9 取试盘冻结行重建读数（与 M4 判档同源），X10 取已结算档
+    # structFacts。
+    m4_unknown_by_date: dict[str, int] = {}
+    for f in feats:
+        if f.get("m4") is None:
+            m4_unknown_by_date[f["date"]] = m4_unknown_by_date.get(f["date"], 0) + 1
+    out["sample"]["m4Unknown"] = sum(m4_unknown_by_date.values())
+    out["sample"]["m4UnknownByDate"] = m4_unknown_by_date
+    prev_lb = _prev_lianban_states(db, used)
+    rows_by_key = {(r["date"], r.get("code")): r for r in rows}
+    p_rows: list[dict] = []
+    for f in feats:
+        if f["date"] not in window or f.get("open_at_limit") is not False:
+            continue
+        hi = rows_by_key.get((f["date"], f.get("code"))) or {}
+        lb = prev_lb.get(f["date"]) or {}
+        p_rows.append({
+            "date": f["date"], "code": f.get("code"), "outcome": f.get("outcome"),
+            "m4": f.get("m4"),
+            "leaderSealedMaster": hi.get("leaderSealedMaster"),
+            "contMaster": hi.get("contMaster"),
+            "firstAtLimit": hi.get("firstAtLimit"),
+            "fadePp": hi.get("fadePp"),
+            "followState": f.get("follow_state"),
+            "followRatio": f.get("follow_ratio"),
+            "absorbThin": f.get("absorb_thin"),
+            "consumePct": f.get("consume_pct"),
+            "residualFloatPct": f.get("residual_float_pct"),
+            "breakRiskLevel": f.get("break_risk_level"),
+            "rankTopQ": (facts_by.get((f["date"], f.get("code")))
+                         or {}).get("rankTopQ"),
+            "prevLianban": (None if not lb.get("available")
+                            else (lb.get("lianban") or {}).get(f.get("code"), 0)),
+            "prevLbAvailable": bool(lb.get("available"))})
+    h_rows = [r for r in p_rows if r.get("m4") == 4]
+    groups = buyable_axis_groups(h_rows)
+    axis_gates = {ax["code"]: axis_gate(groups[ax["code"]]["test"],
+                                        groups[ax["code"]]["ctrl"], 1,
+                                        GATE_MIN_DELTA_PP, GATE_MIN_N_AXIS)
+                  for ax in BUYABLE_AXES}
+    daily: list[dict] = []
+    for date in sorted({r["date"] for r in h_rows}):
+        day = [r for r in h_rows if r["date"] == date]
+        entry = {"date": date, "hN": len(day),
+                 "evaluableN": sum(1 for r in day if r.get("outcome") is True
+                                   or r.get("outcome") is False),
+                 "axes": {}}
+        for ax in BUYABLE_AXES:
+            code = ax["code"]
+            t = [r for r in day if buyable_axis_value(r, code) is True]
+            c = [r for r in day if buyable_axis_value(r, code) is False]
+            entry["axes"][code] = {"test": dg.cell(t), "ctrl": dg.cell(c)}
+        daily.append(entry)
+    x11_kinds = {"absent": 0, "first": 0, "consecutive": 0, "nDayM": 0,
+                 "archiveMissing": 0}
+    for r in h_rows:
+        v = r.get("prevLianban")
+        if not r.get("prevLbAvailable"):
+            x11_kinds["archiveMissing"] += 1
+        elif v is None:
+            x11_kinds["nDayM"] += 1
+        elif v == 1:
+            x11_kinds["first"] += 1
+        elif v >= 2:
+            x11_kinds["consecutive"] += 1
+        else:
+            x11_kinds["absent"] += 1
+    scale = buyable_scale_candidates(p_rows,
+                                     {c: g["passed"] for c, g in axis_gates.items()})
+    unj_by_date: dict[str, int] = {}
+    for r in p_rows:
+        if r.get("m4") is None:
+            unj_by_date[r["date"]] = unj_by_date.get(r["date"], 0) + 1
+    scale["unjudgeableN"] = sum(unj_by_date.values())
+    scale["unjudgeableByDate"] = unj_by_date
+    overall_axes = buyable_select_candidate(
+        [ax["code"] for ax in BUYABLE_AXES
+         if ((scale.get(ax["code"]) or {}).get("gate") or {}).get("passed")],
+        {c: ((scale.get(c) or {}).get("brier") or {}).get("brier")
+         for c in (ax["code"] for ax in BUYABLE_AXES)},
+        {c: ((axis_gates.get(c) or {}).get("testN") or 0)
+         for c in (ax["code"] for ax in BUYABLE_AXES)})
+    out["buyableAxes"] = {
+        "axes": [dict(ax) for ax in BUYABLE_AXES],
+        "sample": {
+            "pRows": len(p_rows),
+            "pEvaluable": sum(1 for r in p_rows if r.get("outcome") is True
+                              or r.get("outcome") is False),
+            "hRows": len(h_rows),
+            "hEvaluable": sum(1 for r in h_rows if r.get("outcome") is True
+                              or r.get("outcome") is False)},
+        "axisCounts": {code: {"testN": len(g["test"]), "ctrlN": len(g["ctrl"]),
+                              "unknownN": g["unknown"]}
+                       for code, g in groups.items()},
+        "axisGates": axis_gates,
+        "cross": buyable_cross_cells(h_rows),
+        "scale": scale,
+        "daily": daily,
+        "x11": {"kinds": x11_kinds,
+                "missingDates": [d for d in used
+                                 if not (prev_lb.get(d) or {}).get("available")]},
+        "yizi": (out.get("buyableSplit") or {}).get("一字") or {},
+        "overall": {"anyPassed": bool(overall_axes), "axes": overall_axes,
+                    "selected": (overall_axes[0] if overall_axes else None)}}
     return out
 
 
@@ -1310,6 +1722,14 @@ def render_report(out: dict) -> str:
         lines.append("> 封板率分母=桶内全部行；炸板率分母=炸板结局可考行"
                      "（当日打板日档或 zb_items 缺 → 该行炸板不可考）；"
                      "零承接判 0 要求成员行情覆盖 ≥0.9。")
+        mu4 = sample.get("m4Unknown") or 0
+        if mu4:
+            byd4 = sample.get("m4UnknownByDate") or {}
+            lines.append(f"- 现行档位不可判 {mu4} 份（"
+                         + "、".join(f"{d}×{n}" for d, n in sorted(byd4.items()))
+                         + "；该日档无结构锚读数），不入三档格；结算 headline "
+                         f"{sample.get('settledDocs')} 份，三档各表实际消费 "
+                         f"{(sample.get('settledDocs') or 0) - mu4} 份。")
         lines.append("")
         lines.append("| 桶 | master n | master 封板率 | master 炸板率 | "
                      "legacy n | legacy 封板率 | legacy 炸板率 |")
@@ -1593,6 +2013,214 @@ def render_report(out: dict) -> str:
             lines.append("- 撮合前虚拟匹配口径日（snapshotProxy=真）："
                          + "、".join(proxy_days))
     lines.append("")
+    lines.append("## ⑦ 竞价可买人群候选轴（vA12）")
+    lines.append("")
+    ba = leader.get("buyableAxes") or {}
+    if not ba:
+        lines.append(f"- 不可算：{leader.get('reason') or '龙头档链无数据'}")
+    else:
+        from backend.analysis.hotlist.auction_leader_ammo import (
+            ABSORB_CONSUME_THIN_PCT,
+            ABSORB_RESIDUAL_THIN_FLOAT_PCT,
+            SECTOR_FOLLOW_RATIO_TH,
+        )
+        lines.append("> 人群 P=已结算龙头档中竞价可买行（撮合价未到涨停价，开盘位不可考"
+                     "行不出锚档不入 P）；高位区 H=P 中现行档位 M4=4 行。轴门在 H 上评"
+                     f"（direction=+1，阈值同 ④：差 ≥{GATE_MIN_DELTA_PP:g}pp、逐日同向 "
+                     f"≥{GATE_SAME_DIRECTION_RATIO:.2f}、两组可评 ≥{GATE_MIN_N_AXIS}）；"
+                     "刻度候选在 P 上评（H 的 test 行由 L4 升 L5、其余行档位不变；基线="
+                     "现行 M4，可买人群现行无 L5，如实披露）。"
+                     "**候选轴、阈值与方向先于计算写定**；任一原料不可考的行两侧都不入；"
+                     "结局 None 不入分母不伪 0；空格 n=0、率 —。")
+        lines.append(f"> 阈值常量（import 自 auction_leader_ammo）："
+                     f"SECTOR_FOLLOW_RATIO_TH={SECTOR_FOLLOW_RATIO_TH} / "
+                     f"ABSORB_CONSUME_THIN_PCT={ABSORB_CONSUME_THIN_PCT} / "
+                     f"ABSORB_RESIDUAL_THIN_FLOAT_PCT={ABSORB_RESIDUAL_THIN_FLOAT_PCT}")
+        lines.append("> 原料出处：X1–X4、X10 取已结算档与行级读数；X5–X9 取试盘冻结行"
+                     "重建读数（与 M4 判档同源：absorb_metrics 承接/队列、"
+                     "sector_follow_count 同板跟风）；X11 取前一交易日涨停池日档 state"
+                     " 读数。按已结算档 structFacts 取 X5–X9 时五轴全行不可考"
+                     "（该键未落库）。")
+        lines.append("")
+        lines.append("| 代号 | 轴 | test 侧 | 对照侧 | 原料 |")
+        lines.append("|---|---|---|---|---|")
+        for ax in ba.get("axes") or []:
+            lines.append(f"| {ax.get('code')} | {ax.get('name')} | {ax.get('test')} | "
+                         f"{ax.get('ctrl')} | {ax.get('material')} |")
+        sample = ba.get("sample") or {}
+        daily = ba.get("daily") or []
+        axes7 = ba.get("axes") or []
+        lines.append("")
+        lines.append(f"- 样本：P {sample.get('pRows')} 行（结局可评 "
+                     f"{sample.get('pEvaluable')}）｜H {sample.get('hRows')} 行（可评 "
+                     f"{sample.get('hEvaluable')}）｜交易日 {len(daily)} 天。")
+        lsample = leader.get("sample") or {}
+        mu = lsample.get("m4Unknown") or 0
+        if mu:
+            byd = lsample.get("m4UnknownByDate") or {}
+            lines.append(f"- 已结算档中现行档位不可判 {mu} 份（"
+                         + "、".join(f"{d}×{n}" for d, n in sorted(byd.items()))
+                         + "；该日档无结构锚读数），不入三档格；结算 headline "
+                         f"{lsample.get('settledDocs')} 份，三档各表实际消费 "
+                         f"{(lsample.get('settledDocs') or 0) - mu} 份。")
+        counts7 = ba.get("axisCounts") or {}
+        gates7 = ba.get("axisGates") or {}
+        lines.append("")
+        lines.append("### ⑦-1 轴门（H 上评，direction=+1）")
+        lines.append("")
+        lines.append("| 轴 | test n / 封板率 | 对照 n / 封板率 | 不可考 n | 差 pp | "
+                     "同向 / 反向 / 可评日 | 轴门 |")
+        lines.append("|---|---|---|---|---|---|---|")
+        for ax in axes7:
+            code = ax.get("code")
+            c = counts7.get(code) or {}
+            g = gates7.get(code) or {}
+            lines.append(
+                f"| {code} {ax.get('name')} | {c.get('testN')} / "
+                f"{_pct(g.get('testRate'))} | {c.get('ctrlN')} / "
+                f"{_pct(g.get('ctrlRate'))} | {c.get('unknownN')} | "
+                f"{g.get('gapPp')} | {g.get('sameDays')} / {g.get('oppositeDays')} / "
+                f"{g.get('evaluableDays')} | {'PASS' if g.get('passed') else 'FAIL'} |")
+        cx = ba.get("cross") or {}
+        lines.append("")
+        lines.append("### ⑦-2 X1×X2 交叉（H）")
+        lines.append("")
+        lines.append("| 格 | n | 封板数 | 封板率 |")
+        lines.append("|---|---|---|---|")
+        for key, label in (("bothTest", "X1 test ∩ X2 test"),
+                           ("x1TestX2Ctrl", "X1 test ∩ X2 对照"),
+                           ("x1CtrlX2Test", "X1 对照 ∩ X2 test"),
+                           ("bothCtrl", "X1 对照 ∩ X2 对照")):
+            c = cx.get(key) or {}
+            lines.append(f"| {label} | {c.get('n')} | {c.get('sealed')} | "
+                         f"{_pp_rate(c.get('rate'))} |")
+        ov = cx.get("overlap") or {}
+        lines.append(f"- 重叠度：X1 test 中 X2 test 占 {_pct(ov.get('x2TestInX1Test'))}"
+                     f"（X1 test {ov.get('x1TestN')} 行）｜X2 test 中 X1 test 占 "
+                     f"{_pct(ov.get('x1TestInX2Test'))}（X2 test {ov.get('x2TestN')} 行）｜"
+                     f"任一侧不可考 {ov.get('unknownN')} 行")
+        sc = ba.get("scale") or {}
+        base = sc.get("baseline") or {}
+        bcells = base.get("cells") or {}
+        bbrier = (base.get("brier") or {}).get("brier")
+        lines.append("")
+        lines.append(f"### ⑦-3 刻度候选与 S 门（P；S 门=④ 四项 + 三档各格结局可评 n "
+                     f"≥ {GATE_MIN_N_AXIS}）")
+        lines.append("")
+        lines.append("| 轴 | 轴门 | L5 n / 率（可评 n） | L4 n / 率（可评 n） | "
+                     "LOW n / 率（可评 n） | Brier 候选 / 现行（留一日） | S 门 |")
+        lines.append("|---|---|---|---|---|---|---|")
+
+        def _band_txt(c, e) -> str:
+            return (f"{(c or {}).get('n')} / {_pp_rate((c or {}).get('rate'))}"
+                    f"（可评 {e}）")
+
+        lines.append("| 基线（现行 M4） | — | "
+                     + " | ".join(_band_txt(bcells.get(b), "—")
+                                  for b in ("L5", "L4", "LOW"))
+                     + f" | {bbrier} | — |")
+        for ax in axes7:
+            code = ax.get("code")
+            e = sc.get(code) or {}
+            cells7 = e.get("cells") or {}
+            ev = e.get("bandEvaluableN") or {}
+            br = (e.get("brier") or {}).get("brier")
+            gate7 = e.get("gate")
+            verdict = ("轴门未过·不判定" if gate7 is None
+                       else ("PASS" if gate7.get("passed") else "FAIL"))
+            lines.append(
+                f"| {code} {ax.get('name')} | "
+                f"{'PASS' if e.get('axisGatePassed') else 'FAIL'} | "
+                + " | ".join(_band_txt(cells7.get(b), ev.get(b))
+                             for b in ("L5", "L4", "LOW"))
+                + f" | {br} / {bbrier} | {verdict} |")
+        unj_n = sc.get("unjudgeableN") or 0
+        unj_byd = sc.get("unjudgeableByDate") or {}
+        bcur_j = ((base.get("brierJudgeOnly") or {}).get("brier"))
+        lines.append("")
+        lines.append(
+            f"- P 全量留一日 Brier 含现行档位不可判行 {unj_n} 份（"
+            + "、".join(f"{d}×{n}" for d, n in sorted(unj_byd.items()))
+            + "；不在任何三档格，按缺级回落留一日基础率计入；S 门判定按 P 全量口径"
+              "不变）。仅可判档行稳健性口径（现行 M4 非空）：基线 Brier "
+            f"{bcur_j}｜" + "｜".join(
+                f"{ax.get('code')} {((sc.get(ax.get('code')) or {}).get('brierJudgeOnly') or {}).get('brier')}"
+                for ax in axes7))
+        flips = []
+        for ax in axes7:
+            code = ax.get("code")
+            e = sc.get(code) or {}
+            bf = (e.get("brier") or {}).get("brier")
+            bj = (e.get("brierJudgeOnly") or {}).get("brier")
+            if None not in (bf, bj, bbrier, bcur_j) and (bf <= bbrier) != (bj <= bcur_j):
+                flips.append(str(code))
+        lines.append("- 候选与现行的 Brier 大小关系在两口径下"
+                     + ("翻转的候选：" + "、".join(flips) if flips else "无翻转"))
+        lines.append("")
+        lines.append("### ⑦-3 附：候选 L5/L4 封板率 Wilson 95% 区间（披露，不进门）")
+        lines.append("")
+        lines.append("| 轴 | L5 封板率（Wilson 95%） | L4 封板率（Wilson 95%） |")
+        lines.append("|---|---|---|")
+
+        def _wilson_txt(code, band) -> str:
+            e = sc.get(code) or {}
+            c = (e.get("cells") or {}).get(band) or {}
+            rate = c.get("rate")
+            iv = ((e.get("wilson") or {}).get(band))
+            if not isinstance(rate, (int, float)) or iv is None:
+                return f"{_pp_rate(rate)}（—）"
+            return (f"{rate:.1f}%（{iv[0]:.1f}–{iv[1]:.1f}）")
+
+        for ax in axes7:
+            code = ax.get("code")
+            lines.append(f"| {code} {ax.get('name')} | {_wilson_txt(code, 'L5')} | "
+                         f"{_wilson_txt(code, 'L4')} |")
+        overall = ba.get("overall") or {}
+        lines.append("")
+        if overall.get("anyPassed"):
+            passed7 = [str(c) for c in (overall.get("axes") or [])]
+            sel = overall.get("selected")
+            rule = ("；排序=留一日 Brier(P 全量) 最低 → test 行数多 → 代号靠前"
+                    if len(passed7) > 1 else "")
+            sel_txt = (f"（选定候选：{sel}{rule}）" if sel else "")
+            lines.append("- **总判定：存在轴门与 S 门同时通过的候选："
+                         + "、".join(passed7) + f"** {sel_txt}".rstrip())
+        else:
+            lines.append("- **总判定：可买人群刻度无法钉版"
+                         "（无轴门与 S 门同时通过的候选）**")
+        lines.append("")
+        lines.append("### ⑦-4 逐日表（H）")
+        lines.append("")
+        lines.append("| 日期 | H n | 可评 | "
+                     + " | ".join(str(ax.get("code")) for ax in axes7) + " |")
+        lines.append("|---|---|---|" + "---|" * len(axes7))
+        for d in daily:
+            cols = []
+            for ax in axes7:
+                a = (d.get("axes") or {}).get(ax.get("code")) or {}
+                t, c = a.get("test") or {}, a.get("ctrl") or {}
+                cols.append(f"t {t.get('n')}/{_pp_rate(t.get('rate'))} "
+                            f"c {c.get('n')}/{_pp_rate(c.get('rate'))}")
+            lines.append(f"| {d.get('date')} | {d.get('hN')} | "
+                         f"{d.get('evaluableN')} | " + " | ".join(cols) + " |")
+        lines.append("")
+        lines.append("### ⑦-5 一字行基础率与 X11 连板原料披露")
+        lines.append("")
+        yz = ba.get("yizi") or {}
+        lines.append("- 一字行（撮合价已在涨停价，不进刻度，基础率披露不另判）："
+                     + "｜".join(f"{b} {(yz.get(b) or {}).get('n')} / "
+                                 f"{_pp_rate((yz.get(b) or {}).get('rate'))}"
+                                 for b in ("L5", "L4", "LOW")))
+        x11 = ba.get("x11") or {}
+        kinds = x11.get("kinds") or {}
+        lines.append(f"- X11 原料（H 行前一交易日涨停池日档 state 读数）：不在场→0 "
+                     f"{kinds.get('absent')}｜首板 {kinds.get('first')}｜k连板 "
+                     f"{kinds.get('consecutive')}｜N天M板不可考 {kinds.get('nDayM')}｜"
+                     f"前一交易日日档缺 {kinds.get('archiveMissing')}")
+        if x11.get("missingDates"):
+            lines.append("- 前一交易日涨停池日档缺的打标日："
+                         + "、".join(str(d) for d in x11["missingDates"]))
+    lines.append("")
     lines.append("## 附 收盘链封板家数对照（重建受限，仅供参考，不进切换结论）")
     lines.append("")
     lines.append("> prevCount 列=legacy 与 master 昨封家数逐行不等的板块数"
@@ -1665,6 +2293,12 @@ def main(argv: list[str] | None = None) -> int:
         g = gates.get(name)
         if g:
             print(f"gate {name} (master): {'PASS' if g.get('passed') else 'FAIL'}")
+    ba7 = ((out.get("leader") or {}).get("buyableAxes") or {})
+    if ba7:
+        ov = ba7.get("overall") or {}
+        print("buyableAxes 总判定: "
+              + ("存在轴门与 S 门同时通过的候选: " + "、".join(ov.get("axes") or [])
+                 if ov.get("anyPassed") else "可买人群刻度无法钉版"))
     return 0
 
 

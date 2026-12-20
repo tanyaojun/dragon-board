@@ -229,6 +229,7 @@ def doc_features(doc: dict, row, boards_of: dict | None,
             "break_risk_level": am["break_risk_level"],
             "follow_n": fc["follow_n"], "follow": fc["follow"],
             "follow_state": fc["state"],
+            "follow_pool": fc["follow_pool"], "follow_ratio": fc["follow_ratio"],
             "legacy_ratio_pct": (jj_n / mx_n * 100)
             if (jj_n is not None and mx_n is not None and mx_n > 0) else None,
             "trial_missing": row is None,

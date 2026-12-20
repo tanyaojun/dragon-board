@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import backend.operations.sector_master_reevidence as re_ev
 from backend.operations.sector_master_reevidence import (
+    BUYABLE_AXES,
     GATE_MIN_DELTA_PP,
     GATE_MIN_N_AXIS,
     aggregate_auction,
@@ -12,12 +13,20 @@ from backend.operations.sector_master_reevidence import (
     aggregate_sealed,
     axis_gate,
     board_day_state,
+    buyable_axis_groups,
+    buyable_axis_value,
+    buyable_cross_cells,
+    buyable_scale_candidates,
+    buyable_scale_gate,
+    buyable_select_candidate,
     classify_follow_flip,
     diff_auction_reads,
     e1_gate,
+    lianban_of_state,
     m5_level,
     outcome_group,
     scale_gate,
+    wilson_interval,
 )
 
 
@@ -646,3 +655,270 @@ def test_buyable_high_cells_filters_buyable_only():
     assert fd["首帧涨停·回落≥3pp"]["n"] == 1 and fd["首帧未涨停"]["n"] == 1
     assert fd["首帧缺席"]["n"] == 1
     assert sum(c["n"] for c in fd.values()) == 5
+
+
+# ── ⑦ 竞价可买人群候选轴 ─────────────────────────────────────────────────────
+
+def _axis_row(**kw):
+    base = {"date": "d1", "code": "000001", "outcome": True, "m4": 4,
+            "leaderSealedMaster": None, "firstAtLimit": None, "fadePp": None,
+            "contMaster": None, "followState": None, "followRatio": None,
+            "absorbThin": None, "consumePct": None, "residualFloatPct": None,
+            "breakRiskLevel": None, "rankTopQ": None, "prevLianban": None,
+            "prevLbAvailable": True}
+    base.update(kw)
+    return base
+
+
+def test_buyable_axis_value_three_states():
+    """轴取值三态：True=test / False=对照 / None=不可考（两侧都不入）；
+    布尔形态的数值原料与缺席键一律不可考，不补 0。"""
+    assert buyable_axis_value({"leaderSealedMaster": True}, "X1") is True
+    assert buyable_axis_value({"leaderSealedMaster": False}, "X1") is False
+    assert buyable_axis_value({"leaderSealedMaster": None}, "X1") is None
+    assert buyable_axis_value({}, "X1") is None
+    # X2：回落 <1pp test、≥1pp 对照、首帧未涨停对照、首帧缺席/开盘位缺席不可考
+    assert buyable_axis_value({"firstAtLimit": True, "fadePp": 0.5}, "X2") is True
+    assert buyable_axis_value({"firstAtLimit": True, "fadePp": 1.0}, "X2") is False
+    assert buyable_axis_value({"firstAtLimit": False, "fadePp": 0.5}, "X2") is False
+    assert buyable_axis_value({"firstAtLimit": False, "fadePp": None}, "X2") is False
+    assert buyable_axis_value({"firstAtLimit": True, "fadePp": None}, "X2") is None
+    assert buyable_axis_value({"firstAtLimit": None, "fadePp": 0.5}, "X2") is None
+    # X4：none_prev/zero/unknown 不入
+    assert buyable_axis_value({"contMaster": "full"}, "X4") is True
+    assert buyable_axis_value({"contMaster": "partial"}, "X4") is False
+    for v in ("zero", "none_prev", "unknown", None):
+        assert buyable_axis_value({"contMaster": v}, "X4") is None
+    assert buyable_axis_value({"absorbThin": False}, "X6") is True
+    assert buyable_axis_value({"absorbThin": True}, "X6") is False
+    assert buyable_axis_value({"absorbThin": None}, "X6") is None
+    assert buyable_axis_value({"breakRiskLevel": "low"}, "X9") is True
+    assert buyable_axis_value({"breakRiskLevel": "mid"}, "X9") is False
+    assert buyable_axis_value({"breakRiskLevel": "high"}, "X9") is False
+    assert buyable_axis_value({"breakRiskLevel": None}, "X9") is None
+    assert buyable_axis_value({"rankTopQ": True}, "X10") is True
+    assert buyable_axis_value({"rankTopQ": False}, "X10") is False
+    assert buyable_axis_value({"rankTopQ": None}, "X10") is None
+    # X11：0/1 对照、≥2 test、缺席不可考、布尔不算数
+    assert buyable_axis_value({"prevLianban": 0}, "X11") is False
+    assert buyable_axis_value({"prevLianban": 1}, "X11") is False
+    assert buyable_axis_value({"prevLianban": 2}, "X11") is True
+    assert buyable_axis_value({"prevLianban": None}, "X11") is None
+    assert buyable_axis_value({"prevLianban": True}, "X11") is None
+
+
+def test_buyable_axis_value_thresholds_imported_from_ammo():
+    """X5/X7/X8 阈值取自 auction_leader_ammo 常量（不复制数值）：跨线方向与
+    缺席三态。"""
+    from backend.analysis.hotlist.auction_leader_ammo import (
+        ABSORB_CONSUME_THIN_PCT,
+        ABSORB_RESIDUAL_THIN_FLOAT_PCT,
+        SECTOR_FOLLOW_RATIO_TH,
+    )
+    th = SECTOR_FOLLOW_RATIO_TH
+    assert buyable_axis_value({"followState": "counted",
+                               "followRatio": th + 0.01}, "X5") is True
+    assert buyable_axis_value({"followState": "counted",
+                               "followRatio": th - 0.01}, "X5") is False
+    assert buyable_axis_value({"followState": "counted",
+                               "followRatio": None}, "X5") is None
+    assert buyable_axis_value({"followState": "missing",
+                               "followRatio": 0.9}, "X5") is None
+    assert buyable_axis_value({"followState": None,
+                               "followRatio": 0.9}, "X5") is None
+    c = ABSORB_CONSUME_THIN_PCT
+    assert buyable_axis_value({"consumePct": c - 0.5}, "X7") is True
+    assert buyable_axis_value({"consumePct": c}, "X7") is False
+    assert buyable_axis_value({"consumePct": None}, "X7") is None
+    assert buyable_axis_value({"consumePct": True}, "X7") is None
+    r = ABSORB_RESIDUAL_THIN_FLOAT_PCT
+    assert buyable_axis_value({"residualFloatPct": r}, "X8") is True
+    assert buyable_axis_value({"residualFloatPct": r - 0.01}, "X8") is False
+    assert buyable_axis_value({"residualFloatPct": None}, "X8") is None
+
+
+def test_buyable_axis_x3_merge_and_ctrl_caliber():
+    """X3 合并：test 侧=X1/X2 任一 test；对照侧=两侧都可考且均为对照；任一侧
+    不可考且无 test 侧 → 不可考。"""
+    assert buyable_axis_value({"leaderSealedMaster": True, "firstAtLimit": None,
+                               "fadePp": None}, "X3") is True
+    assert buyable_axis_value({"leaderSealedMaster": None, "firstAtLimit": True,
+                               "fadePp": 0.5}, "X3") is True
+    assert buyable_axis_value({"leaderSealedMaster": False, "firstAtLimit": True,
+                               "fadePp": 2.0}, "X3") is False
+    assert buyable_axis_value({"leaderSealedMaster": False, "firstAtLimit": False,
+                               "fadePp": None}, "X3") is False
+    assert buyable_axis_value({"leaderSealedMaster": False, "firstAtLimit": True,
+                               "fadePp": None}, "X3") is None
+    assert buyable_axis_value({"leaderSealedMaster": None, "firstAtLimit": False,
+                               "fadePp": None}, "X3") is None
+
+
+def test_buyable_axis_groups_counts_and_order():
+    """分组：test/ctrl 行集与 unknown 计数；轴序=BUYABLE_AXES 定义序。"""
+    rows = [_axis_row(leaderSealedMaster=True),
+            _axis_row(leaderSealedMaster=False, outcome=False),
+            _axis_row(leaderSealedMaster=None, outcome=False)]
+    g = buyable_axis_groups(rows)
+    assert list(g) == [ax["code"] for ax in BUYABLE_AXES]
+    assert g["X1"]["test"] == [rows[0]] and g["X1"]["ctrl"] == [rows[1]]
+    assert g["X1"]["unknown"] == 1
+
+
+def test_buyable_cross_cells_four_cells_and_overlap():
+    """X1×X2 交叉：四格 n/封板率、双向重叠度、任一侧不可考不入格。"""
+    rows = [
+        _axis_row(leaderSealedMaster=True, firstAtLimit=True, fadePp=0.5,
+                  outcome=True),
+        _axis_row(leaderSealedMaster=True, firstAtLimit=True, fadePp=2.0,
+                  outcome=False),
+        _axis_row(leaderSealedMaster=False, firstAtLimit=True, fadePp=0.5,
+                  outcome=True),
+        _axis_row(leaderSealedMaster=False, firstAtLimit=True, fadePp=3.0,
+                  outcome=False),
+        _axis_row(leaderSealedMaster=True, firstAtLimit=None, fadePp=None,
+                  outcome=True),
+    ]
+    cells = buyable_cross_cells(rows)
+    assert cells["bothTest"]["n"] == 1 and cells["bothTest"]["rate"] == 100.0
+    assert cells["x1TestX2Ctrl"]["n"] == 1 and cells["x1TestX2Ctrl"]["rate"] == 0.0
+    assert cells["x1CtrlX2Test"]["n"] == 1 and cells["x1CtrlX2Test"]["rate"] == 100.0
+    assert cells["bothCtrl"]["n"] == 1 and cells["bothCtrl"]["rate"] == 0.0
+    ov = cells["overlap"]
+    assert ov["x1TestN"] == 2 and ov["x2TestInX1Test"] == 0.5
+    assert ov["x2TestN"] == 2 and ov["x1TestInX2Test"] == 0.5
+    assert ov["unknownN"] == 1
+
+
+def test_buyable_scale_candidates_upgrades_test_rows_only():
+    """刻度候选：只把 H（m4=4）的 test 行升 L5，其余行档位不变（低位 test 行留
+    低位）；基线=现行 M4（可买人群现行无 L5，L5 空格 n=0 率 None）；轴门未过的
+    候选不出 gate。"""
+    rows = [
+        _axis_row(date="d1", leaderSealedMaster=True, outcome=True),
+        _axis_row(date="d1", leaderSealedMaster=False, outcome=False),
+        _axis_row(date="d1", m4=2, leaderSealedMaster=True, outcome=True),
+        _axis_row(date="d2", m4=3, leaderSealedMaster=None, outcome=False),
+        _axis_row(date="d2", m4=None, leaderSealedMaster=True, outcome=False),
+    ]
+    out = buyable_scale_candidates(rows, {"X1": True})
+    c = out["X1"]["cells"]
+    assert c["L5"] == {"n": 1, "sealed": 1, "rate": 100.0}
+    assert c["L4"] == {"n": 1, "sealed": 0, "rate": 0.0}
+    assert c["LOW"] == {"n": 2, "sealed": 1, "rate": 50.0}
+    base = out["baseline"]["cells"]
+    assert base["L5"] == {"n": 0, "sealed": 0, "rate": None}
+    assert base["L4"]["n"] == 2 and base["LOW"]["n"] == 2
+    assert out["X1"]["axisGatePassed"] is True
+    assert out["X1"]["gate"] is not None
+    assert out["X1"]["bandEvaluableN"] == {"L5": 1, "L4": 1, "LOW": 2}
+    # 稳健性口径：档位不可判行不计入三档格，仅可判档行 Brier 分母更小
+    assert out["X1"]["brier"]["n"] == 5
+    assert out["X1"]["brierJudgeOnly"]["n"] == 4
+    assert out["baseline"]["brierJudgeOnly"]["n"] == 4
+    # Wilson 区间：L5 单格 1/1 → (20.7, 100.0)；L4 单格 0/1 → (0.0, 79.3)
+    assert out["X1"]["wilson"]["L5"] == (20.7, 100.0)
+    assert out["X1"]["wilson"]["L4"] == (0.0, 79.3)
+    not_passed = buyable_scale_candidates(rows, {"X1": False})
+    assert not_passed["X1"]["axisGatePassed"] is False
+    assert not_passed["X1"]["gate"] is None
+    assert not_passed["X1"]["cells"] == c   # 三档格照出，只列作披露
+
+
+def test_buyable_scale_gate_band_n_threshold():
+    """可买 S 门的 n 门：带与 Brier 全过但三档任一格结局可评 n < 门槛 → FAIL。"""
+    cells = {"L5": {"n": 10, "rate": 70.0}, "L4": {"n": 20, "rate": 50.0},
+             "LOW": {"n": 30, "rate": 10.0}}
+    ok = buyable_scale_gate(cells, {"L5": 10, "L4": 20, "LOW": 30},
+                            {"brier": 0.11, "n": 60}, {"brier": 0.10, "n": 60})
+    assert ok["passed"] is True
+    assert ok["checks"]["bandNEvaluable"] is True
+    short = buyable_scale_gate(cells, {"L5": 5, "L4": 20, "LOW": 30},
+                               {"brier": 0.11}, {"brier": 0.10})
+    assert short["checks"]["bandNEvaluable"] is False and short["passed"] is False
+    # 带门与 n 门独立：带门挂照样 FAIL
+    bad_band = buyable_scale_gate({**cells, "L5": {"n": 10, "rate": 60.0}},
+                                  {"L5": 10, "L4": 20, "LOW": 30},
+                                  {"brier": 0.10}, {"brier": 0.10})
+    assert bad_band["passed"] is False
+
+
+def test_buyable_axis_empty_rows_no_zero_fabrication():
+    """空样本不出 0：分组空集、轴门率 None 不过门、刻度候选全空格、Brier n=0、
+    交叉重叠度缺值 None。"""
+    g = buyable_axis_groups([])
+    assert g["X1"] == {"test": [], "ctrl": [], "unknown": 0}
+    gate = axis_gate(g["X1"]["test"], g["X1"]["ctrl"], 1,
+                     GATE_MIN_DELTA_PP, GATE_MIN_N_AXIS)
+    assert gate["passed"] is False and gate["testRate"] is None
+    scale = buyable_scale_candidates([], {"X1": True})
+    assert scale["baseline"]["cells"]["L5"] == {"n": 0, "sealed": 0, "rate": None}
+    assert scale["X1"]["brier"] == {"brier": None, "n": 0, "looDay": False}
+    assert scale["X1"]["gate"]["passed"] is False
+    cross = buyable_cross_cells([])
+    assert cross["overlap"]["x1TestN"] == 0
+    assert cross["overlap"]["x2TestInX1Test"] is None
+
+
+def test_lianban_of_state_parse():
+    """涨停池 state → 连板数：首板=1、k连板=k、N天M板末段连板不可考、其余缺席
+    不可考；不回溯重算。"""
+    assert lianban_of_state("首板") == 1
+    assert lianban_of_state("2连板") == 2
+    assert lianban_of_state("10连板") == 10
+    assert lianban_of_state("10天7板") is None
+    assert lianban_of_state("昨日首板") is None
+    assert lianban_of_state("") is None
+    assert lianban_of_state(None) is None
+    assert lianban_of_state(3) is None
+
+
+def test_wilson_interval_known_values_and_empty():
+    """Wilson 95% 区间：5/10 = 23.7–76.3；空格与非法入参不出区间（不伪）。"""
+    assert wilson_interval(5, 10) == (23.7, 76.3)
+    assert wilson_interval(0, 10) == (0.0, 27.8)
+    assert wilson_interval(10, 10)[1] == 100.0 and wilson_interval(10, 10)[0] > 69.0
+    assert wilson_interval(3, 0) is None
+    assert wilson_interval(None, 5) is None
+    assert wilson_interval(True, 5) is None
+    # 区间含点估计
+    lo, hi = wilson_interval(7, 10)
+    assert lo < 70.0 < hi
+
+
+def test_buyable_select_candidate_order():
+    """多候选选定排序：留一日 Brier(P 全量) 最低 → test 行数多 → 代号靠前；
+    Brier 缺失排最后。"""
+    out = buyable_select_candidate(
+        ["X3", "X1", "X6"], {"X3": 0.0969, "X1": 0.0985, "X6": 0.0969},
+        {"X3": 15, "X1": 8, "X6": 12})
+    assert out == ["X3", "X6", "X1"]          # X3/X6 同 Brier → test 行数多者先
+    assert buyable_select_candidate(["X2", "X3"], {"X2": 0.0977},
+                                    {"X2": 9, "X3": 15}) == ["X2", "X3"]
+    assert buyable_select_candidate(["X9", "X1"], {"X9": None, "X1": 0.1},
+                                    {"X9": 5, "X1": 8}) == ["X1", "X9"]
+
+
+def test_render_report_section7_without_data():
+    """报告 ⑦ 节在龙头档链无数据时不出 0、不抛。"""
+    out = {"follow": [], "auction": [], "sealed": [],
+           "leader": {"reason": "无已结算龙头档（outcomeSealedToday 全缺）"},
+           "candidates": {}, "boardDay": {}}
+    text = re_ev.render_report(out)
+    assert "⑦ 竞价可买人群候选轴" in text
+    assert "不可算：无已结算龙头档（outcomeSealedToday 全缺）" in text
+
+
+def test_render_report_section7_with_minimal_axes():
+    """报告 ⑦ 节在空候选轴数据（全 0 行）下渲染不抛、总判定走「无法钉版」。"""
+    ba = {"axes": [dict(ax) for ax in BUYABLE_AXES],
+          "sample": {"pRows": 0, "pEvaluable": 0, "hRows": 0, "hEvaluable": 0},
+          "axisCounts": {}, "axisGates": {}, "cross": {"overlap": {}},
+          "scale": {"baseline": {"cells": {}, "brier": {"brier": None}}}, "daily": [],
+          "x11": {"kinds": {}, "missingDates": []}, "yizi": {},
+          "overall": {"anyPassed": False, "axes": []}}
+    out = {"follow": [], "auction": [], "sealed": [],
+           "leader": {"buyableAxes": ba}, "candidates": {}, "boardDay": {}}
+    text = re_ev.render_report(out)
+    assert "候选轴、阈值与方向先于计算写定" in text
+    assert "可买人群刻度无法钉版" in text

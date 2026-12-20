@@ -95,6 +95,7 @@ def test_doc_features_assembly():
     assert f["consume_pct"] == 20.0 and f["absorb_thin"] is False
     assert f["follow_n"] == 1 and f["follow"] == [("600121", 5.2)]
     assert f["follow_state"] == "counted"
+    assert f["follow_pool"] == 2 and f["follow_ratio"] == 0.5
     assert f["legacy_ratio_pct"] == 5.0
     assert f["broke"] is True and f["outcome"] is True
     assert f["m1"] == 5 and f["m2"] == 5
@@ -118,6 +119,8 @@ def test_doc_features_unknown_axis_neutral():
     # 有板块归属但当日无可数撮合涨幅 → missing（与无归属分桶，均不伪装 0）
     f3 = DG.doc_features(_doc(), None, {"600120": ["机器人"]}, {}, None)
     assert f3["follow_n"] is None and f3["follow_state"] == "missing"
+    assert f["follow_pool"] is None and f["follow_ratio"] is None
+    assert f3["follow_pool"] is None and f3["follow_ratio"] is None
 
 
 # ── 分桶 / 单调 / 带内 ──────────────────────────────────────────────────────
