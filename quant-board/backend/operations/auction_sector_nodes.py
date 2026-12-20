@@ -20,6 +20,10 @@ leader_board_readings=竞价龙头打标链同构入口（strict=撮合后口径
 fetch_full_market_pcts：matched → 腾讯 qt 竞价窗口批量行情（现价=竞价匹配价，
 预算 ≤300 码/批、≤10 批/轮、单轮无重试）→ 竞价快照档（ts ≥ 当日 09:25:00
 才可作撮合终值，早于它=9:20 虚拟匹配口径）。
+
+代际：master 模式出标 a2（判据见 classify_auction_board_day_a2；结算窗内
+按板块优先序整板块补撮合后行情，窗外/历史日快照路径带撮合前口径标记）；
+legacy 模式逐字保持 a1，历史 a1 冻结档不改写。
 """
 from __future__ import annotations
 
@@ -29,8 +33,11 @@ from typing import Any
 from backend.analysis.hotlist.jev_driver_ammo import DEFAULT_DATASET_ID
 from backend.analysis.hotlist.sector_nodes_auction import (
     AUCTION_NODE_VERSION,
+    AUCTION_NODE_VERSION_A2,
+    MIN_MEMBER_COVERAGE,
     board_continuation,
     classify_auction_board_day,
+    classify_auction_board_day_a2,
 )
 from backend.core.limit_rules import is_limit_up_pct
 from backend.operations.auction_market_snapshot import load_auction_snapshot
@@ -51,6 +58,9 @@ _PCT_FETCH_WINDOW = ((9, 25, 0), (9, 30, 0))
 _SETTLE_ROW_KEYS = ("board", "node", "basis", "notes", "prevNode", "n1",
                     "n0a", "promA", "firstA", "leaderSealed", "leader",
                     "prevFirst", "amountObs", "pctMiss")
+# a2 冻结档追加行键（既有键顺序与取值不变，新键追加在后）：断零原始家数、
+# 成员宇宙数、行情可考数、竞价承接五态
+_SETTLE_ROW_KEYS_A2 = ("n0aRaw", "memberN", "knownN", "cont")
 
 
 def shanghai_now() -> datetime:
@@ -85,6 +95,23 @@ def _auction_pct_of(code: str, matched_rows: dict[str, Any],
     if isinstance(s, dict) and isinstance(s.get("pct"), (int, float)):
         return float(s["pct"]), "snapshot"
     return None, None
+
+
+def _recount_pct_sources(inputs: dict[str, Any]) -> None:
+    """全宇宙单遍扫描行情源计数（pctMissN/srcMatchedN/srcSnapshotN）；
+    行情行注入后重扫保持披露与实际消费行一致。"""
+    n_pct_miss = n_src_matched = n_src_snapshot = 0
+    for code in inputs["b_idx"]:
+        pct, src = _auction_pct_of(code, inputs["matched_rows"],
+                                   inputs["snap_rows"])
+        if pct is None:
+            n_pct_miss += 1
+        elif src == "matched":
+            n_src_matched += 1
+        else:
+            n_src_snapshot += 1
+    inputs["meta"].update({"pctMissN": n_pct_miss, "srcMatchedN": n_src_matched,
+                           "srcSnapshotN": n_src_snapshot})
 
 
 def load_auction_board_inputs(db: Any, date: str, *,
@@ -221,18 +248,9 @@ def load_auction_board_inputs(db: Any, date: str, *,
     # 全宇宙单遍扫描：源计数与缺员披露（逐板块聚合在 auction_board_readings；
     # 可考性约定：成员行情全可考 → 0 是真 0；部分缺 → 0 不可证伪；
     # 宇宙内无成员 → 原始家数 None 不可考，均不伪 0）
-    n_pct_miss = n_src_matched = n_src_snapshot = 0
-    for code in b_idx:
-        pct, src = _auction_pct_of(code, matched_rows, snap_rows)
-        if pct is None:
-            n_pct_miss += 1
-        elif src == "matched":
-            n_src_matched += 1
-        else:
-            n_src_snapshot += 1
-    meta.update({"pctMissN": n_pct_miss, "srcMatchedN": n_src_matched,
-                 "srcSnapshotN": n_src_snapshot,
-                 "boardIndexUniverseN": len(b_idx),
+    _recount_pct_sources({"b_idx": b_idx, "matched_rows": matched_rows,
+                          "snap_rows": snap_rows, "meta": meta})
+    meta.update({"boardIndexUniverseN": len(b_idx),
                  "amountObsNote": "竞价成交额观察位，不进判据"})
 
     from backend.services.theme.sector_master.mode import master_mode
@@ -268,19 +286,96 @@ def load_auction_board_inputs(db: Any, date: str, *,
             "count_hist": count_hist, "meta": meta}
 
 
+def _board_quote_codes(inputs: dict[str, Any], board: str) -> list[str]:
+    """单板块需行情码：昨日龙一代码优先、其后成员升序；已在 matched 档的码
+    剔除（matched 行由装配层自读，优先级不变）。"""
+    p = inputs["prev_rows"].get(board) or {}
+    leader = p.get("leader") if isinstance(p.get("leader"), dict) else {}
+    lcode = str(leader.get("code") or "").strip()[-6:]
+    codes = ([lcode] if lcode else []) \
+        + sorted(inputs["members_by_board"].get(board) or [])
+    matched = inputs["matched_rows"]
+    out: list[str] = []
+    for c in codes:
+        if c and c not in out and c not in matched:
+            out.append(c)
+    return out
+
+
+def _needed_quote_codes_in_order(inputs: dict[str, Any],
+                                 ordered_boards: list[str]) -> list[str]:
+    """按板块优先序展开需行情码集（跨板块去重保持首次出现序）；昨日封板家数
+    不可考（无 T-1 行且无家数史）的板块不取成员行情（承接态无从判）。"""
+    codes: list[str] = []
+    seen: set[str] = set()
+    prev_rows = inputs["prev_rows"]
+    count_hist = inputs["count_hist"]
+    for b in ordered_boards:
+        p = prev_rows.get(b) or {}
+        if not p and not count_hist.get(b):
+            continue
+        for c in _board_quote_codes(inputs, b):
+            if c not in seen:
+                seen.add(c)
+                codes.append(c)
+    return codes
+
+
+def _settle_board_order(inputs: dict[str, Any]) -> list[str]:
+    """结算需码板块优先序：T-1 档行序优先，其次不在档行但家数史可考的
+    行集板块（按名排序）。"""
+    ordered = list(inputs["prev_rows"])
+    ordered += sorted(b for b in inputs["boards"]
+                      if b not in inputs["prev_rows"]
+                      and inputs["count_hist"].get(b))
+    return ordered
+
+
+def needed_quote_codes_in_order(inputs: dict[str, Any]) -> list[str]:
+    """冻结需码集（带优先序，不设预算）：T-1 档行序优先，其次不在档行但家数史
+    可考的行集板块（按名排序）。"""
+    return _needed_quote_codes_in_order(inputs, _settle_board_order(inputs))
+
+
+def cap_codes_by_board(inputs: dict[str, Any], ordered_boards: list[str],
+                       cap: int) -> tuple[list[str], list[str]]:
+    """需码集整板块预算截断：按板块优先序逐板块累加，加入下一板块会超预算即
+    停止，其后板块全部进 truncated_boards（整板块截断并披露被截板块名，
+    不做板块内部分截取）。"""
+    codes: list[str] = []
+    seen: set[str] = set()
+    total = 0
+    for i, b in enumerate(ordered_boards):
+        b_codes = _needed_quote_codes_in_order(inputs, [b])
+        b_new = [c for c in b_codes if c not in seen]
+        if total + len(b_new) > cap:
+            return codes, list(ordered_boards[i:])
+        seen.update(b_new)
+        codes.extend(b_new)
+        total += len(b_new)
+    return codes, []
+
+
 def auction_board_readings(inputs: dict[str, Any],
                            board: Any, *,
                            prom_none_when_no_members: bool = False,
+                           generation: str = "a1",
                            ) -> dict[str, Any] | None:
     """单板块竞价读数（纯计算零 IO；board 名先经 inputs["canon"] 归一，
     不必在 inputs["boards"] 行集内；空名 → None）。
 
     a1 冻结档行全键与结算输出逐键等值；另含打标链读数键：
-    n0aRaw=可考成员竞价涨停原始家数（不施冰点安全门；无可考成员 None）、
-    memberN/knownN=产业树成员数/行情可考数、ladder={first,two,threePlus}
+    n0aRaw=可考成员竞价涨停原始家数（不施断零门；无可考成员 None）、
+    memberN/knownN=成员数/行情可考数、ladder={first,two,threePlus}
     （T-1 ladderShape，各缺 None）、prevLeader={code,name,streak}（T-1 龙一，
     streak 缺 None；无 T-1 行 None）、countSeries=T-1 家数史尾 3、
     inPrevDoc、cont=竞价承接五态、prevDate。
+
+    generation="a2"（master 模式）改走 a2 判据，断零门换为三道：覆盖率门
+    （原始 0 须 knownN/memberN ≥ MIN_MEMBER_COVERAGE，恰等于阈值视为可判）、
+    撮合前口径门（inputs["snapshot_proxy"] 为真时原始 0 不可证）、预算截断门
+    （板块在 inputs["fetch_truncated_boards"] 内则家数不可考）；n0a≥1 为下界
+    读法不设门。返回键集与 a1 相同。
 
     prom_none_when_no_members：板块无产业树成员时 promA 的口径。默认
     False=冻结档/打标链行形（无成员=0，与结算输出逐键等值）；True=证据
@@ -349,16 +444,34 @@ def auction_board_readings(inputs: dict[str, Any],
             bpct, _bsrc = _auction_pct_of(c, matched_rows, snap_rows)
             if bpct is not None and is_limit_up_pct(bpct, c):
                 prom_a += 1
-    # 冰点安全门：n0a=0 须成员行情全可考；部分缺时 0 不可证伪（防伪 0 冰点），
-    # 按不可考走（wzs/strong 为下界判据，缺员只会低估，保守成立，注记披露）
+    # 断零门：a1=冰点安全门（n0a=0 须成员行情全可考；部分缺时 0 不可证伪，
+    # 按不可考走；wzs/strong 为下界判据，缺员只会低估，保守成立）；a2=覆盖率门
+    # + 撮合前口径门 + 预算截断门（n0a≥1 为下界读法不设门）
     n0a = n0a_raw if known_n else None
-    if n0a == 0 and pct_miss > 0:
-        n0a = None
-    res = classify_auction_board_day(
-        prev_node=prev_node, n1=n1, n0a=n0a, prom_a=prom_a,
-        first_a=first_a if known_n else None, leader_sealed=leader_sealed,
-        prev_first=prev_first)
-    notes = res["notes"]
+    gate_notes: list[str] = []
+    if generation == "a2":
+        if n0a == 0 and (member_n == 0
+                         or known_n / member_n < MIN_MEMBER_COVERAGE):
+            n0a = None
+        if n0a == 0 and inputs.get("snapshot_proxy"):
+            n0a = None
+            gate_notes.append("快照为撮合前口径，竞价涨停 0 家不可证")
+        if b in (inputs.get("fetch_truncated_boards") or ()):
+            n0a = None
+            gate_notes.append("行情预算截断，成员竞价涨幅不可考")
+        res = classify_auction_board_day_a2(
+            prev_node=prev_node, n1=n1, n0a=n0a, prom_a=prom_a,
+            first_a=first_a if known_n else None, leader_sealed=leader_sealed,
+            prev_first=prev_first, in_prev_doc=in_prev)
+        notes = gate_notes + res["notes"]
+    else:
+        if n0a == 0 and pct_miss > 0:
+            n0a = None
+        res = classify_auction_board_day(
+            prev_node=prev_node, n1=n1, n0a=n0a, prom_a=prom_a,
+            first_a=first_a if known_n else None, leader_sealed=leader_sealed,
+            prev_first=prev_first)
+        notes = res["notes"]
     if pct_miss > 0:
         notes.append(f"成员行情缺 {pct_miss} 家（竞价涨停家数可能低估）")
     ladder: dict[str, int | None] = {}
@@ -386,21 +499,78 @@ def auction_board_readings(inputs: dict[str, Any],
             "prevDate": inputs["meta"].get("prevDate")}
 
 
-def settle_auction_sector_nodes(db: Any, date: str) -> dict[str, Any]:
-    """竞价冻结节点结算（原料装配→逐板块读数→落库幂等覆盖；原料缺 fail-visible 不伪 0）。"""
-    now = shanghai_now()
+def _apply_snapshot_proxy(inputs: dict[str, Any], date: str) -> None:
+    """快照路径口径标记（a2）：快照 ts 早于当日 09:25:00 为 9:20 虚拟匹配口径，
+    竞价涨停 0 家不可证（冰点不判）；快照缺档记 None（无快照不等于撮合后
+    口径）。标记进装配与档级 meta，断零门在读数层落 unknown。"""
+    meta = inputs["meta"]
+    ts = meta.get("snapshotTs")
+    proxy = (bool(ts < _auction_day_gate_ms(date))
+             if isinstance(ts, (int, float)) and not isinstance(ts, bool) else None)
+    inputs["snapshot_proxy"] = proxy
+    meta["snapshotProxy"] = proxy
+    if proxy:
+        meta["pctSourceState"] = {
+            "snapshotTs": ts,
+            "reason": "快照早于当日 09:25:00（虚拟匹配口径），竞价涨停 0 家不可证"}
+
+
+def settle_auction_sector_nodes(db: Any, date: str, *,
+                                now: datetime | None = None,
+                                fetch_fn: Any = None) -> dict[str, Any]:
+    """竞价冻结节点结算（原料装配→逐板块读数→落库幂等覆盖；原料缺 fail-visible 不伪 0）。
+
+    master 模式升代 a2：当日撮合窗口（09:25:00 ≤ 时刻 < 09:30:00）按板块
+    优先序整板块取需码集走 fetch_full_market_pcts 补撮合后行情并注入同一份
+    装配（预算 ≤300 码/批 × ≤10 批，整板块截断披露 truncatedBoards）；窗外/
+    历史日/窗内补源为空走竞价快照档，快照 ts 早于当日 09:25:00 为撮合前口径
+    （snapshotProxy），竞价涨停 0 家不可证（冰点不判）。legacy 模式保持 a1
+    逐字不变，历史冻结档不改写。
+    """
+    from backend.services.theme.sector_master.mode import master_mode
+    a2 = master_mode()
+    now = now or shanghai_now()
     inputs = load_auction_board_inputs(db, date)
     meta = inputs["meta"]
+    if a2 and _in_auction_fetch_window(now, date):
+        codes, truncated = cap_codes_by_board(
+            inputs, _settle_board_order(inputs),
+            _PCT_FETCH_CHUNK * _PCT_FETCH_MAX_REQUESTS)
+        pcts, src = fetch_full_market_pcts(db, date, codes, now=now,
+                                           fetch_fn=fetch_fn)
+        if src.get("tencentN", 0) > 0 or src.get("snapshotN", 0) > 0:
+            # 行情行原地注入同一份装配（matched 仍由装配层自读，优先级不变）
+            inputs["snap_rows"] = {c: {"pct": pc} for c, pc in pcts.items()
+                                   if c not in inputs["matched_rows"]}
+            src_ts = src.get("snapshotTs")
+            if src_ts is not None:
+                # 快照档缺席（如腾讯全覆盖）时保留装配层原快照 ts 披露
+                meta["snapshotTs"] = src_ts
+            meta["snapshotLate"] = False
+            meta["snapshotN"] = len(inputs["snap_rows"])
+            meta.pop("snapshotMissing", None)
+            _recount_pct_sources(inputs)
+            meta["pctSource"] = {**src, "truncatedBoards": truncated}
+            inputs["snapshot_proxy"] = False
+            meta["snapshotProxy"] = False
+            inputs["fetch_truncated_boards"] = set(truncated)
+        else:
+            # 腾讯与快照都没补到：不注入，按快照路径处理（不因注入为空整档降级）
+            _apply_snapshot_proxy(inputs, date)
+    elif a2:
+        _apply_snapshot_proxy(inputs, date)
+    generation = "a2" if a2 else "a1"
+    row_keys = _SETTLE_ROW_KEYS + _SETTLE_ROW_KEYS_A2 if a2 else _SETTLE_ROW_KEYS
     # 逐板块读数（判据见判据表；node=None=不贴标回落收盘定档）
     rows: list[dict[str, Any]] = []
     n_unknown = 0
     for b in sorted(inputs["boards"]):
-        rd = auction_board_readings(inputs, b)
+        rd = auction_board_readings(inputs, b, generation=generation)
         if rd is None:      # 行集板块名非空，读数恒有值；此路只护合同
             continue
         if rd["node"] == "unknown":
             n_unknown += 1
-        rows.append({k: rd[k] for k in _SETTLE_ROW_KEYS})
+        rows.append({k: rd[k] for k in row_keys})
     status = "ok" if (inputs["snap_rows"] and inputs["b_idx"]
                       and not meta.get("trialRowsetError")) else "degraded"
     if status != "ok":
@@ -416,7 +586,8 @@ def settle_auction_sector_nodes(db: Any, date: str) -> dict[str, Any]:
             r["notes"] = [f"整档原料缺，不产出竞价节点（回落 T-1 收盘定档）：{reason}"]
         n_unknown = 0
     out = {"_id": f"{date}:AUCTION_SECTOR_NODES", "tradingDate": date,
-           "kind": "auction_sector_nodes", "version": AUCTION_NODE_VERSION,
+           "kind": "auction_sector_nodes",
+           "version": AUCTION_NODE_VERSION_A2 if a2 else AUCTION_NODE_VERSION,
            "status": status, "degraded": status != "ok",
            "frozenAt": now.isoformat(timespec="seconds"),
            "rows": rows, "meta": {**meta, "unknownN": n_unknown}}
@@ -592,35 +763,34 @@ def leader_board_readings(db: Any, date: str, boards: Any, *,
     """打标链板块读数入口（与冻结结算共用同一装配实现，单一事实源）。
 
     boards 经别名归一逐板块出读数（含不在冻结行集内的板块）。strict=True
-    （打标判档，撮合后口径）：需行情码=T-1 节点档有行板块的产业树成员 ∪
-    昨日龙一代码；缺码按 fetch_full_market_pcts 优先级补（窗内走腾讯竞价
-    窗口），不在 matched 档的码注入装配层行情行（matched 仍由装配层自读，
-    优先级不变）。strict=False（读口展示）：零外呼，历史竞价快照照用
-    （不做 09:25 门），proxy=True 标记 9:20 虚拟匹配口径。dry_run=True
-    时绝不外呼。返回 (readings_by_board, state)；state=行情源 state +
-    boardsN/readingsN/proxy（strict 恒 False）。
+    （打标判档，撮合后口径）：需行情码按板块优先序整板块预算截断（板块序=
+    canon_boards 顺序；龙一代码优先、其后成员升序、matched 码剔除；昨日封板
+    家数不可考的板块不取成员行情），缺码按 fetch_full_market_pcts 优先级补
+    （窗内走腾讯竞价窗口），不在 matched 档的码注入装配层行情行（matched 仍
+    由装配层自读，优先级不变）。strict=False（读口展示）：零外呼，历史竞价
+    快照照用（不做 09:25 门），proxy=True 标记 9:20 虚拟匹配口径。
+    dry_run=True 时绝不外呼。返回 (readings_by_board, state)；state=行情源
+    state + boardsN/readingsN/proxy（strict 恒 False）+ generation +
+    truncatedBoards（整板块截断披露，展示路径不设预算恒空）。
     """
+    from backend.services.theme.sector_master.mode import master_mode
+    generation = "a2" if master_mode() else "a1"
     inputs = load_auction_board_inputs(db, date)
     canon = inputs["canon"]
     canon_boards = sorted({cb for cb in (canon(x) for x in (boards or []))
                            if cb})
-    needed: set[str] = set()
-    for b in canon_boards:
-        p = inputs["prev_rows"].get(b) or {}
-        if not p and not inputs["count_hist"].get(b):
-            continue        # 昨日封板家数不可考：承接态无从判，不取成员行情
-        needed.update(inputs["members_by_board"].get(b) or [])
-        leader = p.get("leader") if isinstance(p.get("leader"), dict) else {}
-        lcode = str(leader.get("code") or "").strip()[-6:]
-        if lcode:
-            needed.add(lcode)
+    truncated: list[str] = []
     if strict:
-        pcts, src = fetch_full_market_pcts(db, date, sorted(needed),
+        codes, truncated = cap_codes_by_board(
+            inputs, canon_boards,
+            _PCT_FETCH_CHUNK * _PCT_FETCH_MAX_REQUESTS)
+        pcts, src = fetch_full_market_pcts(db, date, codes,
                                            dry_run=dry_run, now=now,
                                            fetch_fn=fetch_fn)
         proxy = False
     else:
-        pcts, src, proxy = _display_pcts_no_gate(db, date, sorted(needed))
+        codes = _needed_quote_codes_in_order(inputs, canon_boards)
+        pcts, src, proxy = _display_pcts_no_gate(db, date, codes)
     # 行情行原地注入同一份装配（matched 行仍由装配层自读，优先级不变）
     inputs["snap_rows"] = {c: {"pct": pc} for c, pc in pcts.items()
                            if c not in inputs["matched_rows"]}
@@ -628,10 +798,12 @@ def leader_board_readings(db: Any, date: str, boards: Any, *,
     if src_ts is not None:
         # 快照档缺席（如腾讯全覆盖）时保留装配层原快照 ts 披露
         inputs["meta"]["snapshotTs"] = src_ts
-    readings = {b: auction_board_readings(inputs, b) for b in canon_boards}
+    readings = {b: auction_board_readings(inputs, b, generation=generation)
+                for b in canon_boards}
     state = {**src, "boardsN": len(canon_boards),
              "readingsN": sum(1 for v in readings.values() if v is not None),
-             "proxy": proxy}
+             "proxy": proxy, "generation": generation,
+             "truncatedBoards": truncated}
     return readings, state
 
 
@@ -651,7 +823,9 @@ def _persistable(doc: dict[str, Any], date: str | None = None) -> bool:
     return False
 
 
-def load_auction_sector_nodes(db: Any, date: str) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+def load_auction_sector_nodes(db: Any, date: str, *, now: datetime | None = None,
+                              fetch_fn: Any = None,
+                              ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """读口单实现：冻结档直取；过窗未冻结 → 结算落库（幂等）+返回；未过窗 → not_due。"""
     try:
         doc = db[COLLECTION].find_one({"_id": f"{date}:AUCTION_SECTOR_NODES"})
@@ -663,7 +837,7 @@ def load_auction_sector_nodes(db: Any, date: str) -> tuple[dict[str, Any] | None
         return None, {"state": "not_due", "freezeGate": "09:27:00",
                       "now": shanghai_now().isoformat(timespec="seconds")}
     try:
-        doc = settle_auction_sector_nodes(db, date)
+        doc = settle_auction_sector_nodes(db, date, now=now, fetch_fn=fetch_fn)
     except Exception as exc:  # noqa: BLE001 — 结算失败 fail-visible
         return None, {"state": f"settle_failed:{type(exc).__name__}",
                       "reason": str(exc)[:200]}

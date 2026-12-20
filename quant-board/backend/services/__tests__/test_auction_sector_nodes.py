@@ -389,3 +389,311 @@ def test_capture_snapshot_writes_db(monkeypatch):
     monkeypatch.setattr("backend.market_proxy.redis_client.get_hotlist_redis_client",
                         lambda: FakeRedis({}, None))
     assert ams.capture_auction_snapshot(db, date="2026-11-27")["ok"] is False
+
+
+# ── a2 结算（master 模式出标代际；legacy 逐字保持 a1） ──
+
+_SM_MASTER = "sector_master"
+_SM_ALIAS = "sector_master_alias"
+_SM_SNAPSHOT = "sector_master_snapshot"
+
+
+class _MasterCol(FakeCol):
+    """主数据假列：store.entities/aliases 走 find 全量读。"""
+
+    def find(self, q=None, proj=None):
+        return [dict(d) for d in self.docs]
+
+
+def _master_db(date: str):
+    """a2 结算夹具库：主数据两实体（算力 sm-0001 / 光伏 sm-0002）+ T-1 档两行
+    （一行带 sectorId、一行旧名走别名解析）+ matched/snapshot 行情。"""
+    gate = asn._auction_day_gate_ms(date)
+    return FakeDB({
+        _SM_MASTER: _MasterCol([
+            {"_id": "_release", "version": "v1"},
+            {"_id": "sm-0001", "name": "算力", "type": "industry",
+             "status": "active", "parents": []},
+            {"_id": "sm-0002", "name": "光伏", "type": "industry",
+             "status": "active", "parents": []},
+        ]),
+        _SM_ALIAS: _MasterCol([
+            {"_id": "算力", "sectorId": "sm-0001", "state": "active"},
+            {"_id": "光伏", "sectorId": "sm-0002", "state": "active"},
+        ]),
+        _SM_SNAPSHOT: _MasterCol([
+            {"_id": date, "version": "v1",
+             "sectors": {"sm-0001": {"codes": ["600002", "600101"], "n": 2},
+                         "sm-0002": {"codes": ["600100", "000002"], "n": 2}},
+             "primary": {"600002": "算力", "600101": "算力",
+                         "600100": "光伏", "000002": "光伏"}},
+        ]),
+        "hotlist_jev_sector_nodes": FakeCol([{
+            "tradingDate": "2026-11-25", "status": "ok", "rows": [
+                {"board": "算力", "node": "weakening", "count": 2,
+                 "sectorId": "sm-0001",
+                 "leader": {"code": "600002", "name": "龙一"},
+                 "ladderShape": {"first": 1}},
+                {"board": "光伏", "node": "fermenting", "count": 1,
+                 "leader": {"code": "000002", "name": "龙二"},
+                 "ladderShape": {"first": 1}},
+            ]}]),
+        "kpl_auction_matched": FakeCol([{"_id": date, "rows": {
+            "600002": {"pct": 1.5, "amount": 10_000_000},
+        }}]),
+        "market_quotes_auction": FakeCol([{"_id": date, "ts": gate + 60_000,
+                                           "late": False, "rows": {
+            "600101": {"pct": 1.0, "amount": 20_000_000},
+            "600100": {"pct": 1.0, "amount": 5_000_000},
+            "000002": {"pct": 9.99, "amount": 3_000_000},
+        }}]),
+    })
+
+
+@pytest.fixture
+def master_a2(monkeypatch):
+    """a2 出标环境：master 模式 + 主数据解析缓存隔离。"""
+    from backend.services.theme.sector_master import resolver
+    resolver.reset_sector_master_cache()
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: True)
+    yield
+    resolver.reset_sector_master_cache()
+
+
+def _recorder(pcts_by_code=None, fail=False):
+    """腾讯 fetch 假件：记录每批入参；fail=True 时每次调用抛异常。"""
+    calls: list[list[str]] = []
+
+    def fn(chunk):
+        calls.append(list(chunk))
+        if fail:
+            raise RuntimeError("tencent down")
+        items = {c: {"bidding_pct": p} for c, p in (pcts_by_code or {}).items()
+                 if c in set(chunk)}
+        return {"ok": True, "items": items, "missing": []}
+
+    fn.calls = calls
+    return fn
+
+
+def test_a2_settle_version_rowkeys_and_carry_readings(patch_heavy, master_a2):
+    """a2 结算：version=a2、行键=既有 14 键+4 新键+sectorId；昨日有封板但未命中
+    档（竞价 0 涨停 / 低于强承接线）不贴标，承接读数随行落档。"""
+    db = _master_db("2026-11-26")
+    doc = asn.settle_auction_sector_nodes(db, "2026-11-26")
+    assert doc["version"] == "a2"
+    zero = next(r for r in doc["rows"] if r["board"] == "算力")
+    assert zero["node"] is None
+    assert zero["n0a"] == 0 and zero["n0aRaw"] == 0
+    assert zero["memberN"] == 2 and zero["knownN"] == 2 and zero["cont"] == "zero"
+    assert any("昨日封板 2 家、竞价涨停 0 家，未命中竞价档" in n for n in zero["notes"])
+    part = next(r for r in doc["rows"] if r["board"] == "光伏")
+    assert part["node"] is None
+    assert part["n0a"] == 1 and part["n1"] == 1
+    assert any("昨日封板 1 家、竞价涨停 1 家，未命中竞价档" in n for n in part["notes"])
+    for r in doc["rows"]:
+        assert set(r) == set(asn._SETTLE_ROW_KEYS + asn._SETTLE_ROW_KEYS_A2
+                             + ("sectorId",))
+        assert r["sectorId"] is not None
+    assert doc["masterVersion"] == "v1"
+    assert doc["meta"]["membershipBasis"] == "sector_master"
+    # 历史日快照路径：ts ≥ 当日 09:25 → 撮合后口径，无口径标记
+    assert doc["meta"]["snapshotProxy"] is False
+    assert "pctSourceState" not in doc["meta"]
+    assert "pctSource" not in doc["meta"]
+    assert doc["status"] == "ok"
+
+
+def test_a2_settle_in_window_fetches_and_injects(patch_heavy, master_a2):
+    """当日撮合窗内结算：需码集按板块优先序（T-1 档行序，龙一优先、matched 剔除）
+    走 fetch_fn 补撮合后行情并注入装配；meta.pctSource 披露且预算 ≤10 批。"""
+    real_now = asn.shanghai_now
+    today = real_now().strftime("%Y-%m-%d")
+    db = _master_db(today)
+    db["kpl_auction_matched"].docs[0]["rows"]["600002"] = {
+        "pct": 10.0, "amount": 10_000_000}
+    rec = _recorder({"600101": 9.95, "000002": 9.99, "600100": 1.0})
+    now = real_now().replace(hour=9, minute=26, second=30, microsecond=0)
+    doc = asn.settle_auction_sector_nodes(db, today, now=now, fetch_fn=rec)
+    # fetch_full_market_pcts 内部按码升序分批（优先序只决定码集与整板块截断）
+    assert rec.calls == [["000002", "600100", "600101"]]
+    assert doc["meta"]["pctSource"]["requests"] == 1
+    assert doc["meta"]["pctSource"]["requests"] <= 10
+    assert doc["meta"]["pctSource"]["tencentN"] == 3
+    assert doc["meta"]["pctSource"]["truncatedBoards"] == []
+    assert doc["meta"]["srcMatchedN"] == 1 and doc["meta"]["srcSnapshotN"] == 3
+    wzs = next(r for r in doc["rows"] if r["board"] == "算力")
+    assert wzs["node"] == "auction_wzs" and wzs["n0a"] == 2
+    assert wzs["amountObs"] == 10_000_000      # 注入行无成交额，不加总
+    assert doc["meta"]["snapshotProxy"] is False
+    assert "pctSourceState" not in doc["meta"]
+    assert doc["status"] == "ok"
+
+
+def test_a2_settle_window_fetch_fail_falls_back_to_snapshot(patch_heavy, master_a2):
+    """窗内腾讯失败且快照为撮合前口径：不注入、按快照路径处理（不整档降级），
+    断零档落 unknown 并注记；有涨停的板块读数照出（n0a≥1 为下界读法）。"""
+    real_now = asn.shanghai_now
+    today = real_now().strftime("%Y-%m-%d")
+    db = _master_db(today)
+    db["market_quotes_auction"].docs[0]["ts"] = \
+        asn._auction_day_gate_ms(today) - 60_000
+    rec = _recorder(fail=True)
+    now = real_now().replace(hour=9, minute=26, second=30, microsecond=0)
+    doc = asn.settle_auction_sector_nodes(db, today, now=now, fetch_fn=rec)
+    assert rec.calls == [["000002", "600100", "600101"]]
+    assert doc["status"] == "ok"
+    assert doc["meta"]["snapshotProxy"] is True
+    assert doc["meta"]["pctSourceState"]["reason"]
+    assert "pctSource" not in doc["meta"]
+    row = next(r for r in doc["rows"] if r["board"] == "算力")
+    assert row["node"] == "unknown" and row["n0a"] is None and row["n0aRaw"] == 0
+    assert any("快照为撮合前口径，竞价涨停 0 家不可证" in n for n in row["notes"])
+    assert any("竞价档不可证" in n for n in row["notes"])
+    part = next(r for r in doc["rows"] if r["board"] == "光伏")
+    assert part["node"] is None and part["n0a"] == 1    # 下界读法：读数照出
+
+
+def test_a2_pre_auction_snapshot_blocks_zero_labels_only(patch_heavy, master_a2):
+    """窗外/历史日 + 快照为撮合前口径（9:20 虚拟匹配价）：竞价 0 家与冰点落
+    unknown 并注记；有涨停的板块读数照出；meta.snapshotProxy=True 且
+    pctSourceState 披露。"""
+    gate = asn._auction_day_gate_ms("2026-11-26")
+    db = _master_db("2026-11-26")
+    db["market_quotes_auction"].docs[0]["ts"] = gate - 60_000
+    doc = asn.settle_auction_sector_nodes(db, "2026-11-26")
+    assert doc["meta"]["snapshotProxy"] is True
+    assert doc["meta"]["pctSourceState"]["snapshotTs"] == gate - 60_000
+    assert "快照早于当日 09:25:00" in doc["meta"]["pctSourceState"]["reason"]
+    zero_row = next(r for r in doc["rows"] if r["board"] == "算力")
+    assert zero_row["node"] == "unknown"
+    assert any("快照为撮合前口径，竞价涨停 0 家不可证" in n for n in zero_row["notes"])
+    # 冰点场景：昨日强势 + 竞价全非涨停 → 冰点不冒充，落 unknown
+    db3 = _master_db("2026-11-26")
+    db3["market_quotes_auction"].docs[0]["ts"] = gate - 60_000
+    db3["hotlist_jev_sector_nodes"].docs[0]["rows"][0].update(
+        {"node": "mainline", "count": 5})
+    doc3 = asn.settle_auction_sector_nodes(db3, "2026-11-26")
+    ice_row = next(r for r in doc3["rows"] if r["board"] == "算力")
+    assert ice_row["node"] == "unknown"
+    # 有涨停场景：matched 1 家涨停（下界读法）→ 读数照出，不因口径门落 unknown
+    db2 = _master_db("2026-11-26")
+    db2["market_quotes_auction"].docs[0]["ts"] = gate - 60_000
+    db2["kpl_auction_matched"].docs[0]["rows"]["600002"] = {
+        "pct": 9.95, "amount": 1e6}
+    doc2 = asn.settle_auction_sector_nodes(db2, "2026-11-26")
+    part_row = next(r for r in doc2["rows"] if r["board"] == "算力")
+    assert part_row["node"] is None
+    assert part_row["n0a"] == 1 and part_row["n0aRaw"] == 1
+    assert any("昨日封板 2 家、竞价涨停 1 家，未命中竞价档" in n for n in part_row["notes"])
+    assert doc2["meta"]["snapshotProxy"] is True
+
+
+def test_a2_coverage_gate_true_zero_and_below(patch_heavy, master_a2):
+    """断零覆盖门：9/10（恰 0.9）→ 真 0（竞价涨停 0 家可证）；8/10 → 0 不可证
+    unknown。"""
+    codes = ["600101", "600102", "600103", "600104", "600105",
+             "600106", "600107", "600108", "600109"]
+
+    def _widen(db):
+        snap = db[_SM_SNAPSHOT].docs[0]
+        snap["sectors"]["sm-0001"]["codes"] = ["600002"] + codes
+        snap["sectors"]["sm-0001"]["n"] = 10
+        for c in codes:
+            snap["primary"][c] = "算力"
+
+    db = _master_db("2026-11-26")
+    _widen(db)
+    db["kpl_auction_matched"].docs[0]["rows"] = {
+        **{c: {"pct": 1.0} for c in codes[:8]}, "600002": {"pct": 1.5}}
+    doc = asn.settle_auction_sector_nodes(db, "2026-11-26")
+    row = next(r for r in doc["rows"] if r["board"] == "算力")
+    assert row["memberN"] == 10 and row["knownN"] == 9
+    assert row["n0a"] == 0 and row["n0aRaw"] == 0
+    assert row["node"] is None
+    assert doc["status"] == "ok"
+    db2 = _master_db("2026-11-26")
+    _widen(db2)
+    db2["kpl_auction_matched"].docs[0]["rows"] = {
+        **{c: {"pct": 1.0} for c in codes[:7]}, "600002": {"pct": 1.5}}
+    doc2 = asn.settle_auction_sector_nodes(db2, "2026-11-26")
+    row2 = next(r for r in doc2["rows"] if r["board"] == "算力")
+    assert row2["knownN"] == 8 and row2["n0a"] is None and row2["n0aRaw"] == 0
+    assert row2["node"] == "unknown"
+    assert any("成员行情缺 2 家" in n for n in row2["notes"])
+    assert any("竞价档不可证" in n for n in row2["notes"])
+
+
+def test_a2_fetch_truncation_whole_board_disclosed(patch_heavy, master_a2,
+                                                   monkeypatch):
+    """预算截断按整板块：被截板块整块不取码，行级注记 +
+    meta.pctSource.truncatedBoards 披露被截板块名。"""
+    monkeypatch.setattr(asn, "_PCT_FETCH_CHUNK", 1)
+    monkeypatch.setattr(asn, "_PCT_FETCH_MAX_REQUESTS", 2)     # 预算=2 码
+    real_now = asn.shanghai_now
+    today = real_now().strftime("%Y-%m-%d")
+    db = _master_db(today)
+    db["kpl_auction_matched"].docs[0]["rows"] = {}
+    rec = _recorder({"600002": 9.95, "600101": 1.0})
+    now = real_now().replace(hour=9, minute=26, second=30, microsecond=0)
+    doc = asn.settle_auction_sector_nodes(db, today, now=now, fetch_fn=rec)
+    # 算力（T-1 档行序在前）整块 2 码占满预算；光伏整块截断
+    assert rec.calls == [["600002"], ["600101"]]
+    assert doc["meta"]["pctSource"]["truncatedBoards"] == ["光伏"]
+    part = next(r for r in doc["rows"] if r["board"] == "算力")
+    assert part["node"] is None and part["n0a"] == 1
+    cut = next(r for r in doc["rows"] if r["board"] == "光伏")
+    assert cut["node"] == "unknown" and cut["n0a"] is None
+    assert any("行情预算截断，成员竞价涨幅不可考" in n for n in cut["notes"])
+    assert doc["status"] == "ok"
+
+
+def test_legacy_settle_output_unchanged(patch_heavy):
+    """legacy 回退位：同一假库 legacy 结算输出与改动前逐键相同——行键恰为既有
+    14 键、version=a1、无 a2 meta 新键、不外呼、a1 缺员即不可考门不变。"""
+    rec = _recorder({"600100": 9.81})
+    db = _fake_db()
+    doc = asn.settle_auction_sector_nodes(db, "2026-11-26", now=asn.shanghai_now(),
+                                          fetch_fn=rec)
+    assert rec.calls == []                     # legacy 不外呼
+    assert doc["version"] == "a1"
+    for r in doc["rows"]:
+        assert set(r) == set(asn._SETTLE_ROW_KEYS)
+        assert "n0aRaw" not in r and "cont" not in r
+    meta = doc["meta"]
+    for k in ("snapshotProxy", "pctSource", "pctSourceState"):
+        assert k not in meta
+    row = next(r for r in doc["rows"] if r["board"] == "算力")
+    assert row == {"board": "算力", "node": "auction_wzs",
+                   "basis": ["昨日节点=weakening", "竞价涨停 2→2 承接回升",
+                             "竞价晋级 1 家", "龙一竞价续板"],
+                   "notes": [], "prevNode": "weakening", "n1": 2, "n0a": 2,
+                   "promA": 1, "firstA": 1, "leaderSealed": True,
+                   "leader": {"code": "600002", "name": "龙一"},
+                   "prevFirst": 1, "amountObs": 30_000_000, "pctMiss": 0}
+    # 行集=T-1 档行板块（试盘行为空）：只出算力一行
+    assert [r["board"] for r in doc["rows"]] == ["算力"]
+
+
+def test_load_passes_now_and_fetch_fn_to_settle(patch_heavy, monkeypatch):
+    """读口透传：load_auction_sector_nodes 的 now/fetch_fn 原样传给结算。"""
+    real_now = asn.shanghai_now
+    date = real_now().strftime("%Y-%m-%d")
+    db = _fake_db(date=date)
+    seen: dict = {}
+
+    def spy(d, dd, **kw):
+        seen.update(kw)
+        return {"_id": f"{dd}:AUCTION_SECTOR_NODES", "rows": [],
+                "status": "ok", "degraded": False, "meta": {}}
+
+    rec = _recorder()
+    monkeypatch.setattr(asn, "settle_auction_sector_nodes", spy)
+    monkeypatch.setattr(asn, "shanghai_now",
+                        lambda: real_now().replace(hour=9, minute=30, second=0,
+                                                   microsecond=0))
+    now = real_now().replace(hour=9, minute=26, second=0, microsecond=0)
+    _doc, state = asn.load_auction_sector_nodes(db, date, now=now, fetch_fn=rec)
+    assert state["state"] == "settled"
+    assert seen["now"] == now and seen["fetch_fn"] is rec

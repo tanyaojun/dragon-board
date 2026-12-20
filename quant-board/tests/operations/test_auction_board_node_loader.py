@@ -431,3 +431,183 @@ def test_leader_board_count_hist_only_members_fetched(patch_heavy):
         db, _DATE, ["未知板块"], strict=True,
         now=datetime(2026, 11, 26, 9, 26, 10, tzinfo=_SH), fetch_fn=rec2)
     assert rec2.calls == [] and readings2["未知板块"]["cont"] == "unknown"
+
+
+# ── a2 需码集优先序与整板块截断 ──
+
+def test_needed_quote_codes_in_order_priority(patch_heavy):
+    """需码集优先序：T-1 档行序优先（板块内龙一代码优先、其后成员升序、
+    matched 码剔除），其次不在档行但家数史可考的行集板块按名排序；
+    跨板块去重保持首次出现序。"""
+    db = _fake_db(matched={"600002": {"pct": 10.0, "amount": 1e7}})
+    db["hotlist_jev_sector_nodes"].docs[0]["rows"] = [
+        {"board": "乙板块", "node": "weakening", "count": 1,
+         "leader": {"code": "700001", "name": "龙一"}},
+        {"board": "算力", "node": "weakening", "count": 2,
+         "leader": {"code": "600002", "name": "龙一"}},
+    ]
+    inputs = asn.load_auction_board_inputs(db, _DATE)
+    # 机器人不在 T-1 档行集（行集=T-1 行 ∪ 试盘归属）：先不在需码序
+    assert asn.needed_quote_codes_in_order(inputs) == ["700001", "600100"]
+    # 试盘归属把家数史可考的机器人并入行集 → 第二优先层（按名排序）纳入
+    inputs["boards"].add("机器人")
+    assert asn.needed_quote_codes_in_order(inputs) == \
+        ["700001", "600100", "000002"]
+
+
+def test_cap_codes_by_board_whole_board(patch_heavy):
+    """整板块截断：加入下一板块会超预算即停止，其后板块全部进 truncated_boards
+    （不做板块内部分截取）。"""
+    db = _fake_db(matched={"600002": {"pct": 10.0, "amount": 1e7}})
+    db["hotlist_jev_sector_nodes"].docs[0]["rows"] = [
+        {"board": "乙板块", "node": "weakening", "count": 1,
+         "leader": {"code": "700001", "name": "龙一"}},
+        {"board": "算力", "node": "weakening", "count": 2,
+         "leader": {"code": "600002", "name": "龙一"}},
+    ]
+    inputs = asn.load_auction_board_inputs(db, _DATE)
+    inputs["boards"].add("机器人")
+    ordered = ["乙板块", "算力", "机器人"]
+    codes, truncated = asn.cap_codes_by_board(inputs, ordered, 2)
+    assert codes == ["700001", "600100"] and truncated == ["机器人"]
+    codes2, truncated2 = asn.cap_codes_by_board(inputs, ordered, 1)
+    assert codes2 == ["700001"] and truncated2 == ["算力", "机器人"]
+    codes3, truncated3 = asn.cap_codes_by_board(inputs, ordered, 10)
+    assert codes3 == ["700001", "600100", "000002"] and truncated3 == []
+
+
+# ── a2 读数层断零门（generation 参数） ──
+
+def test_a2_readings_zero_carry_gates_vs_a1_default(patch_heavy):
+    """generation 门：a2 覆盖达标判真 0（竞价涨停 0 家可证，不设承接档故同为
+    不贴标）；撮合前口径门与预算截断门只作用 a2 且注记披露。"""
+    db = _fake_db(snap_ts=_gate_ms() + 60_000,
+                  snap_rows={"600100": {"pct": 1.0}})
+    db["kpl_auction_matched"].docs[0]["rows"]["600002"] = {
+        "pct": 1.5, "amount": 1e6}
+    inputs = asn.load_auction_board_inputs(db, _DATE)
+    rd_a2 = asn.auction_board_readings(inputs, "算力", generation="a2")
+    assert rd_a2["node"] is None and rd_a2["n0a"] == 0    # 覆盖 2/2 → 真 0 可证
+    rd_a1 = asn.auction_board_readings(inputs, "算力")
+    assert rd_a1["node"] is None                    # a1 默认同；差在断零门
+    inputs_p = asn.load_auction_board_inputs(db, _DATE)
+    inputs_p["snapshot_proxy"] = True
+    rd_p = asn.auction_board_readings(inputs_p, "算力", generation="a2")
+    assert rd_p["node"] == "unknown" and rd_p["n0a"] is None
+    assert any("快照为撮合前口径，竞价涨停 0 家不可证" in n for n in rd_p["notes"])
+    rd_p1 = asn.auction_board_readings(inputs_p, "算力")
+    assert rd_p1["node"] is None                    # a1 默认不受该门影响
+    inputs_t = asn.load_auction_board_inputs(db, _DATE)
+    inputs_t["fetch_truncated_boards"] = {"算力"}
+    rd_t = asn.auction_board_readings(inputs_t, "算力", generation="a2")
+    assert rd_t["node"] == "unknown" and rd_t["n0a"] is None
+    assert any("行情预算截断，成员竞价涨幅不可考" in n for n in rd_t["notes"])
+    # 下界读法不设门：撮合前口径只阻断原始 0，n0a≥1 读数照出
+    db2 = _fake_db(snap_ts=_gate_ms() + 60_000,
+                   snap_rows={"600100": {"pct": 1.0}})
+    db2["kpl_auction_matched"].docs[0]["rows"]["600002"] = {
+        "pct": 9.95, "amount": 1e6}
+    inputs2 = asn.load_auction_board_inputs(db2, _DATE)
+    inputs2["snapshot_proxy"] = True
+    rd2 = asn.auction_board_readings(inputs2, "算力", generation="a2")
+    assert rd2["n0a"] == 1 and rd2["node"] is None
+    # 预算截断门无条件：被截板块即使原始有涨停也按不可考走
+    inputs2["fetch_truncated_boards"] = {"算力"}
+    rd3 = asn.auction_board_readings(inputs2, "算力", generation="a2")
+    assert rd3["n0a"] is None and rd3["node"] == "unknown"
+    assert any("行情预算截断，成员竞价涨幅不可考" in n for n in rd3["notes"])
+
+
+def test_a2_readings_coverage_gate_boundary(patch_heavy, monkeypatch):
+    """断零覆盖门（读数层）：恰 0.9 覆盖可判（真 0），低于 → 不可考 unknown。"""
+    codes = [str(600100 + i) for i in range(10)]
+
+    def _idx(db_, **kw):
+        return {c: "算力" for c in codes}, {"nodes": 1, "codes": 10}
+
+    monkeypatch.setattr("backend.services.jev.jiuyan_board.board_index", _idx)
+    db = _fake_db(snap_ts=_gate_ms() + 60_000,
+                  snap_rows={"999999": {"pct": 1.0}})
+    db["kpl_auction_matched"].docs[0]["rows"] = {
+        c: {"pct": 1.0} for c in codes[:9]}
+    db["hotlist_jev_sector_nodes"].docs[0]["rows"][0].update({"count": 5})
+    inputs = asn.load_auction_board_inputs(db, _DATE)
+    rd = asn.auction_board_readings(inputs, "算力", generation="a2")
+    assert rd["memberN"] == 10 and rd["knownN"] == 9
+    assert rd["n0a"] == 0 and rd["node"] is None
+    db2 = _fake_db(snap_ts=_gate_ms() + 60_000,
+                   snap_rows={"999999": {"pct": 1.0}})
+    db2["kpl_auction_matched"].docs[0]["rows"] = {
+        c: {"pct": 1.0} for c in codes[:8]}
+    db2["hotlist_jev_sector_nodes"].docs[0]["rows"][0].update({"count": 5})
+    inputs2 = asn.load_auction_board_inputs(db2, _DATE)
+    rd2 = asn.auction_board_readings(inputs2, "算力", generation="a2")
+    assert rd2["knownN"] == 8 and rd2["n0a"] is None and rd2["n0aRaw"] == 0
+    assert rd2["node"] == "unknown"
+
+
+# ── 打标链读数 generation 与截断披露 ──
+
+def _wire_inputs():
+    """打标链读数走线夹具（load_auction_board_inputs 打桩返回值）。"""
+    return {
+        "date": _DATE,
+        "prev_rows": {"甲板块": {"leader": {"code": "600002", "name": "龙一"}},
+                      "乙板块": {"leader": {"code": "700001", "name": "龙二"}}},
+        "matched_rows": {},
+        "snap_rows": {},
+        "b_idx": {}, "b_meta": {},
+        "canon": lambda s: s,
+        "boards": {"甲板块", "乙板块"},
+        "base_codes": set(), "base_by_board": {},
+        "members_by_board": {"甲板块": ["600002", "600100"],
+                             "乙板块": ["700001"]},
+        "count_hist": {}, "meta": {"prevDate": "2026-11-25"},
+    }
+
+
+def test_leader_generation_and_truncation_disclosed(patch_heavy, monkeypatch):
+    """打标链读数：state 带 generation（master 模式=a2）与 truncatedBoards
+    （整板块截断披露；展示路径不设预算恒空）。"""
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: True)
+    monkeypatch.setattr(asn, "load_auction_board_inputs",
+                        lambda db, date: _wire_inputs())
+    captured: dict = {}
+
+    def fake_fetch(db_, date_, codes, **kw):
+        captured["codes"] = list(codes)
+        return ({c: 5.0 for c in codes},
+                {"matchedN": 0, "tencentN": len(codes), "snapshotN": 0,
+                 "requests": 1, "snapshotUsed": False, "snapshotTs": None,
+                 "missingN": 0, "truncatedN": 0, "reason": None})
+
+    monkeypatch.setattr(asn, "fetch_full_market_pcts", fake_fetch)
+    monkeypatch.setattr(asn, "_PCT_FETCH_CHUNK", 2)
+    monkeypatch.setattr(asn, "_PCT_FETCH_MAX_REQUESTS", 1)     # 预算=2 码
+    # canon_boards 按名排序=[乙板块, 甲板块]：乙整块 1 码保留，甲整块 2 码截断
+    readings, state = asn.leader_board_readings(
+        FakeDB({}), _DATE, ["甲板块", "乙板块"], strict=True)
+    assert captured["codes"] == ["700001"]
+    assert state["generation"] == "a2"
+    assert state["truncatedBoards"] == ["甲板块"]
+    assert state["tencentN"] == 1 and state["requests"] == 1
+    assert state["readingsN"] == 2 and state["proxy"] is False
+    # 被截板块成员无行情行 → 家数不可考（截断经 state.truncatedBoards 披露）
+    cut = readings["甲板块"]
+    assert cut["n0a"] is None and cut["node"] == "unknown"
+    assert cut["knownN"] == 0
+    # 展示路径（strict=False）零外呼、不设预算、truncatedBoards 恒空
+    readings2, state2 = asn.leader_board_readings(
+        FakeDB({}), _DATE, ["乙板块"], strict=False)
+    assert state2["generation"] == "a2"
+    assert state2["truncatedBoards"] == [] and state2["requests"] == 0
+
+
+def test_leader_generation_legacy_default(patch_heavy, monkeypatch):
+    """legacy 模式打标链读数：generation=a1，readings 与既有 a1 语义逐字一致。"""
+    monkeypatch.setattr(asn, "load_auction_board_inputs",
+                        lambda db, date: _wire_inputs())
+    readings, state = asn.leader_board_readings(
+        FakeDB({}), _DATE, ["乙板块"], strict=False)
+    assert state["generation"] == "a1" and state["truncatedBoards"] == []
