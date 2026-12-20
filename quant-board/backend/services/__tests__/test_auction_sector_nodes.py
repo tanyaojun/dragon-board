@@ -62,7 +62,10 @@ def _prev_nodes_doc():
 
 @pytest.fixture
 def patch_heavy(monkeypatch):
-    """重依赖 monkeypatch：板块宇宙/试盘行/晋级池/家数兜底。"""
+    """重依赖 monkeypatch：板块宇宙/试盘行/晋级池/家数兜底。a1 用例以 fake 库走
+    legacy 装配分支，主数据模式显式钉 legacy；a2 用例另以 master_a2 改钉 master。"""
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
     monkeypatch.setattr("backend.services.jev.jiuyan_board.board_index",
                         lambda db, **kw: (
                             {"600002": "算力", "600100": "算力",
@@ -478,8 +481,8 @@ def _recorder(pcts_by_code=None, fail=False):
 
 
 def test_a2_settle_version_rowkeys_and_carry_readings(patch_heavy, master_a2):
-    """a2 结算：version=a2、行键=既有 14 键+4 新键+sectorId；昨日有封板但未命中
-    档（竞价 0 涨停 / 低于强承接线）不贴标，承接读数随行落档。"""
+    """a2 结算：version=a2、行键=既有 14 键+4 新键+sectorId+masterBasis；昨日有
+    封板但未命中档（竞价 0 涨停 / 低于强承接线）不贴标，承接读数随行落档。"""
     db = _master_db("2026-11-26")
     doc = asn.settle_auction_sector_nodes(db, "2026-11-26")
     assert doc["version"] == "a2"
@@ -494,8 +497,8 @@ def test_a2_settle_version_rowkeys_and_carry_readings(patch_heavy, master_a2):
     assert any("昨日封板 1 家、竞价涨停 1 家，未命中竞价档" in n for n in part["notes"])
     for r in doc["rows"]:
         assert set(r) == set(asn._SETTLE_ROW_KEYS + asn._SETTLE_ROW_KEYS_A2
-                             + ("sectorId",))
-        assert r["sectorId"] is not None
+                             + ("sectorId", "masterBasis"))
+        assert r["sectorId"] is not None and r["masterBasis"] is True
     assert doc["masterVersion"] == "v1"
     assert doc["meta"]["membershipBasis"] == "sector_master"
     # 历史日快照路径：ts ≥ 当日 09:25 → 撮合后口径，无口径标记

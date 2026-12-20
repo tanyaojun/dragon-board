@@ -287,6 +287,9 @@ def test_reevidence_full_flow_is_readonly(monkeypatch):
     import backend.operations.auction_sector_nodes as asn
     import backend.operations.auction_trial_derive as atd
     import backend.operations.diagnose_auction_anchor_reestimate as dg
+    # 证据重算须在 legacy 模式下运行：显式钉模式，断言不随运行环境漂移
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
     import backend.operations.sector_industry_map as sim
     from backend.services.jev import jiuyan_board
     from backend.services.theme.sector_master import resolver, sources

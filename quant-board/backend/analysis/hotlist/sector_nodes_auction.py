@@ -161,7 +161,7 @@ def classify_auction_board_day_a2(*, prev_node: str | None, n1: int | None,
     后传入）；prom_a=昨日封板池∩成员中今日竞价涨停数；leader_sealed=T-1 龙一
     今日竞价是否涨停；in_prev_doc=T-1 收盘节点档是否有该板块行。
 
-    可考性约定（fail-visible 不伪 0）：n0a=None=竞价涨停集合不可考，竞价档均
+    可考性约定（不伪 0）：n0a=None=竞价涨停集合不可考，竞价档均
     不可证，按昨日封板家数分流：档有行但 n1 不可考 → unknown、n1≥1 →
     unknown、昨日无封板或新出现板块 → 不贴标；n0a≥1 为下界读法（缺员只会
     低估家数，承接类保守成立）；n1=None=昨日家数不可考，涉判据不命中并注记；

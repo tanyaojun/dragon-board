@@ -84,7 +84,10 @@ def _prev_nodes_doc():
 
 @pytest.fixture
 def patch_heavy(monkeypatch):
-    """重依赖 monkeypatch：板块宇宙/试盘行/晋级池/家数史。"""
+    """重依赖 monkeypatch：板块宇宙/试盘行/晋级池/家数史。本文件以 fake 库走
+    legacy 成员装配分支，主数据模式显式钉 legacy（断言不随运行环境漂移）。"""
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
     monkeypatch.setattr("backend.services.jev.jiuyan_board.board_index",
                         lambda db, **kw: (
                             {"600002": "算力", "600100": "算力",
@@ -593,7 +596,7 @@ def test_leader_generation_and_truncation_disclosed(patch_heavy, monkeypatch):
     assert state["truncatedBoards"] == ["甲板块"]
     assert state["tencentN"] == 1 and state["requests"] == 1
     assert state["readingsN"] == 2 and state["proxy"] is False
-    # 被截板块成员无行情行 → 家数不可考（截断经 state.truncatedBoards 披露）
+    # 被截板块整体不可考（截断经 state.truncatedBoards 披露）
     cut = readings["甲板块"]
     assert cut["n0a"] is None and cut["node"] == "unknown"
     assert cut["knownN"] == 0
@@ -602,6 +605,36 @@ def test_leader_generation_and_truncation_disclosed(patch_heavy, monkeypatch):
         FakeDB({}), _DATE, ["乙板块"], strict=False)
     assert state2["generation"] == "a2"
     assert state2["truncatedBoards"] == [] and state2["requests"] == 0
+
+
+def test_leader_truncated_board_unjudgeable_with_matched_limit_up(
+        patch_heavy, monkeypatch):
+    """预算截断门：被截板块即使成员在 matched 档有涨停行（原始读数 ≥1）也整体
+    记不可考，不按下界读法出数；注记披露截断原因。"""
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: True)
+
+    def _inputs(db, date):
+        wire = _wire_inputs()
+        wire["matched_rows"] = {"600002": {"pct": 10.0, "amount": 1e6}}
+        return wire
+
+    src_empty = {"matchedN": 0, "tencentN": 0, "snapshotN": 0, "requests": 0,
+                 "snapshotUsed": False, "snapshotTs": None,
+                 "missingN": 0, "truncatedN": 0, "reason": None}
+    monkeypatch.setattr(asn, "load_auction_board_inputs", _inputs)
+    monkeypatch.setattr(asn, "fetch_full_market_pcts",
+                        lambda db_, date_, codes, **kw: ({}, dict(src_empty)))
+    monkeypatch.setattr(asn, "_PCT_FETCH_CHUNK", 1)
+    monkeypatch.setattr(asn, "_PCT_FETCH_MAX_REQUESTS", 1)     # 预算=1 码
+    readings, state = asn.leader_board_readings(
+        FakeDB({}), _DATE, ["甲板块", "乙板块"], strict=True)
+    assert state["generation"] == "a2"
+    assert state["truncatedBoards"] == ["甲板块"]
+    cut = readings["甲板块"]
+    assert cut["knownN"] == 1 and cut["n0aRaw"] == 1    # matched 行计入原始读数
+    assert cut["n0a"] is None and cut["node"] == "unknown"
+    assert any("行情预算截断，成员竞价涨幅不可考" in n for n in cut["notes"])
 
 
 def test_leader_generation_legacy_default(patch_heavy, monkeypatch):

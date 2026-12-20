@@ -518,7 +518,7 @@ def _apply_snapshot_proxy(inputs: dict[str, Any], date: str) -> None:
 def settle_auction_sector_nodes(db: Any, date: str, *,
                                 now: datetime | None = None,
                                 fetch_fn: Any = None) -> dict[str, Any]:
-    """竞价冻结节点结算（原料装配→逐板块读数→落库幂等覆盖；原料缺 fail-visible 不伪 0）。
+    """竞价冻结节点结算（原料装配→逐板块读数→落库幂等覆盖；原料缺不伪 0）。
 
     master 模式升代 a2：当日撮合窗口（09:25:00 ≤ 时刻 < 09:30:00）按板块
     优先序整板块取需码集走 fetch_full_market_pcts 补撮合后行情并注入同一份
@@ -763,12 +763,13 @@ def leader_board_readings(db: Any, date: str, boards: Any, *,
     """打标链板块读数入口（与冻结结算共用同一装配实现，单一事实源）。
 
     boards 经别名归一逐板块出读数（含不在冻结行集内的板块）。strict=True
-    （打标判档，撮合后口径）：需行情码按板块优先序整板块预算截断（板块序=
-    canon_boards 顺序；龙一代码优先、其后成员升序、matched 码剔除；昨日封板
-    家数不可考的板块不取成员行情），缺码按 fetch_full_market_pcts 优先级补
-    （窗内走腾讯竞价窗口），不在 matched 档的码注入装配层行情行（matched 仍
-    由装配层自读，优先级不变）。strict=False（读口展示）：零外呼，历史竞价
-    快照照用（不做 09:25 门），proxy=True 标记 9:20 虚拟匹配口径。
+    （打标判档，撮合后口径）：需行情码按板块优先序整板块预算截断、被截板块
+    读数记不可考（板块序=canon_boards 顺序；龙一代码优先、其后成员升序、
+    matched 码剔除；昨日封板家数不可考的板块不取成员行情），缺码按
+    fetch_full_market_pcts 优先级补（窗内走腾讯竞价窗口），不在 matched 档的
+    码注入装配层行情行（matched 仍由装配层自读，优先级不变）。strict=False
+    （读口展示）：零外呼，历史竞价快照照用（不做 09:25 门），proxy=True 标记
+    9:20 虚拟匹配口径。
     dry_run=True 时绝不外呼。返回 (readings_by_board, state)；state=行情源
     state + boardsN/readingsN/proxy（strict 恒 False）+ generation +
     truncatedBoards（整板块截断披露，展示路径不设预算恒空）。
@@ -784,6 +785,8 @@ def leader_board_readings(db: Any, date: str, boards: Any, *,
         codes, truncated = cap_codes_by_board(
             inputs, canon_boards,
             _PCT_FETCH_CHUNK * _PCT_FETCH_MAX_REQUESTS)
+        # 被截板块整体不可考（同冻结结算的预算截断门），不按下界读法出数
+        inputs["fetch_truncated_boards"] = set(truncated)
         pcts, src = fetch_full_market_pcts(db, date, codes,
                                            dry_run=dry_run, now=now,
                                            fetch_fn=fetch_fn)
