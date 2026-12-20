@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 
@@ -53,7 +54,7 @@ def test_topbar_has_today_button_and_snap_hint(html: str) -> None:
 def test_shift_date_pages_archive_days_only(html: str) -> None:
     fn = _fn(html, "shiftDate")
     assert "tradingDate" in fn and "dispatchEvent" in fn, "翻页只认存档交易日并走统一 change 链"
-    assert "concat(" not in fn, "今日实时页不得并入翻页候选（翻页=存档档期分页）"
+    assert "isTradingDay(today)" in fn, "今日并入翻页候选必须以今日为交易日为前提（节假日/周末不并入）"
 
 
 # ── 档期定位（snap） ──────────────────────────────────────────────────────
@@ -63,7 +64,32 @@ def test_apply_date_snap_contract(html: str) -> None:
     assert "dateFallback" in fn, "定位锚=读口 dateFallback 标记（生效日=数据归属日）"
     assert "dateHint" in fn, "定位必须显式提示（requested → served）"
     assert "dispatchEvent" in fn, "定位后走统一 change 链重载（框值与数据同日）"
-    assert "getDay" in fn, "周末永无当日档 → 打开即定位最近存档交易日"
+    assert "isTradingDay(requested)" in fn, "非交易日必定位（节假日吃日历，不只周末）"
+
+
+# ── 交易日历接入 ──────────────────────────────────────────────────
+
+def test_trading_calendar_wired(html: str) -> None:
+    """节假日分页吃上交所交易日历（通达信官方节假日接口读口）；降级不阻断。"""
+    fetch = _fn(html, "calFetch")
+    assert "trading-calendar" in fetch, "日历读口必须接入"
+    ensure = _fn(html, "calEnsure")
+    assert "fetchedAt" in ensure and "600e3" in ensure, "日历保鲜：当日复用+失败退避，与后端频控预算同档"
+    day_fn = _fn(html, "isTradingDay")
+    assert "getDay" in day_fn and "holidays.has" in day_fn, "周末恒休市+节假日吃日历；日历未到降级周末判定"
+    snap = _fn(html, "applyDateSnap")
+    assert "isTradingDay" in snap, "定位判定必须走交易日历"
+    shift = _fn(html, "shiftDate")
+    assert "isTradingDay(today)" in shift, "下一日仅可进交易日今日（节假日不并入翻页候选）"
+    app_js = _fn(html, "loadAll")
+    assert "calEnsure()" in app_js, "loadAll 必须先保鲜日历（节假日首屏/轮询均定位正确）"
+
+
+def test_startup_loads_calendar_before_first_load() -> None:
+    """启动序：日历先行 → loadAll（节假日打开首屏即定位，避免先渲染错位页）。"""
+    app_src = (Path(__file__).resolve().parents[2]
+               / "backend" / "relay_page" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    assert re.search(r"calEnsure\(\)\.then\(\(\) => loadAll\(\)\)", app_src), "启动必须日历先行"
 
 
 def test_load_all_snaps_before_render(html: str) -> None:

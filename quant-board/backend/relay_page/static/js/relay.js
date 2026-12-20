@@ -343,6 +343,7 @@ const PCT_TITLE = '温度分位 = 当前温度在近 20 个交易日收盘温度
 let _loadSeq = 0;
 async function loadAll(){
   const seq = ++_loadSeq;
+  await calEnsure();   // 交易日历保鲜（节假日定位依赖；24h 内复用不重拉）
   // 空=实时当日：复盘/标签读口 date 必填，空日期归一为今天（盘中无档由读口回退链锚定最新档）
   const date = $('date').value || ymdLocal(new Date());
   

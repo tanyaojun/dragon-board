@@ -18,6 +18,7 @@ from backend.api.hotlist_jev_routes import router as hotlist_jev_router
 from backend.api.hotlist_jev_dieban_routes import router as hotlist_jev_dieban_router
 from backend.api.hotlist_jev_rise_routes import router as hotlist_jev_rise_router
 from backend.api.hotlist_jev_limitup_routes import router as hotlist_jev_limitup_router
+from backend.api.trading_calendar_routes import router as trading_calendar_router
 from backend.api.hotlist_jev_auction_routes import router as hotlist_jev_auction_router
 from backend.api.phase_monitor_routes import router as phase_monitor_router
 from backend.api.journal_routes import router as journal_router
@@ -120,6 +121,7 @@ app.include_router(big_order_history_router)
 app.include_router(hotlist_router)
 app.include_router(hotlist_jev_router)
 app.include_router(hotlist_jev_limitup_router)
+app.include_router(trading_calendar_router)
 app.include_router(hotlist_jev_auction_router)
 app.include_router(hotlist_jev_dieban_router)
 app.include_router(hotlist_jev_rise_router)
