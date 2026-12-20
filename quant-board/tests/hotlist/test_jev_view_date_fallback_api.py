@@ -187,6 +187,7 @@ def test_series_keeps_today_when_slots_exist(series_client):
 # ── /limitup-labels、/dieban-review：生效日接线 ────────────
 
 def test_limitup_labels_delegates_to_fallback_date(monkeypatch):
+    """回退锚=韭研名单档（final/midday）：非交易日回退上一有名单交易日（打标档停更不参与锚定）。"""
     captured = {}
 
     def fake_collect(db, date, with_raw=False):
@@ -195,8 +196,14 @@ def test_limitup_labels_delegates_to_fallback_date(monkeypatch):
 
     monkeypatch.setattr(
         "backend.api.hotlist_jev_limitup_routes.collect_limitup_labels", fake_collect)
-    db = FakeDb({"hotlist_jev_driver_labels": FakeCol([
-        {"_id": "x", "tradingDate": _D2, "origin": "stock_label", "code": "000001"}])})
+    db = FakeDb({
+        # 打标档停在 D1（投喂链已拆除）；名单档持续到 D2 → 回退到 D2 而非 D1
+        "hotlist_jev_driver_labels": FakeCol([
+            {"_id": "x", "tradingDate": _D1, "origin": "stock_label", "code": "000001"}]),
+        "jiuyan_action": FakeCol([
+            {"_id": f"{_D1}:final", "tradingDate": _D1, "updateKind": "final"},
+            {"_id": f"{_D2}:final", "tradingDate": _D2, "updateKind": "final"}]),
+    })
     monkeypatch.setattr(
         "backend.data.repositories.repository_factory.get_runtime_mongodb_database",
         lambda: db,
