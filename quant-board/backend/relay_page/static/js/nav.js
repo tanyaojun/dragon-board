@@ -257,8 +257,7 @@ function zoneKey(z){
 function setHitFilter(k){ STATE.hitFilter = k; renderZoneHits(); }
 function jumpDate(d){ $('date').value = d; STATE.relayFocus = null; loadAll(); }
 // 顶栏日期=档期分页器：上一日/下一日在存档交易日序列上翻页（页面=单日档）；
-// 下一日可进今日（仅当今日为交易日：节假日/周末无实时页，由定位链回上一交易日），
-// 「今日」按钮直达今日实时页
+// 下一日可进今日（仅当今日为交易日：节假日/周末无实时页，由定位链回上一交易日）
 function shiftDate(dir){
   const cur = $('date').value || ymdLocal(new Date());
   const dates = (STATE.series || []).map(s => s.tradingDate).filter(Boolean).sort();
@@ -272,10 +271,12 @@ function shiftDate(dir){
   $('date').value = next;
   $('date').dispatchEvent(new Event('change'));
 }
-// 回到今日实时页：盘中实时槽位语义（当日无档的读口各自标注生效日，不整页定位）
-function gotoToday(){
+// 刷新=回今日实时页并重载（接替原今日按钮：今日交易日看实时槽位，
+// 非交易日由定位链回上一交易日）；走完整 change 链后 KPL 页再 force 穿透在途防重
+function refreshNow(){
   $('date').value = ymdLocal(new Date());
   $('date').dispatchEvent(new Event('change'));
+  kplGlobalDateRefresh(true);
 }
 // 上交所交易日历（通达信官方节假日接口，/api/hotlist-jev/trading-calendar）：
 // 休市日集合 + 覆盖窗口外由周末判定降级；源不可用不阻断首屏
@@ -301,30 +302,23 @@ function isTradingDay(d){
   return !_cal || !_cal.holidays.has(d);
 }
 // 档期定位（snap）：页面只显示日期框所指档期的数据，框值必须=真实存档日或今日实时页。
-// 主时间轴=情绪档(/series)+接力档(relay-index)：requested 无档 → 框值定位到生效日并显式
-// 提示，重载后读口精确命中即稳态（含未来交易日/日历窗口外节假日/历史缺档）；
+// 主时间轴=情绪档(/series)+接力档(relay-index)：requested 无档 → 框值定位到生效日，
+// 重载后读口精确命中即稳态（含未来交易日/日历窗口外节假日/历史缺档）；
 // 今日实时页例外不定位（当日档随时可能落库），今日为非交易日（节假日/周末，吃日历）
 // 则定位上一交易日。次级源（打标/复盘）缺口不在此定位，只在其页面内按 dateFallback
 // 标注生效日（缺位可见，不整页连坐）。返回是否已定位重载。
 function applyDateSnap(requested, series, slots){
-  const hint = $('dateHint');
   const today = ymdLocal(new Date());
   const fb = (slots && slots.dateFallback) || (series && series.dateFallback) || null;
   const snap = (fb && fb.served && fb.served !== requested
     && !(requested === today && isTradingDay(today))) ? fb.served : null;
   if (snap){
     $('date').value = snap;
-    _snapHintServed = snap;
-    if (hint) hint.textContent = requested + ' 无档 · 已定位 ' + snap;
     $('date').dispatchEvent(new Event('change'));
     return true;
   }
-  // 定位重载回合（requested=生效日）保留提示；翻到其它档期后清除
-  if (_snapHintServed && _snapHintServed !== requested) _snapHintServed = null;
-  if (hint && !_snapHintServed) hint.textContent = '';
   return false;
 }
-let _snapHintServed = null;
 
 function renderDiagPanel(agg){
   const b = bandDoc(); const el = $('diagBands'); if (!el) return;

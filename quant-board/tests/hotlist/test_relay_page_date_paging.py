@@ -3,10 +3,11 @@
 
 需求：回退显示方案弃用——选非交易日不得「框值 12-20、
 数据显示 12-18」的暗回退；改为按日期分页：
-1. 上一日/下一日只在存档交易日序列上翻页（今日实时页不并入翻页候选）；
-2. 「今日」按钮直达今日实时页；
-3. requested 无档（主时间轴=情绪档/接力档）→ 框值定位到生效日并显式提示，
-   重载后精确命中；今日实时页例外不定位（当日档随时可能落库），周末除外；
+1. 上一日/下一日只在存档交易日序列上翻页（今日实时页不并入翻页候选，
+   仅今日为交易日时并入）；
+2. 【刷新】按钮接替今日实时页直达（回今日并重载，原今日按钮退役）；
+3. requested 无档（主时间轴=情绪档/接力档）→ 框值定位到生效日后重载，
+   重载后精确命中；今日实时页例外不定位（当日档随时可能落库）；
 4. 次级源（打标/复盘）缺口不在顶栏定位，只在各页按 dateFallback 标注生效日。
 
 本测试是**静态源码守卫**（无浏览器、零网络、零 jev 调用，AGENTS §1.2-7）。
@@ -45,10 +46,15 @@ def _topbar(html: str) -> str:
 
 # ── 顶栏挂载 ──────────────────────────────────────────────────────────────
 
-def test_topbar_has_today_button_and_snap_hint(html: str) -> None:
+def test_topbar_refresh_replaces_today_button(html: str) -> None:
+    """今日按钮与定位提示文案退役；刷新接替「回今日实时页」功能。"""
     topbar = _topbar(html)
-    assert "gotoToday()" in topbar, "「今日」按钮必须在顶栏（今日实时页直达）"
-    assert 'id="dateHint"' in topbar, "档期定位提示位必须在顶栏（定位关系显式可见）"
+    assert "gotoToday()" not in topbar and ">今日<" not in topbar, "今日按钮必须退役"
+    assert 'id="dateHint"' not in topbar, "定位提示文案必须退役（不得以文字描述回退关系）"
+    assert "refreshNow()" in topbar, "刷新按钮必须接替今日实时页直达功能"
+    fn = _fn(html, "refreshNow")
+    assert "ymdLocal(new Date())" in fn and "dispatchEvent" in fn, "刷新必须先回今日实时页再走统一 change 链"
+    assert "kplGlobalDateRefresh(true)" in fn, "KPL 页保留 force 穿透在途防重（原刷新语义）"
 
 
 def test_shift_date_pages_archive_days_only(html: str) -> None:
@@ -62,8 +68,8 @@ def test_shift_date_pages_archive_days_only(html: str) -> None:
 def test_apply_date_snap_contract(html: str) -> None:
     fn = _fn(html, "applyDateSnap")
     assert "dateFallback" in fn, "定位锚=读口 dateFallback 标记（生效日=数据归属日）"
-    assert "dateHint" in fn, "定位必须显式提示（requested → served）"
     assert "dispatchEvent" in fn, "定位后走统一 change 链重载（框值与数据同日）"
+    assert "dateHint" not in fn and "_snapHintServed" not in fn, "定位不产文字提示（提示文案已退役）"
     # 今日实时页例外=今日且今日为交易日；其余 requested 主轴 fallback 必定位
     # （含未来交易日手工输入/日历窗口外节假日/历史缺档，不得残留暗回退页）
     assert "requested === today && isTradingDay(today)" in fn, "今日交易日例外必须双条件合取"

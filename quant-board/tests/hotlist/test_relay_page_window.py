@@ -554,7 +554,9 @@ def test_topbar_has_refresh_but_no_realtime(html: str):
     top = html[html.index('class="topbar"'):]
     top = top[: top.index("</header>")]
     assert ">刷新<" in top, "顶栏应有【刷新】按钮"
-    assert "loadAll()" in top, "【刷新】应触发 loadAll"
+    assert "refreshNow()" in top, "【刷新】应接替今日直达（refreshNow）"
+    assert "function refreshNow" in html and "dispatchEvent(new Event('change'))" in html, \
+        "refreshNow 经统一 change 链触发 loadAll（主页+连板+KPL 按日期路由）"
     assert ">实时<" not in top, "BUG: 右上角【实时】按钮应已删除"
     assert "primary" not in top, "顶栏不应再有 primary 按钮"
 

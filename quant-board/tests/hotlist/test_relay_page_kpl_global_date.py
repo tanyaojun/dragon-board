@@ -70,9 +70,9 @@ def test_per_page_refresh_buttons_retired(html: str, js: str):
                   'onclick="kplLhbTodayBtn()"', 'onclick="kplRegLoad(true)"',
                   '>回实时<', '>回最新<', '>今日<'):
         assert stale not in page_html, f"页内按钮应退役：{stale}"
-    # 顶部「刷新」= loadAll + 当前 KPL 页 force 重载
-    assert 'onclick="loadAll(); kplGlobalDateRefresh(true)"' in html, \
-        "顶部刷新应同时路由当前 KPL 页（force）"
+    # 顶部「刷新」= 回今日实时页重载 + 当前 KPL 页 force 重载（接替原今日按钮）
+    assert 'onclick="refreshNow()"' in html, \
+        "顶部刷新应接替今日直达并路由当前 KPL 页（force）"
     # 回实时仅剩内部模式恢复入口；kplGoToday 死代码不得残留
     for fn in ("kplBackToLive", "kplDabanBackToLive"):
         assert f"function {fn}" in js, f"{fn} 应保留为内部模式恢复"
