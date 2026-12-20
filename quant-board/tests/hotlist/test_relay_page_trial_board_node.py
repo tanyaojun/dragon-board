@@ -68,8 +68,10 @@ def test_node_archive_request_contract_dated(html):
 def test_trial_stock_table_has_board_column(html):
     assert "lbThSort('板块', 'board', AT.stockSort, 'atStockSortBy'" in html, \
         "竞价试盘个股列表【板块】列"
-    assert "boardStr: (AT.codeBoards[r.code6] || []).join('·')" in html, \
-        "板块归属取 AT.codeBoards 多归属并集"
+    assert "boardStr: model.master ? (AT.codeDisp[r.code6] || '')" in html, \
+        "master 展示板块取 boardDisplay 单源（韭研分组名 > 链顶实体）"
+    assert ": (AT.codeBoards[r.code6] || []).join('·')" in html, \
+        "legacy 板块归属仍取 AT.codeBoards 多归属并集（逐字不变）"
     assert "skey === 'board' ? String(a.boardStr || '')" in html, "板块列排序键"
     assert "r.boardStr ? esc(r.boardStr) : '--'" in html, "未分板块显 -- 不伪装"
 

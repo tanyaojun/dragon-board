@@ -15,8 +15,18 @@ B 口径（用户确认三默认）：
 仅 space_mode 启用；历史 streak 口径不漂移（预登记哲学）。全 fake/monkeypatch，
 零真实 jev/TDX/网络调用。
 """
+import pytest
+
 import backend.operations.theme_leader_baseline as baseline
 import backend.operations.jev_label_jiuyan as jlj
+
+
+@pytest.fixture(autouse=True)
+def _pin_legacy_master_mode(monkeypatch):
+    """本文件断言 legacy 口径行为：读数层模式随部署环境变量切换，须显式钉
+    legacy，防红绿随环境漂移（master 口径另有专项用例）。"""
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
 
 T, P1, P2 = "2026-11-12", "2026-11-11", "2026-11-10"
 

@@ -93,7 +93,11 @@ def _seeded() -> RecordingDB:
     return db
 
 
-def test_build_snapshot_touches_only_sector_domain_collections():
+def test_build_snapshot_touches_only_sector_domain_collections(monkeypatch):
+    """legacy 模式精确访问面：粗桶名体系走旧对照表（根映射 + 别名种子）；
+    master 模式访问面另有专项用例。多读任何一个集合都要先改这里。"""
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
     db = _seeded()
     out = builder.build_snapshot(db, _DATE, trading_days=_AXIS)
     assert out["ok"] is True and out["written"] is True
@@ -113,11 +117,43 @@ def test_build_snapshot_touches_only_sector_domain_collections():
     }, sorted(db.touched)
 
 
-def test_build_snapshot_compute_only_writes_nothing():
+def test_build_snapshot_compute_only_writes_nothing(monkeypatch):
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
     db = _seeded()
     out = builder.build_snapshot(db, _DATE, write=False, trading_days=_AXIS)
     assert out["ok"] is True and out["written"] is False
     assert COLLECTION_AUDIT not in db.touched and COLLECTION_SNAPSHOT not in db.touched
+    assert db.col(COLLECTION_SNAPSHOT).docs == []
+
+
+def test_build_snapshot_master_mode_access_face(monkeypatch):
+    """master 模式精确访问面：粗桶名体系改读主数据快照（board_index master
+    分支），不触达旧对照表；写入口带审计，快照读在 compute-only 也发生
+    （复现校验与 mode 分支读已存档）。"""
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: True)
+    db = _seeded()
+    out = builder.build_snapshot(db, _DATE, trading_days=_AXIS)
+    assert out["ok"] is True and out["written"] is True
+    assert db.touched <= _SECTOR_DOMAIN, sorted(db.touched - _SECTOR_DOMAIN)
+    assert db.touched >= set(registry.SECTOR_MASTER_COLLECTIONS)
+    assert db.touched == {
+        "sector_master", "sector_master_alias", "sector_master_snapshot", "sector_master_audit",
+        "jiuyan_industry_stocks", "jiuyan_ai_industry", "jiuyan_action", "kpl_daban_pool",
+        "themes", "theme_stock_mappings",
+        "hotlist_jev_sector_nodes", "hotlist_jev_auction_leader_labels",
+        "hotlist_jev_theme_leader_labels",
+    }, sorted(db.touched)
+
+
+def test_build_snapshot_master_mode_compute_only_no_audit_write(monkeypatch):
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: True)
+    db = _seeded()
+    out = builder.build_snapshot(db, _DATE, write=False, trading_days=_AXIS)
+    assert out["ok"] is True and out["written"] is False
+    assert COLLECTION_AUDIT not in db.touched
     assert db.col(COLLECTION_SNAPSHOT).docs == []
 
 

@@ -94,8 +94,11 @@ def _row(code, pct, name="X", price=10.0, pre_close=11.0, high=None, low=None,
 
 
 @pytest.fixture(autouse=True)
-def _clear_full_market_cache():
-    """进程内家数缓存跨用例会串读数 → 每用例前后各清一次（含韭研板块索引缓存）。"""
+def _clear_full_market_cache(monkeypatch):
+    """进程内家数缓存跨用例会串读数 → 每用例前后各清一次（含韭研板块索引缓存）；
+    本文件断言 legacy 口径，读数层模式一并钉死防环境漂移。"""
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
     svc.reset_full_market_cache()
     jiuyan_board.reset_jiuyan_board_cache()
     yield

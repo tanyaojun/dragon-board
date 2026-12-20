@@ -216,6 +216,34 @@ def profile(code: object, date: str, db: Any, **kw: Any) -> list[dict]:
             for sid in reverse.get(code6) or []]
 
 
+def top_membership(code: object, date: str, db: Any, **kw: Any) -> str | None:
+    """个股展示归属：所属实体中快照成员数最多者的标准名（链顶，不要求粗桶）。
+
+    展示行每股只出一个板块名的单源（试盘页等展示面用；计数/筛选仍用全归属
+    profile）。事件/风格桶不参与（泛板块不作展示归属）；并列取 sectorId 最小；
+    无实体归属返回 None（展示面如实未解析，不伪 0）。
+    """
+    code6 = rules.code6(code)
+    if not code6:
+        return None
+    snap, reverse = _get(date, db, **kw)
+    ids = reverse.get(code6) or []
+    if not ids or snap is None:
+        return None
+    entities = (registry(db).get("entities") or {})
+    sectors = snap.get("sectors") or {}
+    best: tuple | None = None
+    for sid in ids:
+        ent = entities.get(sid) or {}
+        if ent.get("type") in ("event", "style") or not ent.get("name"):
+            continue
+        n = len((sectors.get(sid) or {}).get("codes") or [])
+        key = (-n, str(sid))
+        if best is None or key < best[0]:
+            best = (key, str(ent.get("name") or ""))
+    return (best[1] or None) if best else None
+
+
 def primary_index(date: str, db: Any, **kw: Any) -> tuple[dict[str, str], dict]:
     """板块日主归属索引（构建时按择序算好，适配层直接取用）。
 

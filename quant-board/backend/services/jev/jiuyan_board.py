@@ -125,7 +125,9 @@ def apply_boards(stocks: list[dict], index: dict[str, str]) -> None:
 def apply_boards_master(stocks: list[dict], db: Any, date: str | None = None) -> dict[str, Any]:
     """master 模式板块字段（调用方先判 master_mode）：board=快照主归属标准名、
     boards=多归属标准名（主归属在首位）、boardSource='sector_master'；无归属置空
-    （不回推任何旧体系名）。返回 board_index_master 的 meta 供调用方 degraded 判定。
+    （不回推任何旧体系名）。主归属缺席（个股归属全为题材概念型，§3.7 产业树
+    择序不覆盖）时回落链顶实体（成员数最多，事件/风格桶不参与），boardSource=
+    'sector_master_top' 留痕。返回 board_index_master 的 meta 供调用方 degraded 判定。
     """
     from datetime import date as _date_mod
     from backend.services.theme.sector_master import adaptors, resolver
@@ -138,13 +140,17 @@ def apply_boards_master(stocks: list[dict], db: Any, date: str | None = None) ->
         primary = idx.get(code)
         names = [str(p.get("name") or "") for p in resolver.profile(code, day, db)
                  if p.get("name")]
-        ordered = ([primary] + [n for n in names if n != primary]) if primary else names
         if primary:
+            ordered = [primary] + [n for n in names if n != primary]
             s["board"] = primary
             s["boardSource"] = "sector_master"
         else:
-            s["board"] = None
-            s["boardSource"] = None
+            # 主归属缺席不等于无归属：链顶实体兜底（概念型参与），仍无实体归属才置空；
+            # boards 首位与 board 同源（消费方取 boards[0] 的形状合同）
+            top = resolver.top_membership(code, day, db)
+            s["board"] = top
+            s["boardSource"] = "sector_master_top" if top else None
+            ordered = ([top] + [n for n in names if n != top]) if top else []
         if ordered:
             s["boards"] = ordered
         else:

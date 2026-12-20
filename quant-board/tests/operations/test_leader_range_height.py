@@ -16,6 +16,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import backend.operations.jev_label_jiuyan as J
 import backend.operations.theme_leader_baseline as B
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _pin_legacy_master_mode(monkeypatch):
+    """本文件断言 legacy 口径行为：读数层模式随部署环境变量切换，须显式钉
+    legacy，防红绿随环境漂移（master 口径另有专项用例）。"""
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
+
 D0, PD = "2026-11-11", "2026-11-06"
 
 

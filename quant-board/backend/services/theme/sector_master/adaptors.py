@@ -143,7 +143,9 @@ def board_attribution_master(db: Any, rows: dict, date: str | None = None,
 
     board=快照主归属标准名；boardBridge=其余主数据归属标准名（含题材概念）；
     boardHist 退役为空（历史档读侧按别名表解析）；labelGroups=当日打标分组名
-    解析出的标准名（事件/风格桶排除，未解析保留原名）。快照缺失 → 全部
+    解析出的标准名（事件/风格桶排除，未解析保留原名）；boardDisplay=展示归属
+    单源（韭研打标分组名优先，无分组时取所属实体中快照成员数最多者，即链顶，
+    不要求粗桶；事件/风格桶不参与；均无= None）。快照缺失 → 全部
     board=None（reason 由 meta 口径另行披露），不做模糊兜底。
     """
     day = str(date or _today())
@@ -175,6 +177,12 @@ def board_attribution_master(db: Any, rows: dict, date: str | None = None,
                 c6 = str((s or {}).get("code") or "")[-6:]
                 if c6 in out and gname not in out[c6]["labelGroups"]:
                     out[c6]["labelGroups"].append(gname)
+    for c6, e in out.items():
+        # 展示归属单源：分组名优先（fields 序即韭研 final 序，首个在先）；
+        # 无分组取链顶实体（成员数最多，不要求粗桶）；均无= None 如实未解析
+        e["boardDisplay"] = (e["labelGroups"][0] if e["labelGroups"]
+                             else resolver.top_membership(c6, day, db,
+                                                          allow_lazy=allow_lazy))
     return out
 
 

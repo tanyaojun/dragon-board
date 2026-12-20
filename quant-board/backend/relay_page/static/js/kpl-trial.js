@@ -477,6 +477,8 @@ function atBoardModel(){
   const boards = [];
   const covered = new Set();
   AT.codeBoards = {};
+  AT.codeDisp = {};   // 展示板块（master：韭研分组名 > 链顶实体 boardDisplay；legacy 不用）
+  const master = rows.some(r => 'boardDisplay' in r);
   for (const f of fields){
     const cname = atCanonical(f.name);
     if (atFieldIsEventBucket(f, cname)) continue;
@@ -488,37 +490,64 @@ function atBoardModel(){
       members.push({...row, jyName: s.name || null});
       covered.add(c6);
       (AT.codeBoards[c6] = AT.codeBoards[c6] || []).push(cname);
+      AT.codeDisp[c6] = AT.codeDisp[c6] || cname;
     }
     boards.push({name: cname, jyCount: f.count != null ? f.count : (f.stocks || []).length, members});
   }
   const boardByName = {};
   for (const b of boards) boardByName[b.name] = b;
-  for (const r of rows){
-    if (covered.has(r.code6)) continue;
-    const bn = r.board;
-    if (!bn) continue;
-    let b = boardByName[bn];
-    if (!b){ b = {name: bn, jyCount: null, members: []}; boardByName[bn] = b; boards.push(b); }
-    b.members.push({...r});
-    (AT.codeBoards[r.code6] = AT.codeBoards[r.code6] || []).push(bn);
-  }
-  for (const r of rows){
-    // 多归属全集：读口 boardsAll[]（实体归属，主归属首位）优先；缺字段回落 board∪bridge∪hist（旧档兼容）
-    const extra = Array.isArray(r.boardsAll) && r.boardsAll.length
-      ? r.boardsAll
-      : [].concat(Array.isArray(r.boardBridge) ? r.boardBridge : [],
-                  Array.isArray(r.boardHist) ? r.boardHist : []);
-    for (const bn of extra){
+  if (!master){
+    for (const r of rows){
+      if (covered.has(r.code6)) continue;
+      const bn = r.board;
       if (!bn) continue;
-      if ((AT.codeBoards[r.code6] || []).includes(bn)) continue;
       let b = boardByName[bn];
       if (!b){ b = {name: bn, jyCount: null, members: []}; boardByName[bn] = b; boards.push(b); }
       b.members.push({...r});
       (AT.codeBoards[r.code6] = AT.codeBoards[r.code6] || []).push(bn);
     }
+    for (const r of rows){
+      // 多归属全集：读口 boardsAll[]（实体归属，主归属首位）优先；缺字段回落 board∪bridge∪hist（旧档兼容）
+      const extra = Array.isArray(r.boardsAll) && r.boardsAll.length
+        ? r.boardsAll
+        : [].concat(Array.isArray(r.boardBridge) ? r.boardBridge : [],
+                    Array.isArray(r.boardHist) ? r.boardHist : []);
+      for (const bn of extra){
+        if (!bn) continue;
+        if ((AT.codeBoards[r.code6] || []).includes(bn)) continue;
+        let b = boardByName[bn];
+        if (!b){ b = {name: bn, jyCount: null, members: []}; boardByName[bn] = b; boards.push(b); }
+        b.members.push({...r});
+        (AT.codeBoards[r.code6] = AT.codeBoards[r.code6] || []).push(bn);
+      }
+    }
+  } else {
+    for (const r of rows){
+      // 全归属全集（板块多选筛选/检索用，一股属多板块各计一次）：master=boardsAll
+      // （实体全集）；多归属不再展开成左列表行（每股一个展示板块，悬停披露）
+      const extra = Array.isArray(r.boardsAll) ? r.boardsAll : [];
+      for (const bn of extra){
+        if (!bn) continue;
+        if ((AT.codeBoards[r.code6] || []).includes(bn)) continue;
+        (AT.codeBoards[r.code6] = AT.codeBoards[r.code6] || []).push(bn);
+      }
+      if (!AT.codeDisp[r.code6]) AT.codeDisp[r.code6] = r.boardDisplay || null;
+    }
+    for (const r of rows){
+      if (covered.has(r.code6)) continue;
+      const bn = r.boardDisplay;
+      if (!bn) continue;
+      let b = boardByName[bn];
+      if (!b){ b = {name: bn, jyCount: null, members: []}; boardByName[bn] = b; boards.push(b); }
+      b.members.push({...r});
+      if (!(AT.codeBoards[r.code6] || []).includes(bn))
+        (AT.codeBoards[r.code6] = AT.codeBoards[r.code6] || []).push(bn);
+    }
   }
-  const unboarded = rows.filter(r => !(AT.codeBoards[r.code6] || []).length);
-  return {boards, unboarded};
+  const unboarded = master
+    ? rows.filter(r => !AT.codeDisp[r.code6])   // 无分组且链顶无实体：主数据未解析，不伪装归属
+    : rows.filter(r => !(AT.codeBoards[r.code6] || []).length);
+  return {boards, unboarded, master};
 }
 function atNum(v){ const n = typeof v === 'number' ? v : parseFloat(v); return Number.isFinite(n) ? n : null; }
 // 竞价冻结节点（sector-nodes auction）：9:27 定档，当日档有值时优先于 T-1 收盘节点
@@ -923,8 +952,10 @@ function atRender(){
   if (model.unboarded.length && (!q || '未分板块'.includes(q))){
     pn++;
     const bm = AT.boardMeta || {};
-    const tip = '板块库未收录且未入当日涨停分组，暂不归属板块'
-      + (bm.reason ? '（板块库暂不可用）' : '');
+    const tip = model.master
+      ? '主数据未解析（韭研产业树与 KPL 题材均无此股归属）且未入当日涨停分组'
+      : '板块库未收录且未入当日涨停分组，暂不归属板块'
+        + (bm.reason ? '（板块库暂不可用）' : '');
     const label = `<span class="badge" style="background:#f1f5f9;color:#475569" title="${tip}">未分板块</span>`;
     const a = atAgg(model.unboarded);
     ph += `<tr${sel === '__noboard__' ? ' class="on"' : ''} onclick="atSelect('__noboard__')">`
@@ -961,7 +992,8 @@ function atRender(){
     : sel ? sel + '板块' : '全部';
   const decorated = rightRows.map(r => {
     return {...r, jjPctN: atNum(r.jj_percent), jjTurN: atNum(r.jj_turnover),
-            boardStr: (AT.codeBoards[r.code6] || []).join('·'),
+            boardStr: model.master ? (AT.codeDisp[r.code6] || '')
+                                   : (AT.codeBoards[r.code6] || []).join('·'),
             jjAmtN: atNum(r.jj_amount), priceN: atNum(r.price),
             acceptN: atNum(r.consume_pct),
             residualN: atNum(r.residual_queue),
@@ -1056,7 +1088,9 @@ function atRender(){
       + `<td class="kpl-uni"><input type="checkbox" ${picked ? 'checked' : ''} ${AT.pickBusy ? 'disabled' : ''} title="勾选＝加入竞价龙头打标链（手动源）" onchange="atTogglePick('${js(r.code6)}', '${js(name)}', this.checked)"></td>`
       + `<td class="kpl-uni">${esc(r.code || '--')}</td>`
       + `<td${nameTip ? ` title="${esc(nameTip)}"` : ''}>${esc(name)}</td>`
-      + `<td class="kpl-sub" title="板块归属（韭研粗桶口径，多归属·分隔；未分板块显 --）">${r.boardStr ? esc(r.boardStr) : '--'}</td>`
+      + `<td class="kpl-sub" title="${model.master
+          ? '展示板块＝韭研打标分组名，无分组时取主数据所属实体中成员最多者（链顶）；全部归属：' + esc(((AT.codeBoards[r.code6] || []).join('·')) || '无')
+          : '板块归属（韭研粗桶口径，多归属·分隔；未分板块显 --）'}">${r.boardStr ? esc(r.boardStr) : '--'}</td>`
       + `<td class="kpl-uni ${kcls(r.aucPctN)}" title="${esc(pctTip)}">${atPct(r.aucPctN)}</td>`
       + `<td class="kpl-uni ${kcls(r.openPctN)}" title="${atOpenTip(r)}">${atPct(r.openPctN)}${r.openSrc === 'tencent_live' || r.openSrc === 'series_last' ? '*' : ''}</td>`
       + `<td class="kpl-uni" title="${atDerived ? '竞价换手＝09:25 撮合成交量占流通股本比例；无撮合公布时按成交额÷流通市值估算' : '竞价换手＝试盘结束时点的撮合换手率'}">${atPct(r.jjTurN)}</td>`

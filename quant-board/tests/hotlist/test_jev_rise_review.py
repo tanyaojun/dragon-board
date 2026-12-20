@@ -92,8 +92,11 @@ def _full_row(code, pct, price, prev_close, name="甲", touched=None, high=None,
 
 
 @pytest.fixture(autouse=True)
-def _clear_caches():
-    """rise 缓存 + die 共享槽位缓存 + 韭研板块索引缓存（同日期跨用例/跨假库会串读数）。"""
+def _clear_caches(monkeypatch):
+    """rise 缓存 + die 共享槽位缓存 + 韭研板块索引缓存（同日期跨用例/跨假库会串读数）；
+    本文件断言 legacy 口径，读数层模式一并钉死防环境漂移。"""
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
     svc.reset_rise_cache()
     _die.reset_full_market_cache()
     jiuyan_board.reset_jiuyan_board_cache()

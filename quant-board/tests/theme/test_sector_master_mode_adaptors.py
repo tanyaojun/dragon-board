@@ -137,6 +137,37 @@ def test_root_alias_map_master_maps_active_aliases_to_standard_names():
     assert "旧名" not in out and "弃用" not in out
 
 
+def test_apply_boards_master_primary_top_fallback_and_none(monkeypatch):
+    """复盘链板块字段：主归属在场 → sector_master；主归属缺席（归属全为题材
+    概念型，产业树择序不覆盖）→ 链顶实体兜底 boardSource='sector_master_top'；
+    零实体归属 → board=None 不伪 0。"""
+    from backend.services.jev import jiuyan_board
+    db = _master_db()
+    snap = db[COLLECTION_SNAPSHOT].docs[0]
+    # 600010 只属光伏组件（快照成员在场、primary 缺席）→ 主归属规则不覆盖
+    snap["sectors"]["sm-0002"]["codes"] = ["600001", "600003", "600010"]
+    snap["sectors"]["sm-0002"]["n"] = 3
+    snap["sectors"]["sm-0003"] = {"codes": ["600011"], "n": 1}   # 仅事件桶归属
+    stocks = [{"code": "600001"}, {"code": "600010"}, {"code": "600011"},
+              {"code": "600019"}]
+    resolver.reset_sector_master_cache()
+    try:
+        meta = jiuyan_board.apply_boards_master(stocks, db, "2026-12-18")
+        by = {s["code"]: s for s in stocks}
+        assert by["600001"]["board"] == "存储芯片"
+        assert by["600001"]["boardSource"] == "sector_master"
+        assert by["600010"]["board"] == "光伏组件"
+        assert by["600010"]["boardSource"] == "sector_master_top"
+        assert by["600010"]["boards"] == ["光伏组件"]
+        assert by["600011"]["board"] is None            # 事件桶不作归属
+        assert by["600011"]["boardSource"] is None
+        assert by["600019"]["board"] is None            # 零实体归属
+        assert "boards" not in by["600019"]
+        assert isinstance(meta, dict)
+    finally:
+        resolver.reset_sector_master_cache()
+
+
 def test_root_index_master_maps_to_coarse_ancestor_or_self():
     out = adaptors.root_index_master(_master_db())
     assert out["存储芯片"] == "半导体"      # industry → 粗桶祖先
@@ -185,6 +216,54 @@ def test_board_attribution_master_primary_bridge_and_label_groups(monkeypatch):
     assert out["600001"]["labelGroups"].count("公告") == 0     # 事件桶排除
     assert out["600003"]["board"] == "光伏组件"
     assert out["600003"]["boardBridge"] == []
+
+
+def test_board_attribution_master_display_group_first_then_top_membership(monkeypatch):
+    """展示归属单源：韭研分组名优先；无分组取所属实体中快照成员数最多者
+    （链顶，不要求粗桶）；仅事件桶归属与无实体归属均如实 None（不伪 0）。"""
+    db = _master_db()
+    monkeypatch.setattr(
+        "backend.services.theme.sector_master.sources.load_action_fields_fallback",
+        lambda _db, date: [])   # 当日无打标分组 → 全部走链顶
+    out = adaptors.board_attribution_master(db, {"600001": {}, "600003": {}, "600009": {}},
+                                            "2026-12-18", allow_lazy=False)
+    # 600001 属 存储芯片(3) 与 光伏组件(2)：成员多者链顶=存储芯片
+    assert out["600001"]["boardDisplay"] == "存储芯片"
+    # 600003 仅属 光伏组件(2)：链顶=自身
+    assert out["600003"]["boardDisplay"] == "光伏组件"
+    # 600009 无任何实体归属：None（未解析如实）
+    assert out["600009"]["boardDisplay"] is None
+    # 分组名在场时优先于链顶
+    monkeypatch.setattr(
+        "backend.services.theme.sector_master.sources.load_action_fields_fallback",
+        lambda _db, date: [{"name": "存储", "stocks": [{"code": "600003"}]}])
+    out = adaptors.board_attribution_master(db, {"600003": {}}, "2026-12-18",
+                                            allow_lazy=False)
+    assert out["600003"]["boardDisplay"] == "存储芯片"
+
+
+def test_top_membership_excludes_event_buckets_and_ties_pick_smallest_sector_id():
+    from backend.services.theme.sector_master import resolver
+    db = _master_db()
+    db[COLLECTION_SNAPSHOT].docs[0]["sectors"]["sm-0003"] = {
+        "codes": ["600001"], "n": 1}   # 600001 另属事件桶 公告
+    resolver.reset_sector_master_cache()
+    try:
+        # 事件桶不参与：仍取成员更多的实体链顶
+        assert resolver.top_membership("600001", "2026-12-18", db,
+                                       allow_lazy=False) == "存储芯片"
+        # 并列取 sectorId 最小：新增与存储芯片同成员数的实体 sm-0000
+        db[COLLECTION_MASTER].docs.append(
+            {"_id": "sm-0000", "name": "甲板", "type": "industry", "status": "active"})
+        db[COLLECTION_ALIAS].docs.append(
+            {"_id": "甲板", "sectorId": "sm-0000", "state": "active"})
+        db[COLLECTION_SNAPSHOT].docs[0]["sectors"]["sm-0000"] = {
+            "codes": ["600001", "600002", "000005"], "n": 3}
+        resolver.reset_sector_master_cache()
+        assert resolver.top_membership("600001", "2026-12-18", db,
+                                       allow_lazy=False) == "甲板"
+    finally:
+        resolver.reset_sector_master_cache()
 
 
 def test_static_members_master_shape_and_unresolved():

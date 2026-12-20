@@ -20,10 +20,12 @@ def test_lianban_no_fuzzy_stem_matching():
 
 def test_kpl_trial_no_alias_lookup_and_consumes_server_flags():
     """试盘页板块名归一由读口后端单源（客户端不得再查 aliasMap 表）；
-    事件桶与多归属消费读口字段（isEventBucket / boardsAll）。"""
+    事件桶与多归属消费读口字段（isEventBucket / boardsAll）；展示归属消费
+    boardDisplay（韭研分组名 > 链顶实体，每股一行一板块，多归属悬停披露）。"""
     src = _js("kpl-trial.js")
     assert "aliasMap" not in src, "客户端别名查表已退役，不得回流"
     assert "isEventBucket" in src and "boardsAll" in src
+    assert "boardDisplay" in src
 
 
 def test_leaders_tl_no_local_pseudo_vocab_primary():

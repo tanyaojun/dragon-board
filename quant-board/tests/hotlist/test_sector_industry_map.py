@@ -22,6 +22,14 @@ from backend.operations import sector_industry_map as M
 from backend.operations import sector_nodes as SN
 from backend.operations.jiuyan_theme_store import COLLECTION_INDUSTRY_STOCKS
 
+
+@pytest.fixture(autouse=True)
+def _pin_legacy_master_mode(monkeypatch):
+    """本文件断言 legacy 口径行为：读数层模式随部署环境变量切换，须显式钉
+    legacy，防红绿随环境漂移（master 口径另有专项用例）。"""
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
+
 INDUSTRY_NAMES = ["国产机器人", "特斯拉机器人", "机器人零部件", "四足机器人/机器狗",
                   "算力概念", "国产算力芯片", "传媒出版", "房地产"]
 

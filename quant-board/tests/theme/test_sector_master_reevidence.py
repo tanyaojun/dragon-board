@@ -271,7 +271,10 @@ class _WriteRecordingDB:
 def test_reevidence_full_flow_is_readonly(monkeypatch):
     """证据重算全流程零写库：记录型 fake DB 下断言无任何 insert/replace/update/
     delete 调用，且所有 snapshot_for 调用显式 allow_lazy=False（当日档缺席不触发
-    懒构建）。"""
+    懒构建）。重算入口须在 legacy 模式下运行（master 模式下两侧同源被拦停），
+    显式钉 legacy 防红绿随部署环境漂移。"""
+    monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
+                        lambda settings=None: False)
     import backend.operations.auction_sector_nodes as asn
     import backend.operations.auction_trial_derive as atd
     import backend.operations.diagnose_auction_anchor_reestimate as dg

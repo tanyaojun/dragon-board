@@ -879,8 +879,10 @@ def get_auction_trial(date: str | None = None) -> dict[str, Any]:
                 r["labelGroups"] = a["labelGroups"]
             if master_mode():
                 # 归口 additive：boardsAll=多归属实体全集（主归属首位）；sectorId 供
-                # 页面按实体关联（主归属未解析如实 None）
+                # 页面按实体关联（主归属未解析如实 None）；boardDisplay=展示归属
+                # 单源（韭研分组名优先，否则链顶实体），页面每股一行一板块用
                 r["boardsAll"] = entity_membership_boards(a)
+                r["boardDisplay"] = a.get("boardDisplay")
                 _rs = resolver.resolve_sector(str(r.get("board") or ""), db)
                 r["sectorId"] = (_rs or {}).get("sectorId")
             am = absorb_metrics(row)
