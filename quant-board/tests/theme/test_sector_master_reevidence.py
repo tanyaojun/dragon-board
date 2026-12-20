@@ -4,11 +4,20 @@ from __future__ import annotations
 
 import backend.operations.sector_master_reevidence as re_ev
 from backend.operations.sector_master_reevidence import (
+    GATE_MIN_DELTA_PP,
+    GATE_MIN_N_AXIS,
     aggregate_auction,
+    aggregate_board_day_outcome,
     aggregate_follow,
     aggregate_sealed,
+    axis_gate,
+    board_day_state,
     classify_follow_flip,
     diff_auction_reads,
+    e1_gate,
+    m5_level,
+    outcome_group,
+    scale_gate,
 )
 
 
@@ -311,7 +320,8 @@ def test_reevidence_full_flow_is_readonly(monkeypatch):
     out = re_ev.reevidence(db, ["2026-12-18"])
     assert out["ok"] is True
     assert db.writes == []
-    assert snap_calls == [{"allow_lazy": False}]
+    # 逐日链与板块日结局链各取一次成员快照，全部显式 allow_lazy=False
+    assert snap_calls == [{"allow_lazy": False}, {"allow_lazy": False}]
     # 链级原料缺按原因结构化披露（fail-visible），不静默省略
     assert out["leader"]["reason"] == "无已结算龙头档（outcomeSealedToday 全缺）"
     cand = out["candidates"]["boards"]["大消费"]
@@ -320,3 +330,319 @@ def test_reevidence_full_flow_is_readonly(monkeypatch):
     assert cand["kplTheme"]["reason"] == "无同名 KPL 题材或成分空"
     assert out["auction"][0]["aggregate"]["boards"] == 1
     assert out["follow"][0]["reason"] == "trial_rows_missing"
+
+
+# ── ⑥ 板块日结局表：状态分流与聚合 ──────────────────────────────────────────
+
+def test_board_day_state_branches():
+    """承接结局态分流：unknown 不可考、zero 零承接、partial/full 按 promA 分三态，
+    none_prev 与未知 cont 不计入（None），不伪 0。"""
+    assert board_day_state("unknown", 0) == "不可考"
+    assert board_day_state("zero", None) == "零承接"
+    assert board_day_state("zero", 2) == "零承接"
+    assert board_day_state("partial", None) == "有承接·晋级不可考"
+    assert board_day_state("full", None) == "有承接·晋级不可考"
+    assert board_day_state("partial", 1) == "有承接·有晋级"
+    assert board_day_state("full", 3) == "有承接·有晋级"
+    assert board_day_state("partial", 0) == "有承接·无晋级"
+    assert board_day_state("full", 0) == "有承接·无晋级"
+    assert board_day_state("none_prev", 0) is None
+    assert board_day_state(None, 0) is None
+    assert board_day_state("other", 1) is None
+
+
+def test_outcome_group_four_groups():
+    """收盘节点四组：强势=弱转强/冒头/主升/发酵，弱势=转弱/退潮/冰点，
+    normal 平淡，None/unknown/未知档无档。"""
+    for node in ("mainline", "fermenting", "wzs", "brewing"):
+        assert outcome_group(node) == "强势"
+    for node in ("weakening", "collapse", "ice"):
+        assert outcome_group(node) == "弱势"
+    assert outcome_group("normal") == "平淡"
+    assert outcome_group(None) == "无档"
+    assert outcome_group("unknown") == "无档"
+    assert outcome_group("nope") == "无档"
+
+
+def test_aggregate_board_day_outcome_rates_and_daily():
+    """聚合口径：落弱势/强势率分母=该状态全部行（平淡/无档计入分母）；逐日同向
+    只在当日零承接与有承接都非空的日子计；state None 行不计入（excludedN 披露）。"""
+    rows = [
+        {"date": "d1", "stateMaster": "零承接", "stateLegacy": "不可考",
+         "outcome": "弱势", "snapshotProxy": False},
+        {"date": "d1", "stateMaster": "有承接·有晋级", "stateLegacy": "零承接",
+         "outcome": "强势", "snapshotProxy": False},
+        {"date": "d1", "stateMaster": "有承接·无晋级", "stateLegacy": "有承接·无晋级",
+         "outcome": "平淡", "snapshotProxy": False},
+        {"date": "d2", "stateMaster": "零承接", "stateLegacy": "零承接",
+         "outcome": "弱势", "snapshotProxy": True},
+        {"date": "d2", "stateMaster": "有承接·晋级不可考", "stateLegacy": "零承接",
+         "outcome": "无档", "snapshotProxy": True},
+        {"date": "d3", "stateMaster": "零承接", "stateLegacy": "零承接",
+         "outcome": "强势", "snapshotProxy": False},
+        {"date": "d3", "stateMaster": None, "stateLegacy": None,
+         "outcome": "弱势", "snapshotProxy": False},
+    ]
+    agg = aggregate_board_day_outcome(rows)
+    assert agg["boardDays"] == 7
+    m = agg["master"]
+    zero = m["states"]["零承接"]
+    assert zero["n"] == 3 and zero["weakN"] == 2 and zero["strongN"] == 1
+    assert zero["weakRate"] == round(2 / 3, 4) and zero["strongRate"] == round(1 / 3, 4)
+    assert m["states"]["有承接·有晋级"]["n"] == 1
+    assert m["states"]["有承接·无晋级"]["n"] == 1
+    assert m["states"]["有承接·晋级不可考"]["n"] == 1
+    assert m["anySeal"]["n"] == 3 and m["anySeal"]["weakRate"] == 0.0
+    assert m["zeroBoardDays"] == 3 and m["excludedN"] == 1
+    # 逐日：d1 零承接弱势 1.0 > 有承接 0.0 同向；d2 同向（无档计入分母不抬率）；
+    # d3 有承接空不计
+    assert m["daily"]["sameDays"] == 2 and m["daily"]["oppositeDays"] == 0
+    assert m["daily"]["evaluableDays"] == 2
+    # legacy 列独立分母
+    l = agg["legacy"]
+    assert l["states"]["零承接"]["n"] == 4 and l["states"]["零承接"]["weakN"] == 1
+    assert l["zeroBoardDays"] == 4 and l["excludedN"] == 1
+    # d1 legacy 两态率相等（0.0 vs 0.0）→ 可评但不同向不同反
+    assert l["daily"]["evaluableDays"] == 1
+    assert l["daily"]["sameDays"] == 0 and l["daily"]["oppositeDays"] == 0
+
+
+def test_aggregate_board_day_outcome_post_match_filter():
+    """post_match_only=True 只聚合 snapshotProxy 为 False 的行，True/缺键不入选。"""
+    rows = [
+        {"date": "d1", "stateMaster": "零承接", "stateLegacy": "零承接",
+         "outcome": "弱势", "snapshotProxy": False},
+        {"date": "d2", "stateMaster": "零承接", "stateLegacy": "零承接",
+         "outcome": "强势", "snapshotProxy": True},
+        {"date": "d3", "stateMaster": "零承接", "stateLegacy": "零承接",
+         "outcome": "弱势", "snapshotProxy": None},
+    ]
+    agg = aggregate_board_day_outcome(rows, post_match_only=True)
+    assert agg["boardDays"] == 1
+    assert agg["master"]["zeroBoardDays"] == 1
+    full = aggregate_board_day_outcome(rows)
+    assert full["boardDays"] == 3 and full["master"]["zeroBoardDays"] == 3
+
+
+def test_e1_gate_reads_master_aggregate():
+    """E1 门读聚合指定口径列：率差与同向照算，零承接板块日不足门槛不过门。"""
+    agg = aggregate_board_day_outcome([
+        {"date": "d1", "stateMaster": "零承接", "stateLegacy": "零承接",
+         "outcome": "弱势", "snapshotProxy": False},
+        {"date": "d1", "stateMaster": "有承接·有晋级", "stateLegacy": "有承接·有晋级",
+         "outcome": "强势", "snapshotProxy": False},
+        {"date": "d2", "stateMaster": "零承接", "stateLegacy": "零承接",
+         "outcome": "弱势", "snapshotProxy": False},
+        {"date": "d2", "stateMaster": "有承接·无晋级", "stateLegacy": "有承接·无晋级",
+         "outcome": "强势", "snapshotProxy": False},
+    ])
+    g = e1_gate(agg, "master")
+    assert g["gapPp"] == 100.0
+    assert g["sameDays"] == 2 and g["evaluableDays"] == 2
+    assert g["zeroBoardDays"] == 2
+    assert g["passed"] is False          # 零承接板块日 2 < 门槛 20
+    gl = e1_gate(agg, "legacy")
+    assert gl["zeroN"] == 2 and gl["anyN"] == 2
+
+
+# ── ④ M5（M4 + 龙一续板上调） ───────────────────────────────────────────────
+
+def test_m5_level_leader_upgrade():
+    """续板上调（L4→L5）、被跟风降档不上调、龙一不可考/未涨停不触发、非 4 档
+    不动、m4 None/布尔不触发。"""
+    assert m5_level(4, False, True) == {"level": 5, "leader_upgrade": True}
+    # 已是 L5 或低位档：不动
+    assert m5_level(5, False, True) == {"level": 5, "leader_upgrade": False}
+    assert m5_level(3, False, True) == {"level": 3, "leader_upgrade": False}
+    # 被跟风降档不上调
+    assert m5_level(4, True, True) == {"level": 4, "leader_upgrade": False}
+    # 龙一不可考 / 未涨停不触发
+    assert m5_level(4, False, None) == {"level": 4, "leader_upgrade": False}
+    assert m5_level(4, False, False) == {"level": 4, "leader_upgrade": False}
+    # m4 None / 布尔
+    assert m5_level(None, False, True) == {"level": None, "leader_upgrade": False}
+    assert m5_level(True, False, True) == {"level": None, "leader_upgrade": False}
+
+
+def test_snapshot_is_proxy_three_states():
+    """快照早于撮合门=真、不早于=假；ts 缺席或非数值=None（无快照不等于撮合后
+    口径，不入仅撮合后口径聚合）。"""
+    assert re_ev.snapshot_is_proxy(99, 100) is True
+    assert re_ev.snapshot_is_proxy(100, 100) is False
+    assert re_ev.snapshot_is_proxy(101, 100) is False
+    assert re_ev.snapshot_is_proxy(None, 100) is None
+    assert re_ev.snapshot_is_proxy("99", 100) is None
+    assert re_ev.snapshot_is_proxy(True, 100) is None
+
+
+def _gate_rows(date: str, n_true: int, n_false: int, n_none: int = 0) -> list[dict]:
+    rows = [{"date": date, "outcome": True} for _ in range(n_true)]
+    rows += [{"date": date, "outcome": False} for _ in range(n_false)]
+    rows += [{"date": date, "outcome": None} for _ in range(n_none)]
+    return rows
+
+
+def test_axis_gate_pass():
+    """轴门通过：方向×差值达门槛、逐日全同向、两组可评样本足。"""
+    test = _gate_rows("d1", 3, 1) + _gate_rows("d2", 3, 1) + _gate_rows("d3", 3, 1)
+    ctrl = _gate_rows("d1", 1, 3) + _gate_rows("d2", 1, 3) + _gate_rows("d3", 1, 3)
+    g = axis_gate(test, ctrl, 1, GATE_MIN_DELTA_PP, GATE_MIN_N_AXIS)
+    assert g["passed"] is True
+    assert g["gapPp"] == 50.0
+    assert (g["sameDays"], g["oppositeDays"], g["evaluableDays"]) == (3, 0, 3)
+    assert g["testKnownN"] == 12 and g["ctrlKnownN"] == 12
+    # 方向反转：direction=-1 时零承接（更低）为 test 应通过
+    g2 = axis_gate(ctrl, test, -1, GATE_MIN_DELTA_PP, GATE_MIN_N_AXIS)
+    assert g2["passed"] is True and g2["gapPp"] == -50.0
+
+
+def test_axis_gate_failures():
+    """轴门失败分支：差值不足 / 样本不足 / 同向不足 / 无可评日；None 不伪 0。"""
+    # 差值不足（10pp < 15pp）
+    test = _gate_rows("d1", 2, 2) + _gate_rows("d2", 2, 2) + _gate_rows("d3", 2, 2)
+    ctrl = _gate_rows("d1", 2, 3) + _gate_rows("d2", 2, 3) + _gate_rows("d3", 2, 3)
+    g = axis_gate(test, ctrl, 1, GATE_MIN_DELTA_PP, GATE_MIN_N_AXIS)
+    assert g["gapPp"] == 10.0 and g["passed"] is False
+    # 样本不足（test 可评 9 < 10）
+    test9 = _gate_rows("d1", 3, 0) + _gate_rows("d2", 3, 0) + _gate_rows("d3", 3, 0)
+    ctrl12 = _gate_rows("d1", 1, 3) + _gate_rows("d2", 1, 3) + _gate_rows("d3", 1, 3)
+    g2 = axis_gate(test9, ctrl12, 1, GATE_MIN_DELTA_PP, GATE_MIN_N_AXIS)
+    assert g2["testKnownN"] == 9 and g2["passed"] is False
+    # 同向不足（3 日中仅 1 日同向，整体差值仍达标）
+    t = _gate_rows("d1", 10, 0) + _gate_rows("d2", 0, 2) + _gate_rows("d3", 0, 2)
+    c = _gate_rows("d1", 0, 10) + _gate_rows("d2", 2, 0) + _gate_rows("d3", 2, 0)
+    g3 = axis_gate(t, c, 1, GATE_MIN_DELTA_PP, GATE_MIN_N_AXIS)
+    assert g3["gapPp"] == round((10 / 14 - 4 / 14) * 100, 1)
+    assert (g3["sameDays"], g3["evaluableDays"]) == (1, 3)
+    assert g3["passed"] is False
+    # 无可评日（两组日期不相交）
+    g4 = axis_gate(_gate_rows("d1", 5, 0) + _gate_rows("d2", 5, 0),
+                   _gate_rows("d3", 0, 5) + _gate_rows("d4", 0, 5),
+                   1, GATE_MIN_DELTA_PP, 1)
+    assert g4["evaluableDays"] == 0 and g4["passed"] is False
+    # None 不伪 0：outcome None 不进封板率分母，也不计为未封板
+    t5 = _gate_rows("d1", 10, 0, n_none=2)
+    c5 = _gate_rows("d1", 0, 10, n_none=2)
+    g5 = axis_gate(t5, c5, 1, GATE_MIN_DELTA_PP, GATE_MIN_N_AXIS)
+    assert g5["testN"] == 12 and g5["testKnownN"] == 10
+    assert g5["testRate"] == 1.0 and g5["ctrlRate"] == 0.0
+    assert g5["passed"] is True
+
+
+def test_scale_gate_pass_and_failures():
+    """S 刻度门：三档带与 Brier 全过才 PASS；各失败分支与缺值不过门。"""
+    cells = {"L5": {"n": 10, "rate": 70.0}, "L4": {"n": 20, "rate": 50.0},
+             "LOW": {"n": 30, "rate": 10.0}}
+    ok = scale_gate(cells, {"brier": 0.11, "n": 60}, {"brier": 0.10, "n": 60})
+    assert ok["passed"] is True
+    assert ok["brierM4"] == 0.11 and ok["brierM5"] == 0.10
+    assert scale_gate({**cells, "L5": {"n": 10, "rate": 60.0}},
+                      {"brier": 0.1}, {"brier": 0.1})["checks"]["L5geMin"] is False
+    assert scale_gate({**cells, "L4": {"n": 20, "rate": 70.0}},
+                      {"brier": 0.1}, {"brier": 0.1})["checks"]["L4inBand"] is False
+    assert scale_gate({**cells, "L4": {"n": 20, "rate": 30.0}},
+                      {"brier": 0.1}, {"brier": 0.1})["checks"]["L4inBand"] is False
+    assert scale_gate({**cells, "LOW": {"n": 30, "rate": 20.0}},
+                      {"brier": 0.1}, {"brier": 0.1})["checks"]["LOWltMax"] is False
+    # LOW 空档（n=0 rate None）不过门
+    assert scale_gate({**cells, "LOW": {"n": 0, "rate": None}},
+                      {"brier": 0.1}, {"brier": 0.1})["checks"]["LOWltMax"] is False
+    # Brier 变差 / 缺失不过门；任一档缺值整门不过
+    assert scale_gate(cells, {"brier": 0.10}, {"brier": 0.12})["checks"]["brierNotWorse"] is False
+    assert scale_gate(cells, {"brier": None}, {"brier": 0.10})["checks"]["brierNotWorse"] is False
+    assert scale_gate({**cells, "L5": {"n": 10, "rate": 60.0}},
+                      {"brier": 0.10}, {"brier": 0.10})["passed"] is False
+
+
+def test_leader4_and_cont_cells_grouping():
+    """cont 分桶与 m4=4 续板×封顶拆分：按口径读数归桶、m4!=4 不入拆分格。"""
+    rows = [
+        {"m4": 4, "contMaster": "zero", "contLegacy": "partial",
+         "leaderSealedMaster": True, "leaderSealedLegacy": False,
+         "m4_caps": ["below_limit"], "outcome": True, "broke": False},
+        {"m4": 4, "contMaster": "partial", "contLegacy": "unknown",
+         "leaderSealedMaster": None, "leaderSealedLegacy": None,
+         "m4_caps": [], "outcome": False, "broke": None},
+        {"m4": 5, "contMaster": "zero", "contLegacy": "zero",
+         "leaderSealedMaster": False, "leaderSealedLegacy": False,
+         "m4_caps": [], "outcome": True, "broke": True},
+    ]
+    cont_m = re_ev._cont_cells(rows, "contMaster")
+    assert cont_m["零承接"]["n"] == 2 and cont_m["部分承接"]["n"] == 1
+    assert cont_m["昨日无封板"]["n"] == 0 and cont_m["不可考"]["n"] == 0
+    cont_l = re_ev._cont_cells(rows, "contLegacy")
+    assert cont_l["部分承接"]["n"] == 1 and cont_l["不可考"]["n"] == 1
+    assert cont_l["零承接"]["n"] == 1
+    l4_m = re_ev._leader4_cells(rows, "leaderSealedMaster", "m4_caps")
+    assert l4_m["龙一续板·带个股封顶"]["n"] == 1
+    assert l4_m["龙一续板·带个股封顶"]["sealedN"] == 1
+    assert l4_m["龙一续板·无个股封顶"]["n"] == 0
+    assert l4_m["龙一未涨停或不可考·无个股封顶"]["n"] == 1
+    l4_l = re_ev._leader4_cells(rows, "leaderSealedLegacy", "m4_caps")
+    assert l4_l["龙一未涨停或不可考·带个股封顶"]["n"] == 1
+    assert l4_l["龙一未涨停或不可考·无个股封顶"]["n"] == 1
+    assert l4_l["龙一续板·带个股封顶"]["n"] == 0
+
+
+def test_three_band_cells_by_uses_diagnose_mapping():
+    """三档格经 dg.three_band 映射：5→L5 / 4→L4 / 低位→LOW / None 不计入。"""
+    rows = [{"m4": 5, "outcome": True}, {"m4": 5, "outcome": False},
+            {"m4": 4, "outcome": False}, {"m4": 2, "outcome": True},
+            {"m4": None, "outcome": True}]
+    cells = re_ev._three_band_cells_by(rows, lambda r: r.get("m4"))
+    assert cells["L5"]["n"] == 2 and cells["L5"]["rate"] == 50.0
+    assert cells["L4"]["n"] == 1 and cells["L4"]["rate"] == 0.0
+    assert cells["LOW"]["n"] == 1 and cells["LOW"]["rate"] == 100.0
+
+
+def test_buyable_split_cells_three_kinds():
+    """竞价可买拆分：可买（撮合价未到涨停价）/ 一字（已在涨停价）/ 开盘位不可考
+    三型各自按三档出格；空格 n=0、rate None。"""
+    rows = [
+        {"buyable": True, "band": "L4", "outcome": True},
+        {"buyable": True, "band": "L4", "outcome": False},
+        {"buyable": True, "band": "LOW", "outcome": False},
+        {"buyable": False, "band": "L5", "outcome": True},
+        {"buyable": False, "band": "L5", "outcome": True},
+        {"buyable": False, "band": "L4", "outcome": False},
+        {"buyable": None, "band": "LOW", "outcome": True},
+    ]
+    cells = re_ev.buyable_split_cells(rows)
+    assert list(cells) == ["可买", "一字", "开盘位不可考"]
+    assert cells["可买"]["L4"] == {"n": 2, "sealed": 1, "rate": 50.0}
+    assert cells["可买"]["L5"]["n"] == 0 and cells["可买"]["L5"]["rate"] is None
+    assert cells["一字"]["L5"]["rate"] == 100.0 and cells["一字"]["L4"]["rate"] == 0.0
+    assert cells["开盘位不可考"]["LOW"]["n"] == 1
+
+
+def test_buyable_high_cells_filters_buyable_only():
+    """可买高位区拆分：只取可买行；按档位 × 龙一续板、按过程形态（首帧是否在
+    涨停价 × 回落幅度）分桶；一字行与开盘位不可考行不混入。"""
+    rows = [
+        {"buyable": True, "m4": 4, "leaderSealedMaster": True,
+         "firstAtLimit": True, "fadePp": 0.5, "outcome": True},
+        {"buyable": True, "m4": 4, "leaderSealedMaster": True,
+         "firstAtLimit": True, "fadePp": 2.0, "outcome": False},
+        {"buyable": True, "m4": 4, "leaderSealedMaster": None,
+         "firstAtLimit": True, "fadePp": 3.0, "outcome": True},
+        {"buyable": True, "m4": 4, "leaderSealedMaster": False,
+         "firstAtLimit": False, "fadePp": 0.0, "outcome": True},
+        {"buyable": True, "m4": 5, "firstAtLimit": None,
+         "fadePp": None, "outcome": False},
+        {"buyable": False, "m4": 5, "leaderSealedMaster": True,
+         "firstAtLimit": True, "fadePp": 0.0, "outcome": True},
+        {"buyable": None, "m4": 4, "leaderSealedMaster": True,
+         "firstAtLimit": True, "fadePp": 0.0, "outcome": True},
+    ]
+    out = re_ev.buyable_high_cells(rows, "leaderSealedMaster")
+    lv = out["byLevel"]
+    assert lv["L5"]["n"] == 1 and lv["L5"]["rate"] == 0.0
+    assert lv["L4·龙一续板"]["n"] == 2 and lv["L4·龙一续板"]["rate"] == 50.0
+    assert lv["L4·龙一未涨停或不可考"]["n"] == 2
+    assert lv["L4·龙一未涨停或不可考"]["rate"] == 100.0
+    fd = out["byFade"]
+    assert list(fd) == list(re_ev._BUYABLE_FADE_BUCKETS)
+    assert fd["首帧涨停·回落<1pp"]["n"] == 1 and fd["首帧涨停·回落1~3pp"]["n"] == 1
+    assert fd["首帧涨停·回落≥3pp"]["n"] == 1 and fd["首帧未涨停"]["n"] == 1
+    assert fd["首帧缺席"]["n"] == 1
+    assert sum(c["n"] for c in fd.values()) == 5

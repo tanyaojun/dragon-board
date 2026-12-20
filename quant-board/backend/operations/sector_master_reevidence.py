@@ -5,9 +5,12 @@
 来自成员口径：①跟风轴（试盘池同板跟风 0 只 vs ≥1 只）；②竞价承接五态与
 n0a/promA/firstA；③竞价节点判据（classify_auction_board_day 逐字重判）；
 ④龙头档封板率/炸板率分桶（零承接/龙一续板两读数，已结算档 × vA11 高位区，
-master 与 legacy 双口径并列）；⑤冲突板块候选成员口径诊断（粗桶/映射并集/
-KPL 同名题材三候选集逐板块-日 n1/n0a/承接，仅诊断不挑选主源）。另附收盘链
-封板家数对照（legacy 侧先按同原料重建并与档内值校验，校验通过才出对照）。
+master 与 legacy 双口径并列）+ M5（M4 + 龙一续板 L4 上调 L5，可解除个股封顶）
+三档刻度与门旗；⑤冲突板块候选成员口径
+诊断（粗桶/映射并集/KPL 同名题材三候选集逐板块-日 n1/n0a/承接，仅诊断不挑选
+主源）；⑥板块日结局表（竞价承接零承接/有承接两档 × 当日收盘节点组的板块-日
+结局，双口径并列 + E1 门）。另附收盘链封板家数对照（legacy 侧先按同原料重建
+并与档内值校验，校验通过才出对照）。
 试盘行经共享读 helper（load_trial_rows）读取：冻结档缺席的日期会按该 helper 的
 幂等规则补写试盘冻结缓存（kpl_auction_trial_frozen），除此之外不写任何集合。
 输出 JSON 落 data/backups/sector_master/，报告 md 落 docs/hotlist-jev/。
@@ -22,12 +25,30 @@ from pathlib import Path
 from typing import Any
 
 from backend.analysis.theme import sector_master_rules as rules
+from backend.core.limit_rules import is_limit_up_pct
 
 _BACKUP_DIR = Path(__file__).resolve().parents[2] / "data" / "backups" / "sector_master"
 _DOCS_DIR = Path(__file__).resolve().parents[2] / "docs" / "hotlist-jev"
 
 _AUCTION_READ_KEYS = ("node", "cont", "n0a", "n0aRaw", "promA", "firstA",
                       "memberN", "knownN")
+
+# 板块日结局三组（收盘节点 → 组）：强势=弱转强/冒头/主升/发酵，弱势=转弱/退潮/
+# 冰点。与 sector_nodes.WEAK_NODES（弱转强的合法昨日端点，不含冰点）语义不同，
+# 不复用该常量。
+OUTCOME_STRONG_NODES = ("mainline", "fermenting", "wzs", "brewing")
+OUTCOME_WEAK_NODES = ("weakening", "collapse", "ice")
+
+# 证据门阈值（组间差/逐日同向占比/样本量），结果不过门如实披露
+GATE_MIN_DELTA_PP = 15.0            # 轴两档组间差门槛（百分点）
+GATE_SAME_DIRECTION_RATIO = 2 / 3   # 逐日同向日数占比门槛
+GATE_MIN_N_ZERO_BOARD_DAY = 20      # E1：零承接板块日总数门槛
+GATE_MIN_N_AXIS = 10                # 轴门两组可评样本门槛（A1 零承接龙头 / A2 续板龙头）
+
+# M5 三档刻度（封板率，百分点）：L5 下限 / L4 带 / LOW 上限
+SCALE_L5_MIN_PP = 65.0
+SCALE_L4_BAND_PP = (35.0, 65.0)
+SCALE_LOW_MAX_PP = 15.0
 
 
 def _norm(value: Any) -> str:
@@ -124,6 +145,266 @@ def aggregate_sealed(rows: list[dict]) -> dict:
             delta = r["masterCount"] - r["legacyCount"]
             out["countDeltaHist"][delta] = out["countDeltaHist"].get(delta, 0) + 1
     return out
+
+
+# ── ⑥ 板块日结局表：纯函数 ──────────────────────────────────────────────────
+
+def board_day_state(cont: Any, prom_a: Any) -> str | None:
+    """板块日承接结局态（纯函数）：竞价承接五态 × 竞价晋级 promA 分流。
+
+    unknown→不可考；zero→零承接；partial/full 且 prom_a None→有承接·晋级不可考；
+    prom_a ≥1→有承接·有晋级；prom_a=0→有承接·无晋级；其余（none_prev=昨日
+    无封板、未知 cont 值）→None 不计入结局表：昨日无封板板块不构成承接轴样本，
+    其缺席由行级读数字段披露，不伪装成任何一态。
+    """
+    if cont == "unknown":
+        return "不可考"
+    if cont == "zero":
+        return "零承接"
+    if cont in ("partial", "full"):
+        if prom_a is None:
+            return "有承接·晋级不可考"
+        if prom_a >= 1:
+            return "有承接·有晋级"
+        if prom_a == 0:
+            return "有承接·无晋级"
+    return None
+
+
+def outcome_group(node: Any) -> str:
+    """收盘节点 → 板块日结局组（纯函数）：强势/弱势/平淡/无档。
+
+    强势=mainline/fermenting/wzs/brewing，弱势=weakening/collapse/ice，
+    normal→平淡；None/unknown/未知档→无档（当日收盘节点档无该板块行或不贴标）。
+    """
+    if node in OUTCOME_STRONG_NODES:
+        return "强势"
+    if node in OUTCOME_WEAK_NODES:
+        return "弱势"
+    if node == "normal":
+        return "平淡"
+    return "无档"
+
+
+_BOARD_DAY_STATE_ORDER = ("零承接", "有承接·有晋级", "有承接·无晋级",
+                          "有承接·晋级不可考", "不可考")
+_OUTCOME_ANY_STATES = ("有承接·有晋级", "有承接·无晋级", "有承接·晋级不可考")
+
+
+def _outcome_cell(rows: list[dict]) -> dict:
+    """结局组读数（纯函数）：n/弱势数/强势数/平淡数/无档数与两率。
+
+    落弱势率/落强势率分母=全部行（平淡与无档结局计入分母，与板块日基线口径
+    一致）；空组率 None 不伪 0。"""
+    n = len(rows)
+    weak = sum(1 for r in rows if r.get("outcome") == "弱势")
+    strong = sum(1 for r in rows if r.get("outcome") == "强势")
+    plain = sum(1 for r in rows if r.get("outcome") == "平淡")
+    return {"n": n, "weakN": weak, "strongN": strong, "plainN": plain,
+            "noNodeN": n - weak - strong - plain,
+            "weakRate": (round(weak / n, 4) if n else None),
+            "strongRate": (round(strong / n, 4) if n else None)}
+
+
+def aggregate_board_day_outcome(rows: list[dict],
+                                post_match_only: bool = False) -> dict:
+    """板块日结局聚合（纯函数）：双口径 × 承接结局态的 n/落弱势率/落强势率 +
+    逐日同向统计。
+
+    rows 键：date/stateMaster/stateLegacy/outcome（outcome_group 组名）/
+    snapshotProxy。state None 的行不计入该口径任何统计（excludedN 披露）。
+    post_match_only=True 只聚合 snapshotProxy 为 False 的行（排除撮合前虚拟
+    匹配口径日）。逐日同向只取当日「零承接」与「有承接三态合并」都非空的日子：
+    零承接落弱势率更高计同向、更低计反向、相等计可评但不计同反。
+    """
+    if post_match_only:
+        used = [r for r in rows if r.get("snapshotProxy") is False]
+    else:
+        used = list(rows)
+    out: dict[str, Any] = {"boardDays": len(used)}
+    for caliber, key in (("master", "stateMaster"), ("legacy", "stateLegacy")):
+        states: dict[str, list[dict]] = {}
+        zero_rows: list[dict] = []
+        any_rows: list[dict] = []
+        per_day: dict[str, dict[str, list[dict]]] = {}
+        excluded = 0
+        for r in used:
+            st = r.get(key)
+            if st is None:
+                excluded += 1
+                continue
+            states.setdefault(st, []).append(r)
+            if st == "零承接":
+                zero_rows.append(r)
+                per_day.setdefault(str(r.get("date")), {}).setdefault(
+                    "zero", []).append(r)
+            elif st in _OUTCOME_ANY_STATES:
+                any_rows.append(r)
+                per_day.setdefault(str(r.get("date")), {}).setdefault(
+                    "any", []).append(r)
+        same = opposite = evaluable = 0
+        days: list[dict] = []
+        for d in sorted(per_day):
+            z = per_day[d].get("zero") or []
+            a = per_day[d].get("any") or []
+            if not z or not a:
+                continue
+            evaluable += 1
+            zr = _outcome_cell(z)["weakRate"]
+            ar = _outcome_cell(a)["weakRate"]
+            if zr is not None and ar is not None and zr > ar:
+                same += 1
+                verdict = "同向"
+            elif zr is not None and ar is not None and zr < ar:
+                opposite += 1
+                verdict = "反向"
+            else:
+                verdict = "持平"
+            days.append({"date": d, "zeroN": len(z), "zeroWeakRate": zr,
+                         "anyN": len(a), "anyWeakRate": ar, "verdict": verdict})
+        out[caliber] = {
+            "states": {st: _outcome_cell(states.get(st) or [])
+                       for st in _BOARD_DAY_STATE_ORDER},
+            "anySeal": _outcome_cell(any_rows),
+            "zeroBoardDays": len(zero_rows),
+            "excludedN": excluded,
+            "daily": {"sameDays": same, "oppositeDays": opposite,
+                      "evaluableDays": evaluable, "days": days}}
+    return out
+
+
+def e1_gate(agg: dict, caliber: str = "master") -> dict:
+    """E1 板块日两档门（纯函数）：读板块日结局聚合的指定口径列——零承接 vs
+    有承接（三态合并）落弱势率差 ≥ GATE_MIN_DELTA_PP、逐日同向占比 ≥
+    GATE_SAME_DIRECTION_RATIO、零承接板块日 ≥ GATE_MIN_N_ZERO_BOARD_DAY；
+    率缺（任一组空）不过门，读数原样带出。"""
+    m = (agg or {}).get(caliber) or {}
+    zero = (m.get("states") or {}).get("零承接") or {}
+    anys = m.get("anySeal") or {}
+    daily = m.get("daily") or {}
+    zr, ar = zero.get("weakRate"), anys.get("weakRate")
+    raw_gap = None if (zr is None or ar is None) else (zr - ar) * 100
+    ev = daily.get("evaluableDays") or 0
+    same = daily.get("sameDays") or 0
+    zero_days = m.get("zeroBoardDays") or 0
+    passed = (raw_gap is not None and raw_gap >= GATE_MIN_DELTA_PP - 1e-9
+              and ev > 0 and same / ev >= GATE_SAME_DIRECTION_RATIO - 1e-9
+              and zero_days >= GATE_MIN_N_ZERO_BOARD_DAY)
+    return {"passed": passed, "zeroWeakRate": zr, "anyWeakRate": ar,
+            "zeroN": zero.get("n"), "anyN": anys.get("n"),
+            "gapPp": None if raw_gap is None else round(raw_gap, 1),
+            "sameDays": same, "oppositeDays": daily.get("oppositeDays"),
+            "evaluableDays": ev, "zeroBoardDays": zero_days}
+
+
+# ── ④ M5（M4 + 龙一续板上调）：纯函数 ───────────────────────────────────────
+
+def m5_level(m4: Any, demoted: Any, leader_sealed: Any) -> dict:
+    """M5 = M4 + 龙一续板上调（纯函数）：档位 4 且昨日龙一今日竞价涨停可考为真
+    且未被跟风降档 → 档位 5（可解除个股封顶）。
+
+    龙一不可考（None）、未涨停或被跟风降档不触发；m4 None → level None。
+    leader_upgrade 仅在上调实际改变档位时为真。承接态不进本判定：L5 的前提是
+    个股竞价涨停，个股在板块成员内时板块竞价涨停家数必然 ≥1，零承接封顶轴
+    在全成员口径下无行可作用。"""
+    level = m4 if isinstance(m4, int) and not isinstance(m4, bool) else None
+    if level is None:
+        return {"level": None, "leader_upgrade": False}
+    leader_upgrade = bool(level == 4 and leader_sealed is True and not demoted)
+    return {"level": 5 if leader_upgrade else level,
+            "leader_upgrade": leader_upgrade}
+
+
+def axis_gate(test_rows: list[dict], ctrl_rows: list[dict], direction: int,
+              min_delta_pp: float, min_n: int) -> dict:
+    """轴门（纯函数）：test/ctrl 行含 outcome（True/False/None）与 date。
+
+    封板率分母=组内结局可评行（outcome True/False）；outcome None 不伪 0，
+    不计入分母，全组不可评则率 None。差值 pp=test 率−ctrl 率。逐日同向只在
+    当日两组都非空且双方可评的日子计：direction 方向上 test 更高（+1）或更低
+    （−1）计同向，相反计反向，相等计可评但不计同反。passed=方向×差值
+    ≥ min_delta_pp 且 同向占比 ≥ GATE_SAME_DIRECTION_RATIO 且 两组可评数
+    ≥ min_n；无可评日或率缺不过门。direction 仅 ±1。
+    """
+    if direction not in (1, -1):
+        raise ValueError("direction 须为 +1/-1")
+
+    def _known(rs: list[dict]) -> list[dict]:
+        return [r for r in rs if r.get("outcome") is True
+                or r.get("outcome") is False]
+
+    def _rate(rs: list[dict]):
+        k = _known(rs)
+        if not k:
+            return None
+        return sum(1 for r in k if r["outcome"] is True) / len(k)
+
+    test_rate, ctrl_rate = _rate(test_rows), _rate(ctrl_rows)
+    raw_gap = (None if test_rate is None or ctrl_rate is None
+               else (test_rate - ctrl_rate) * 100)
+    dates = sorted({str(r.get("date")) for r in list(test_rows) + list(ctrl_rows)
+                    if r.get("date") is not None})
+    same = opposite = evaluable = 0
+    days: list[dict] = []
+    for d in dates:
+        t = [r for r in test_rows if str(r.get("date")) == d]
+        c = [r for r in ctrl_rows if str(r.get("date")) == d]
+        if not t or not c:
+            continue
+        tr, cr = _rate(t), _rate(c)
+        if tr is None or cr is None:
+            continue
+        evaluable += 1
+        diff = tr - cr
+        if diff * direction > 1e-12:
+            same += 1
+            verdict = "同向"
+        elif diff * direction < -1e-12:
+            opposite += 1
+            verdict = "反向"
+        else:
+            verdict = "持平"
+        days.append({"date": d, "testN": len(_known(t)), "testRate": tr,
+                     "ctrlN": len(_known(c)), "ctrlRate": cr,
+                     "verdict": verdict})
+    tk, ck = len(_known(test_rows)), len(_known(ctrl_rows))
+    passed = (raw_gap is not None
+              and direction * raw_gap >= min_delta_pp - 1e-9
+              and evaluable > 0
+              and same / evaluable >= GATE_SAME_DIRECTION_RATIO - 1e-9
+              and tk >= min_n and ck >= min_n)
+    return {"passed": passed, "direction": direction,
+            "testN": len(test_rows), "ctrlN": len(ctrl_rows),
+            "testKnownN": tk, "ctrlKnownN": ck,
+            "testRate": test_rate, "ctrlRate": ctrl_rate,
+            "gapPp": None if raw_gap is None else round(raw_gap, 1),
+            "sameDays": same, "oppositeDays": opposite,
+            "evaluableDays": evaluable, "days": days,
+            "minDeltaPp": min_delta_pp, "minN": min_n}
+
+
+def scale_gate(cells_m5: dict, brier_m4: Any, brier_m5: Any) -> dict:
+    """S 刻度门（纯函数）：M5 三档封板率带（L5 ≥ SCALE_L5_MIN_PP、L4 在
+    SCALE_L4_BAND_PP 内、LOW < SCALE_LOW_MAX_PP，百分点）且 Brier(M5) ≤
+    Brier(M4)；率缺（空档 n=0）或 Brier 缺不过门，读数原样带出。
+    brier_* 为 loo_brier 形（{"brier","n","looDay"}）或数值。"""
+    def _rate(key: str):
+        return ((cells_m5 or {}).get(key) or {}).get("rate")
+
+    def _brier(v: Any):
+        if isinstance(v, dict):
+            return v.get("brier")
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    l5, l4, low = _rate("L5"), _rate("L4"), _rate("LOW")
+    b4, b5 = _brier(brier_m4), _brier(brier_m5)
+    checks = {"L5geMin": l5 is not None and l5 >= SCALE_L5_MIN_PP,
+              "L4inBand": (l4 is not None
+                           and SCALE_L4_BAND_PP[0] <= l4 <= SCALE_L4_BAND_PP[1]),
+              "LOWltMax": low is not None and low < SCALE_LOW_MAX_PP,
+              "brierNotWorse": (b4 is not None and b5 is not None and b5 <= b4)}
+    return {"passed": all(checks.values()), "checks": checks,
+            "L5": l5, "L4": l4, "LOW": low, "brierM4": b4, "brierM5": b5}
 
 
 # ── 原料装配（只读） ─────────────────────────────────────────────────────────
@@ -383,12 +664,121 @@ def _aggregate_leader_buckets(rows: list[dict]) -> dict:
     return out
 
 
-def _evidence_leader(db: Any, dates: list[str]) -> dict:
+# cont 分桶与 m4=4 续板拆分的桶名（固定顺序供报告表渲染）
+_CONT_BUCKET_ORDER = ("零承接", "部分承接", "承接足", "昨日无封板", "不可考")
+_CONT_BUCKET_OF = {"zero": "零承接", "partial": "部分承接", "full": "承接足",
+                   "none_prev": "昨日无封板", "unknown": "不可考"}
+_LEADER4_LABELS = ("龙一续板·带个股封顶", "龙一续板·无个股封顶",
+                   "龙一未涨停或不可考·带个股封顶", "龙一未涨停或不可考·无个股封顶")
+
+
+def _cont_cells(rows: list[dict], key: str) -> dict:
+    """竞价承接 cont 分桶结局读数（纯函数）：零承接=当日板块竞价 0 涨停且成员
+    行情覆盖 ≥0.9；部分承接=竞价涨停家数低于昨日封板家数；承接足=不低于昨日；
+    昨日无封板（none_prev）与不可考（覆盖不足/原料缺）单列，未知 cont 值并入
+    不可考。封板率分母=桶内全部行；炸板率分母=炸板结局可考行。"""
+    out: dict[str, dict] = {}
+    for bucket in _CONT_BUCKET_ORDER:
+        out[bucket] = _bucket_cell(
+            [r for r in rows if _CONT_BUCKET_OF.get(r.get(key), "不可考") == bucket])
+    return out
+
+
+def _leader4_cells(rows: list[dict], sealed_key: str, caps_key: str) -> dict:
+    """m4==4 内龙一续板 × 个股封顶拆分结局读数（纯函数）：续板=龙一竞价涨停
+    可考为真（leaderSealed True）；未涨停或不可考=leaderSealed 非 True；
+    带个股封顶=M4 caps 非空（个股封顶原因集）。"""
+    groups: dict[str, list[dict]] = {label: [] for label in _LEADER4_LABELS}
+    for r in rows:
+        if r.get("m4") != 4:
+            continue
+        sealed = r.get(sealed_key) is True
+        capped = bool(r.get(caps_key))
+        label = ("龙一续板·" if sealed else "龙一未涨停或不可考·") + \
+                ("带个股封顶" if capped else "无个股封顶")
+        groups[label].append(r)
+    return {label: _bucket_cell(groups[label]) for label in _LEADER4_LABELS}
+
+
+def _three_band_cells_by(rows: list[dict], level_of) -> dict:
+    """三档格（纯函数）：档位经 dg.three_band 映射（5→L5 / 4→L4 / 1–3→LOW /
+    None 不计入），格读数用 dg.cell（n/封板数/封板率%，空格 n=0、rate None）。"""
+    from backend.operations.diagnose_auction_anchor_reestimate import cell, three_band
+    by: dict[str, list[dict]] = {}
+    for r in rows:
+        lv = three_band(level_of(r))
+        if lv is None:
+            continue
+        by.setdefault(lv, []).append(r)
+    return {k: cell(by.get(k) or []) for k in ("L5", "L4", "LOW")}
+
+
+# 竞价可买三型（固定顺序供报告表渲染）：True=撮合价未到涨停价，竞价阶段可买；
+# False=一字（撮合价已在涨停价，竞价阶段买不进）；None=开盘位不可考
+_BUYABLE_KINDS = (("可买", True), ("一字", False), ("开盘位不可考", None))
+# 可买行的过程形态桶：首帧（9:15 起第一帧）是否在涨停价 × 回落幅度
+_BUYABLE_FADE_BUCKETS = ("首帧涨停·回落<1pp", "首帧涨停·回落1~3pp", "首帧涨停·回落≥3pp",
+                         "首帧未涨停", "首帧缺席")
+
+
+def _buyable_fade_bucket(r: dict) -> str:
+    """可买行的过程形态桶：首帧涨幅缺席 → 首帧缺席；首帧不在涨停价 → 首帧未涨停；
+    首帧在涨停价按回落幅度（首帧涨幅−撮合涨幅，pp）分 <1 / 1~3 / ≥3。"""
+    pp = r.get("fadePp")
+    if not isinstance(pp, (int, float)) or isinstance(pp, bool):
+        return "首帧缺席"
+    if r.get("firstAtLimit") is not True:
+        return "首帧未涨停"
+    return ("首帧涨停·回落<1pp" if pp < 1
+            else ("首帧涨停·回落1~3pp" if pp < 3 else "首帧涨停·回落≥3pp"))
+
+
+def buyable_split_cells(rows: list[dict]) -> dict:
+    """竞价可买拆分（纯函数）：个股撮合价是否在涨停价 × 现行档位三档的封板率。
+
+    rows 键：buyable（True/False/None，见 _BUYABLE_KINDS）、band（L5/L4/LOW）、
+    outcome；格读数用 dg.cell，空格 n=0、rate None。"""
+    from backend.operations.diagnose_auction_anchor_reestimate import cell
+    out: dict[str, dict] = {}
+    for name, val in _BUYABLE_KINDS:
+        sub = [r for r in rows if r.get("buyable") is val]
+        out[name] = {b: cell([r for r in sub if r.get("band") == b])
+                     for b in ("L5", "L4", "LOW")}
+    return out
+
+
+def buyable_high_cells(rows: list[dict], sealed_key: str) -> dict:
+    """可买高位区拆分（纯函数）：rows=高位区龙头行，只取 buyable 为真的行，
+    按现行档位 × 龙一竞价续板、按过程形态（首帧是否在涨停价 × 回落幅度）分桶
+    出封板率。rows 键：buyable/m4/sealed_key/firstAtLimit/fadePp/outcome。"""
+    from backend.operations.diagnose_auction_anchor_reestimate import cell
+    buy = [r for r in rows if r.get("buyable") is True]
+
+    def _sealed(r: dict) -> bool:
+        return r.get(sealed_key) is True
+
+    by_level = {
+        "L5": [r for r in buy if r.get("m4") == 5],
+        "L4·龙一续板": [r for r in buy if r.get("m4") == 4 and _sealed(r)],
+        "L4·龙一未涨停或不可考": [r for r in buy if r.get("m4") == 4 and not _sealed(r)]}
+    by_fade: dict[str, list[dict]] = {}
+    for r in buy:
+        by_fade.setdefault(_buyable_fade_bucket(r), []).append(r)
+    return {"byLevel": {k: cell(v) for k, v in by_level.items()},
+            "byFade": {k: cell(by_fade.get(k) or []) for k in _BUYABLE_FADE_BUCKETS}}
+
+
+def _evidence_leader(db: Any, dates: list[str],
+                     board_day: dict | None = None) -> dict:
     """龙头档封板率/炸板率分桶（§11 第二条证据）：已结算龙头档 × vA11 高位区
     （M4 L4+L5）× 板块节点读数分桶，master 成员口径与 legacy 粗桶口径并列。
-    封板结局=hotlist_jev_auction_leader_labels 的结算字段；炸板=kpl_daban_pool
-    zb_items（经 diagnose 只读 helper）；样本装配（M4 特征）沿用其只读装配链，
-    零 jev 零写库零外呼。"""
+    行级带 M4 档位与双口径板块节点读数（cont/leaderSealed/n1/n0aRaw/memberN/
+    knownN）及 M5（M4 + 龙一续板上调）。分桶外另出
+    cont 分桶、m4=4 龙一续板×个股封顶、M4/M5 三档格、留一日 Brier 与门旗
+    （E1 读板块日结局聚合 master 列；A1/A2/S 以 master 列判定，legacy 列并列
+    披露不判定）。封板结局=hotlist_jev_auction_leader_labels 的结算字段；炸板=
+    kpl_daban_pool zb_items（经 diagnose 只读 helper）；样本装配（M4 特征）
+    沿用其只读装配链，零 jev 零写库零外呼。"""
     from backend.operations import diagnose_auction_anchor_reestimate as dg
     from backend.operations.auction_sector_nodes import (
         auction_board_readings,
@@ -442,14 +832,224 @@ def _evidence_leader(db: Any, dates: list[str]) -> dict:
             b = canon(f.get("board"))
             legacy = auction_board_readings(inputs, b, prom_none_when_no_members=True)
             master = auction_board_readings(inputs_master, b, prom_none_when_no_members=True)
-            rows.append({"date": date, "code": f.get("code"),
-                         "board": f.get("board"),
-                         "outcome": f.get("outcome"), "broke": f.get("broke"),
-                         "legacyBucket": _leader_bucket(legacy),
-                         "masterBucket": _leader_bucket(master)})
+            rows.append({
+                "date": date, "code": f.get("code"), "board": f.get("board"),
+                "outcome": f.get("outcome"), "broke": f.get("broke"),
+                "m4": f.get("m4"), "m4_caps": f.get("m4_caps"),
+                "m4_demoted": f.get("m4_demoted"),
+                "contMaster": (master or {}).get("cont"),
+                "leaderSealedMaster": (master or {}).get("leaderSealed"),
+                "n1Master": (master or {}).get("n1"),
+                "n0aRawMaster": (master or {}).get("n0aRaw"),
+                "memberNMaster": (master or {}).get("memberN"),
+                "knownNMaster": (master or {}).get("knownN"),
+                "contLegacy": (legacy or {}).get("cont"),
+                "leaderSealedLegacy": (legacy or {}).get("leaderSealed"),
+                "n1Legacy": (legacy or {}).get("n1"),
+                "n0aRawLegacy": (legacy or {}).get("n0aRaw"),
+                "memberNLegacy": (legacy or {}).get("memberN"),
+                "knownNLegacy": (legacy or {}).get("knownN"),
+                "m5Master": m5_level(f.get("m4"), f.get("m4_demoted"),
+                                     (master or {}).get("leaderSealed")),
+                "m5Legacy": m5_level(f.get("m4"), f.get("m4_demoted"),
+                                     (legacy or {}).get("leaderSealed")),
+                "legacyBucket": _leader_bucket(legacy),
+                "masterBucket": _leader_bucket(master)})
     out["rows"] = rows
     out["dates"] = sorted(by_date)
     out["aggregate"] = _aggregate_leader_buckets(rows)
+    out["contCells"] = {"master": _cont_cells(rows, "contMaster"),
+                        "legacy": _cont_cells(rows, "contLegacy")}
+    out["leader4Cells"] = {
+        "master": _leader4_cells(rows, "leaderSealedMaster", "m4_caps"),
+        "legacy": _leader4_cells(rows, "leaderSealedLegacy", "m4_caps")}
+    # 低位区行（档位 1–3）：上调轴只改档位 4，低位档两模型同批行；三档格与
+    # 留一日 Brier 以全结算样本评，高位区单独披露
+    low_rows = [{"date": f["date"], "outcome": f.get("outcome"), "m4": f.get("m4"),
+                 "m5Master": {"level": f.get("m4")},
+                 "m5Legacy": {"level": f.get("m4")}}
+                for f in feats if f["m4"] in (1, 2, 3) and f["date"] in window]
+    full_rows = rows + low_rows
+    out["sample"]["lowZoneDocs"] = len(low_rows)
+    # 竞价可买拆分：个股撮合价未到涨停价=可买；已在涨停价=一字（竞价阶段买不进）
+    oal_by: dict[tuple, Any] = {}
+    facts_by: dict[tuple, dict] = {}
+    for f, d in zip(feats, docs):
+        key = (f["date"], f["code"])
+        oal_by[key] = f.get("open_at_limit")
+        facts_by[key] = (d.get("structFacts") if isinstance(d.get("structFacts"), dict)
+                         else {})
+    for r in rows:
+        oal = oal_by.get((r["date"], r["code"]))
+        r["buyable"] = None if oal is None else oal is False
+        facts = facts_by.get((r["date"], r["code"])) or {}
+        fp, mp = facts.get("firstPct"), facts.get("matchPct")
+        fp_ok = isinstance(fp, (int, float)) and not isinstance(fp, bool)
+        r["fadePp"] = (fp - mp) if (fp_ok and isinstance(mp, (int, float))
+                                    and not isinstance(mp, bool)) else None
+        r["firstAtLimit"] = (is_limit_up_pct(fp, r["code"])
+                             if fp_ok and r.get("code") else None)
+    out["buyableSplit"] = buyable_split_cells([
+        {"outcome": f.get("outcome"), "band": dg.three_band(f.get("m4")),
+         "buyable": (None if f.get("open_at_limit") is None
+                     else f.get("open_at_limit") is False)}
+        for f in feats if f["date"] in window])
+    out["buyableHigh"] = buyable_high_cells(rows, "leaderSealedMaster")
+    out["threeBand"] = {
+        "master": {"M4": _three_band_cells_by(full_rows, lambda r: r.get("m4")),
+                   "M5": _three_band_cells_by(
+                       full_rows, lambda r: (r.get("m5Master") or {}).get("level"))},
+        "legacy": {"M4": _three_band_cells_by(full_rows, lambda r: r.get("m4")),
+                   "M5": _three_band_cells_by(
+                       full_rows, lambda r: (r.get("m5Legacy") or {}).get("level"))}}
+    out["brierHighZone"] = {
+        "master": {"M4": dg.loo_brier(rows, lambda r: r.get("m4")),
+                   "M5": dg.loo_brier(rows, lambda r: (r.get("m5Master") or {}).get("level"))},
+        "legacy": {"M4": dg.loo_brier(rows, lambda r: r.get("m4")),
+                   "M5": dg.loo_brier(rows, lambda r: (r.get("m5Legacy") or {}).get("level"))}}
+    brier_m4 = dg.loo_brier(full_rows, lambda r: r.get("m4"))
+    out["brier"] = {
+        "master": {"M4": brier_m4,
+                   "M5": dg.loo_brier(full_rows, lambda r: (r.get("m5Master") or {}).get("level"))},
+        "legacy": {"M4": brier_m4,
+                   "M5": dg.loo_brier(full_rows, lambda r: (r.get("m5Legacy") or {}).get("level"))}}
+    gates: dict[str, Any] = {}
+    bd = board_day or {}
+    e1_master = e1_gate(bd.get("aggregate") or {}, "master")
+    gates["E1"] = {"passed": e1_master["passed"], "master": e1_master,
+                   "judgeSource": "boardDay.aggregate.master",
+                   "disclosure": {
+                       "masterPostMatch": e1_gate(bd.get("aggregatePostMatch") or {}, "master"),
+                       "legacy": e1_gate(bd.get("aggregate") or {}, "legacy"),
+                       "legacyPostMatch": e1_gate(bd.get("aggregatePostMatch") or {}, "legacy")}}
+    if bd.get("reason"):
+        gates["E1"]["reason"] = bd["reason"]
+    a1_master = axis_gate([r for r in rows if r.get("contMaster") == "zero"],
+                          [r for r in rows if r.get("contMaster") == "partial"],
+                          -1, GATE_MIN_DELTA_PP, GATE_MIN_N_AXIS)
+    a1_legacy = axis_gate([r for r in rows if r.get("contLegacy") == "zero"],
+                          [r for r in rows if r.get("contLegacy") == "partial"],
+                          -1, GATE_MIN_DELTA_PP, GATE_MIN_N_AXIS)
+    gates["A1"] = {"passed": a1_master["passed"],
+                   "master": a1_master, "legacy": a1_legacy,
+                   "zeroAtL5": {
+                       "master": sum(1 for r in rows if r.get("m4") == 5
+                                     and r.get("contMaster") == "zero"),
+                       "legacy": sum(1 for r in rows if r.get("m4") == 5
+                                     and r.get("contLegacy") == "zero")}}
+    a2_master = axis_gate(
+        [r for r in rows if r.get("m4") == 4 and r.get("leaderSealedMaster") is True],
+        [r for r in rows if r.get("m4") == 4 and r.get("leaderSealedMaster") is not True],
+        1, GATE_MIN_DELTA_PP, GATE_MIN_N_AXIS)
+    a2_legacy = axis_gate(
+        [r for r in rows if r.get("m4") == 4 and r.get("leaderSealedLegacy") is True],
+        [r for r in rows if r.get("m4") == 4 and r.get("leaderSealedLegacy") is not True],
+        1, GATE_MIN_DELTA_PP, GATE_MIN_N_AXIS)
+    gates["A2"] = {"passed": a2_master["passed"],
+                   "master": a2_master, "legacy": a2_legacy}
+    s_master = scale_gate(out["threeBand"]["master"]["M5"],
+                          out["brier"]["master"]["M4"],
+                          out["brier"]["master"]["M5"])
+    s_legacy = scale_gate(out["threeBand"]["legacy"]["M5"],
+                          out["brier"]["legacy"]["M4"],
+                          out["brier"]["legacy"]["M5"])
+    gates["S"] = {"passed": s_master["passed"],
+                  "master": s_master, "legacy": s_legacy}
+    out["gates"] = gates
+    return out
+
+
+# ── ⑥ 板块日结局表（竞价承接两档 × 当日收盘节点组） ─────────────────────────
+
+def snapshot_is_proxy(ts: Any, gate_ms: Any) -> bool | None:
+    """竞价快照是否为撮合前口径（纯函数）：ts 早于当日撮合门（09:25:00）为真；
+    ts 缺席（当日无快照档）为 None——无快照不等于撮合后口径，不入仅撮合后
+    口径聚合。"""
+    if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+        return None
+    return bool(ts < gate_ms)
+
+
+def _evidence_board_day(db: Any, dates: list[str]) -> dict:
+    """⑥ 板块日结局表：竞价承接（零承接/有承接）× 当日收盘节点组的板块-日
+    结局对照，master 成员口径与 legacy 粗桶口径并列。
+
+    行集=inputs["boards"] 中 inPrevDoc 为真且 n1 已知整数 ≥1 的板块（T-1 收盘
+    节点档有行且昨日封板 ≥1）；结局=当日 hotlist_jev_sector_nodes 档
+    （tradingDate==date）同名板块行的 node（板块名经 canon 归一）；
+    snapshotProxy=当日竞价快照 ts 早于当日 09:25（撮合前虚拟匹配口径），
+    快照缺档为 None。
+    收盘节点档缺/读失败或原料装配失败的日期整日不入结局聚合并记结构化原因，
+    不伪无档。"""
+    from backend.operations.auction_sector_nodes import (
+        _auction_day_gate_ms,
+        auction_board_readings,
+        load_auction_board_inputs,
+    )
+    out: dict[str, Any] = {"dates": [], "days": [], "rows": [],
+                           "aggregate": {}, "aggregatePostMatch": {}}
+    for date in dates:
+        record: dict[str, Any] = {"date": date, "rows": 0, "reason": None,
+                                  "snapshotProxy": None}
+        try:
+            inputs = load_auction_board_inputs(db, date)
+            members = _master_members(db, date)
+            inputs_master = _master_inputs(inputs, members)
+        except Exception as exc:  # noqa: BLE001 — 单日原料失败结构化记录
+            record["reason"] = f"原料装配失败 {type(exc).__name__}: {exc}"
+            out["days"].append(record)
+            continue
+        try:
+            doc = db["hotlist_jev_sector_nodes"].find_one({"tradingDate": date}) or {}
+            close_rows = doc.get("rows")
+        except Exception as exc:  # noqa: BLE001
+            record["reason"] = f"收盘节点档读失败 {type(exc).__name__}: {exc}"
+            out["days"].append(record)
+            continue
+        if not close_rows:
+            record["reason"] = "收盘节点档缺（当日结局不可考，整日不入结局聚合）"
+            out["days"].append(record)
+            continue
+        canon = inputs["canon"]
+        close_node = {canon(r.get("board")): r.get("node")
+                      for r in close_rows if r.get("board")}
+        meta = inputs["meta"] or {}
+        ts = meta.get("snapshotTs")
+        proxy = snapshot_is_proxy(ts, _auction_day_gate_ms(date))
+        record["snapshotProxy"] = proxy
+        record["snapshotMissing"] = meta.get("snapshotMissing")
+        record["matchedN"] = meta.get("matchedN")
+        record["snapshotN"] = meta.get("snapshotN")
+        for b in sorted(inputs["boards"]):
+            legacy = auction_board_readings(inputs, b, prom_none_when_no_members=True)
+            master = auction_board_readings(inputs_master, b, prom_none_when_no_members=True)
+            if legacy is None or master is None:
+                continue
+            n1 = legacy.get("n1")
+            if not legacy.get("inPrevDoc") or not (
+                    isinstance(n1, int) and not isinstance(n1, bool) and n1 >= 1):
+                continue
+            node = close_node.get(canon(b))
+            out["rows"].append({
+                "date": date, "board": legacy.get("board"), "node": node,
+                "outcome": outcome_group(node), "snapshotProxy": proxy,
+                "stateMaster": board_day_state(master.get("cont"), master.get("promA")),
+                "stateLegacy": board_day_state(legacy.get("cont"), legacy.get("promA")),
+                "n1": n1,
+                "contMaster": master.get("cont"), "contLegacy": legacy.get("cont"),
+                "promAMaster": master.get("promA"), "promALegacy": legacy.get("promA"),
+                "n0aRawMaster": master.get("n0aRaw"),
+                "n0aRawLegacy": legacy.get("n0aRaw"),
+                "memberNMaster": master.get("memberN"),
+                "memberNLegacy": legacy.get("memberN"),
+                "knownNMaster": master.get("knownN"),
+                "knownNLegacy": legacy.get("knownN")})
+            record["rows"] += 1
+        out["days"].append(record)
+        out["dates"].append(date)
+    out["aggregate"] = aggregate_board_day_outcome(out["rows"])
+    out["aggregatePostMatch"] = aggregate_board_day_outcome(
+        out["rows"], post_match_only=True)
     return out
 
 
@@ -604,7 +1204,7 @@ def reevidence(db: Any, dates: list[str] | None = None) -> dict:
         return {"ok": False,
                 "reason": "证据重算须在 legacy 模式下运行（master 模式下对照两侧同源，结果无效）",
                 "dates": [], "auction": [], "follow": [], "sealed": [],
-                "leader": {}, "candidates": {}}
+                "boardDay": {}, "leader": {}, "candidates": {}}
     node_dates = sorted({str(d.get("tradingDate"))
                          for d in db["hotlist_jev_sector_nodes"].find({}, {"tradingDate": 1})
                          if d.get("tradingDate")})
@@ -613,7 +1213,8 @@ def reevidence(db: Any, dates: list[str] | None = None) -> dict:
         dates = [d for d in node_dates if snapshot_for(d, db, allow_lazy=False) is not None]
     sealed = _sealed_sets(db, dates)
     out: dict[str, Any] = {"ok": True, "dates": [], "auction": [], "follow": [],
-                           "sealed": [], "leader": {}, "candidates": {}}
+                           "sealed": [], "boardDay": {}, "leader": {},
+                           "candidates": {}}
     for date in dates:
         members = _master_members(db, date)
         try:
@@ -629,7 +1230,12 @@ def reevidence(db: Any, dates: list[str] | None = None) -> dict:
         out["sealed"].append(_evidence_sealed(db, date, members, sealed))
         out["dates"].append(date)
     try:
-        out["leader"] = _evidence_leader(db, dates)
+        out["boardDay"] = _evidence_board_day(db, dates)
+    except Exception as exc:  # noqa: BLE001 — 整链失败结构化记录
+        out["boardDay"] = {"reason": f"{type(exc).__name__}: {exc}",
+                           "dates": [], "days": [], "rows": []}
+    try:
+        out["leader"] = _evidence_leader(db, dates, board_day=out["boardDay"])
     except Exception as exc:  # noqa: BLE001 — 整链失败结构化记录
         out["leader"] = {"reason": f"{type(exc).__name__}: {exc}",
                          "dates": [], "rows": [], "aggregate": {}}
@@ -651,6 +1257,11 @@ def _fmt_aggregate(agg: dict) -> str:
 
 def _pct(rate: Any) -> str:
     return f"{round(rate * 100, 1)}%" if isinstance(rate, (int, float)) else "—"
+
+
+def _pp_rate(rate_pp: Any) -> str:
+    """百分点刻度率（dg.cell 输出）渲染：缺值不伪 0。"""
+    return f"{rate_pp:.1f}%" if isinstance(rate_pp, (int, float)) else "—"
 
 
 def render_report(out: dict) -> str:
@@ -716,6 +1327,173 @@ def render_report(out: dict) -> str:
                     "boardAttributionErrors"):
             if leader.get(key):
                 lines.append(f"- {key}: {leader[key]}")
+        cont_cells = leader.get("contCells") or {}
+        lines.append("")
+        lines.append("### ④-1 竞价承接 cont 分桶封板率/炸板率")
+        lines.append("")
+        lines.append("> 零承接=当日板块竞价 0 涨停且成员行情覆盖 ≥0.9；部分承接=竞价涨停"
+                     "家数低于昨日封板家数；承接足=不低于昨日；昨日无封板（none_prev）与"
+                     "不可考（覆盖不足/原料缺）单列。分母口径同 ④ 主表。")
+        lines.append("")
+        lines.append("| 桶 | master n | master 封板率 | master 炸板率 | "
+                     "legacy n | legacy 封板率 | legacy 炸板率 |")
+        lines.append("|---|---|---|---|---|---|---|")
+        for bucket in _CONT_BUCKET_ORDER:
+            m = (cont_cells.get("master") or {}).get(bucket) or {}
+            l = (cont_cells.get("legacy") or {}).get(bucket) or {}
+            lines.append(
+                f"| {bucket} | {m.get('n')} | {_pct(m.get('sealedRate'))} | "
+                f"{_pct(m.get('brokeRate'))}（可考 {m.get('brokeKnownN')}） | "
+                f"{l.get('n')} | {_pct(l.get('sealedRate'))} | "
+                f"{_pct(l.get('brokeRate'))}（可考 {l.get('brokeKnownN')}） |")
+        l4cells = leader.get("leader4Cells") or {}
+        lines.append("")
+        lines.append("### ④-2 m4=4 内龙一续板 × 个股封顶（封板率/炸板率）")
+        lines.append("")
+        lines.append("> 续板=龙一竞价涨停可考为真（leaderSealed True）；未涨停或不可考="
+                     "leaderSealed 非 True；带个股封顶=M4 caps 非空（个股封顶原因集）。"
+                     "A2 轴=龙一续板 vs 未涨停或不可考。")
+        lines.append("")
+        lines.append("| 桶 | master n | master 封板率 | master 炸板率 | "
+                     "legacy n | legacy 封板率 | legacy 炸板率 |")
+        lines.append("|---|---|---|---|---|---|---|")
+        for label in _LEADER4_LABELS:
+            m = (l4cells.get("master") or {}).get(label) or {}
+            l = (l4cells.get("legacy") or {}).get(label) or {}
+            lines.append(
+                f"| {label} | {m.get('n')} | {_pct(m.get('sealedRate'))} | "
+                f"{_pct(m.get('brokeRate'))}（可考 {m.get('brokeKnownN')}） | "
+                f"{l.get('n')} | {_pct(l.get('sealedRate'))} | "
+                f"{_pct(l.get('brokeRate'))}（可考 {l.get('brokeKnownN')}） |")
+        tb = leader.get("threeBand") or {}
+        lines.append("")
+        lines.append("### ④-3 M4/M5 三档格（封板率，全结算样本）")
+        lines.append("")
+        lines.append("> M5=M4+龙一续板 L4 上调 L5（可解除个股封顶）；L5/L4 行=高位区，"
+                     "LOW 行=低位区（上调轴只改档位 4，低位档两模型同批行）。率为封板率"
+                     "百分点。")
+        lines.append("")
+        lines.append("| 档 | master M4 n / 封板率 | master M5 n / 封板率 | "
+                     "legacy M4 n / 封板率 | legacy M5 n / 封板率 |")
+        lines.append("|---|---|---|---|---|")
+        for band in ("L5", "L4", "LOW"):
+            row_cells = []
+            for caliber in ("master", "legacy"):
+                for key in ("M4", "M5"):
+                    c = (((tb.get(caliber) or {}).get(key) or {}).get(band) or {})
+                    row_cells.append(f"{c.get('n')} / {_pp_rate(c.get('rate'))}")
+            lines.append(f"| {band} | " + " | ".join(row_cells) + " |")
+        for title, brier_key in (("全结算样本", "brier"), ("仅高位区", "brierHighZone")):
+            br = leader.get(brier_key) or {}
+            lines.append("")
+            lines.append(f"### ④-4 留一日 Brier（M4 vs M5，越低越好；{title}）")
+            lines.append("")
+            for caliber in ("master", "legacy"):
+                for key in ("M4", "M5"):
+                    v = (br.get(caliber) or {}).get(key) or {}
+                    loo = "留一日" if v.get("looDay") else "单日全样本"
+                    lines.append(f"- {caliber} {key}: brier={v.get('brier')} "
+                                 f"n={v.get('n')} {loo}")
+        gates = leader.get("gates") or {}
+        lines.append("")
+        lines.append("### ④-5 门旗（判定口径=master 列；legacy 列只披露不判定；"
+                     "阈值固定，不过门如实披露）")
+        lines.append("")
+
+        def _axis_lines(name, title, test_label, ctrl_label, g) -> None:
+            m = g.get("master") or {}
+            l = g.get("legacy") or {}
+            lines.append(f"- {name}（{title}）：{'PASS' if g.get('passed') else 'FAIL'}")
+            lines.append(f"  - master：{test_label} n={m.get('testN')}"
+                         f"（可评 {m.get('testKnownN')}）封板 {_pct(m.get('testRate'))}"
+                         f" vs {ctrl_label} n={m.get('ctrlN')}"
+                         f"（可评 {m.get('ctrlKnownN')}）封板 {_pct(m.get('ctrlRate'))}"
+                         f" | 差 {m.get('gapPp')}pp（门槛 ≥{GATE_MIN_DELTA_PP:g}）| "
+                         f"同向 {m.get('sameDays')} / 反向 {m.get('oppositeDays')} / "
+                         f"可评 {m.get('evaluableDays')}"
+                         f"（门槛 ≥{GATE_SAME_DIRECTION_RATIO:.2f}）| "
+                         f"两组可评样本门槛 ≥{GATE_MIN_N_AXIS}")
+            lines.append(f"  - legacy（披露）：{test_label} n={l.get('testN')}"
+                         f"（可评 {l.get('testKnownN')}）封板 {_pct(l.get('testRate'))}"
+                         f" vs {ctrl_label} n={l.get('ctrlN')}"
+                         f"（可评 {l.get('ctrlKnownN')}）封板 {_pct(l.get('ctrlRate'))}"
+                         f" | 差 {l.get('gapPp')}pp | 同向 {l.get('sameDays')} / 反向 "
+                         f"{l.get('oppositeDays')} / 可评 {l.get('evaluableDays')}")
+
+        e1 = gates.get("E1") or {}
+        em = e1.get("master") or {}
+        lines.append(f"- E1 板块日两档门（读 ⑥ master 全部日聚合）："
+                     f"{'PASS' if e1.get('passed') else 'FAIL'}")
+        lines.append(f"  - 零承接 n={em.get('zeroN')} 落弱势 {_pct(em.get('zeroWeakRate'))}"
+                     f" vs 有承接 n={em.get('anyN')} 落弱势 {_pct(em.get('anyWeakRate'))}"
+                     f" | 差 {em.get('gapPp')}pp（门槛 ≥{GATE_MIN_DELTA_PP:g}）| "
+                     f"同向 {em.get('sameDays')} / 反向 {em.get('oppositeDays')} / "
+                     f"可评 {em.get('evaluableDays')}"
+                     f"（门槛 ≥{GATE_SAME_DIRECTION_RATIO:.2f}）| "
+                     f"零承接板块日 {em.get('zeroBoardDays')}"
+                     f"（门槛 ≥{GATE_MIN_N_ZERO_BOARD_DAY}）")
+        if e1.get("reason"):
+            lines.append(f"  - 板块日结局链不可算：{e1['reason']}")
+        disc = e1.get("disclosure") or {}
+        d_mpm = disc.get("masterPostMatch") or {}
+        d_legacy = disc.get("legacy") or {}
+        d_lpm = disc.get("legacyPostMatch") or {}
+        lines.append(f"  - 披露（不判定）：仅撮合后口径日 master 差 {d_mpm.get('gapPp')}pp"
+                     f"（同向 {d_mpm.get('sameDays')}/{d_mpm.get('evaluableDays')}，"
+                     f"零承接板块日 {d_mpm.get('zeroBoardDays')}）| legacy 差 "
+                     f"{d_legacy.get('gapPp')}pp（同向 {d_legacy.get('sameDays')}/"
+                     f"{d_legacy.get('evaluableDays')}，零承接板块日 "
+                     f"{d_legacy.get('zeroBoardDays')}）| legacy 仅撮合后口径日 差 "
+                     f"{d_lpm.get('gapPp')}pp（同向 {d_lpm.get('sameDays')}/"
+                     f"{d_lpm.get('evaluableDays')}）")
+        _axis_lines("A1", "龙头轴·零承接 vs 部分承接（方向零承接封板率更低）",
+                    "零承接", "部分承接", gates.get("A1") or {})
+        z5 = ((gates.get("A1") or {}).get("zeroAtL5") or {})
+        lines.append(f"  - 零承接封顶可作用行（L5 且零承接）：master {z5.get('master')} / "
+                     f"legacy {z5.get('legacy')}（L5 前提=个股撮合价在涨停价，个股在"
+                     f"板块成员内则板块竞价涨停家数必然 ≥1）")
+        _axis_lines("A2", "龙头轴·m4=4 龙一续板 vs 未涨停或不可考（方向续板更高）",
+                    "续板", "未涨停或不可考", gates.get("A2") or {})
+        s = gates.get("S") or {}
+        sm = s.get("master") or {}
+        sl = s.get("legacy") or {}
+        lines.append(f"- S M5 刻度门：{'PASS' if s.get('passed') else 'FAIL'}")
+        lines.append(f"  - master：L5 {_pp_rate(sm.get('L5'))}"
+                     f"（≥{SCALE_L5_MIN_PP:g}）/ L4 {_pp_rate(sm.get('L4'))}"
+                     f"（{SCALE_L4_BAND_PP[0]:g}–{SCALE_L4_BAND_PP[1]:g}）/ "
+                     f"LOW {_pp_rate(sm.get('LOW'))}（<{SCALE_LOW_MAX_PP:g}）| "
+                     f"Brier M5 {sm.get('brierM5')} vs M4 {sm.get('brierM4')}（须 ≤）")
+        lines.append(f"  - legacy（披露）：L5 {_pp_rate(sl.get('L5'))} / "
+                     f"L4 {_pp_rate(sl.get('L4'))} / LOW {_pp_rate(sl.get('LOW'))} | "
+                     f"Brier M5 {sl.get('brierM5')} vs M4 {sl.get('brierM4')}")
+        bs = leader.get("buyableSplit") or {}
+        lines.append("")
+        lines.append("### ④-6 竞价可买拆分（封板率，全结算样本）")
+        lines.append("")
+        lines.append("> 可买=个股撮合价未到涨停价（竞价阶段可买）；一字=撮合价已在涨停价"
+                     "（竞价阶段买不进）；开盘位不可考单列。档位=现行判档 M4 三档。")
+        lines.append("")
+        lines.append("| 类型 | L5 n / 封板率 | L4 n / 封板率 | LOW n / 封板率 |")
+        lines.append("|---|---|---|---|")
+        for name, _val in _BUYABLE_KINDS:
+            c = bs.get(name) or {}
+            lines.append(f"| {name} | " + " | ".join(
+                f"{(c.get(b) or {}).get('n')} / {_pp_rate((c.get(b) or {}).get('rate'))}"
+                for b in ("L5", "L4", "LOW")) + " |")
+        bh = leader.get("buyableHigh") or {}
+        lines.append("")
+        lines.append("### ④-7 可买高位区拆分（封板率，master 口径）")
+        lines.append("")
+        lines.append("> 行集=高位区且可买的龙头行。按档位 × 龙一竞价续板、按过程形态"
+                     "（首帧是否在涨停价 × 回落幅度=首帧涨幅−撮合涨幅）分桶。")
+        lines.append("")
+        lines.append("| 桶 | n | 封板率 |")
+        lines.append("|---|---|---|")
+        for k, c in ((bh.get("byLevel") or {}).items()):
+            lines.append(f"| {k} | {c.get('n')} | {_pp_rate(c.get('rate'))} |")
+        for k in _BUYABLE_FADE_BUCKETS:
+            c = ((bh.get("byFade") or {}).get(k)) or {}
+            lines.append(f"| {k} | {c.get('n')} | {_pp_rate(c.get('rate'))} |")
     lines.append("")
     lines.append("## ⑤ 冲突板块候选成员口径诊断（不用于挑选主源）")
     lines.append("")
@@ -750,6 +1528,71 @@ def render_report(out: dict) -> str:
         if cand.get("errors"):
             lines.append(f"- 来源读失败：{cand['errors']}")
     lines.append("")
+    lines.append("## ⑥ 板块日结局表（竞价承接两档 × 当日收盘节点组）")
+    lines.append("")
+    bd = out.get("boardDay") or {}
+    if bd.get("reason"):
+        lines.append(f"- 不可算：{bd['reason']}")
+    else:
+        lines.append("> 行集=T-1 收盘节点档有行（inPrevDoc）且昨日封板家数 n1 已知 ≥1 的"
+                     "板块；零承接=当日板块竞价 0 涨停且成员行情覆盖 ≥0.9，有承接=竞价有"
+                     "涨停（三态：有晋级/无晋级/晋级不可考）；结局=当日收盘节点档同名板块"
+                     "行的收盘节点（强势=弱转强/冒头/主升/发酵，弱势=转弱/退潮/冰点）；"
+                     "落弱势率/落强势率分母=该状态全部行（平淡与无档计入分母）。"
+                     "snapshotProxy=当日竞价快照 ts 早于当日 09:25（撮合前虚拟匹配口径）。"
+                     "E1 门读本表 master 全部日聚合。")
+        for title, agg_key in (("全部日", "aggregate"),
+                               ("仅撮合后口径日（仅 snapshotProxy=假 的行，"
+                                "快照缺档日不入）",
+                                "aggregatePostMatch")):
+            agg = bd.get(agg_key) or {}
+            lines.append("")
+            lines.append(f"### {title}（板块日 {agg.get('boardDays')}）")
+            lines.append("")
+            lines.append("| 状态 | master n | master 落弱势 | master 落强势 | "
+                         "legacy n | legacy 落弱势 | legacy 落强势 |")
+            lines.append("|---|---|---|---|---|---|---|")
+            for st in _BOARD_DAY_STATE_ORDER:
+                m = (((agg.get("master") or {}).get("states") or {}).get(st) or {})
+                l = (((agg.get("legacy") or {}).get("states") or {}).get(st) or {})
+                lines.append(
+                    f"| {st} | {m.get('n')} | {_pct(m.get('weakRate'))}"
+                    f"（弱势 {m.get('weakN')}） | {_pct(m.get('strongRate'))}"
+                    f"（强势 {m.get('strongN')}） | {l.get('n')} | "
+                    f"{_pct(l.get('weakRate'))}（弱势 {l.get('weakN')}） | "
+                    f"{_pct(l.get('strongRate'))}（强势 {l.get('strongN')}） |")
+            for caliber in ("master", "legacy"):
+                c = agg.get(caliber) or {}
+                daily = c.get("daily") or {}
+                lines.append(f"- 逐日同向（{caliber}）：同向 {daily.get('sameDays')} / "
+                             f"反向 {daily.get('oppositeDays')} / 可评 "
+                             f"{daily.get('evaluableDays')}（零承接落弱势率更高的日计同向）"
+                             f"| 零承接板块日 {c.get('zeroBoardDays')} | "
+                             f"未计入行 {c.get('excludedN')}")
+        agg_all = bd.get("aggregate") or {}
+        day_rows = ((agg_all.get("master") or {}).get("daily") or {}).get("days") or []
+        if day_rows:
+            lines.append("")
+            lines.append("### 逐日两态对照（master 口径，全部日）")
+            lines.append("")
+            for d in day_rows:
+                lines.append(f"- {d['date']}: 零承接 n={d['zeroN']} 落弱势 "
+                             f"{_pct(d['zeroWeakRate'])} | 有承接 n={d['anyN']} 落弱势 "
+                             f"{_pct(d['anyWeakRate'])} | {d['verdict']}")
+        reasons = [f"{rec.get('date')}: {rec.get('reason')}"
+                   for rec in (bd.get("days") or []) if rec.get("reason")]
+        if reasons:
+            lines.append("")
+            lines.append("- 原料缺披露（该日不入结局聚合）：")
+            for line in reasons:
+                lines.append(f"  - {line}")
+        proxy_days = [str(rec.get("date")) for rec in (bd.get("days") or [])
+                      if rec.get("snapshotProxy") is True]
+        if proxy_days:
+            lines.append("")
+            lines.append("- 撮合前虚拟匹配口径日（snapshotProxy=真）："
+                         + "、".join(proxy_days))
+    lines.append("")
     lines.append("## 附 收盘链封板家数对照（重建受限，仅供参考，不进切换结论）")
     lines.append("")
     lines.append("> prevCount 列=legacy 与 master 昨封家数逐行不等的板块数"
@@ -772,6 +1615,8 @@ def render_report(out: dict) -> str:
     lines.append("- 跟风轴以 0 只 vs ≥1 只为轴：带内微调（同带值变）不改变轴语义。")
     lines.append("- 龙头档分桶的 master/legacy 双列读数差异即成员口径差异的结局面"
                  "投影；桶间封板率/炸板率的方向性对照以合同 §11 的门形式另行裁决。")
+    lines.append("- ⑥ 板块日结局表与 ④ M5 门旗以 master 列为判定口径、legacy 列并列"
+                 "披露；门阈值固定，结果不过门如实披露。")
     lines.append("- 收盘链家数对照的 legacy 重建校验率低（收盘链池为 space_mode+3日池"
                  "语义，未逐字重建），本表只作参考；消费链切换时以生产链同源重算为准，"
                  "dry-run 回放报告随消费链切换另行出具。")
@@ -782,6 +1627,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sector_master_reevidence",
                                      description="板块主数据证据重算（只读）")
     parser.add_argument("--dates", default=None, help="逗号分隔日期；缺省=节点档日期∩快照窗口")
+    parser.add_argument("--tag", default=None,
+                        help="产物文件名后缀（如 a2）；不传=默认名，既有报告不被本参数覆盖")
     args = parser.parse_args(argv)
     from backend.data.repositories.repository_factory import get_runtime_mongodb_database
     dates = ([d.strip() for d in args.dates.split(",") if d.strip()]
@@ -795,12 +1642,13 @@ def main(argv: list[str] | None = None) -> int:
         # 入口拦停（对照两侧同源等）：原因打到 stdout，不落产物、不覆盖既有报告
         print(f"reevidence 未执行：{out.get('reason')}")
         return 1
+    suffix = f"-{args.tag}" if args.tag else ""
     _BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    json_path = _BACKUP_DIR / f"reevidence-{_date.today().isoformat()}.json"
+    json_path = _BACKUP_DIR / f"reevidence-{_date.today().isoformat()}{suffix}.json"
     json_path.write_text(json.dumps(out, ensure_ascii=False, indent=1, default=str),
                          encoding="utf-8")
     report = render_report(out)
-    report_path = _DOCS_DIR / f"sector-master-reevidence-{_date.today().isoformat()}.md"
+    report_path = _DOCS_DIR / f"sector-master-reevidence-{_date.today().isoformat()}{suffix}.md"
     report_path.write_text(report, encoding="utf-8")
     print(f"json -> {json_path}")
     print(f"report -> {report_path}")
@@ -812,6 +1660,11 @@ def main(argv: list[str] | None = None) -> int:
         agg = row.get("aggregate")
         if agg and agg.get("leaders"):
             print(row["date"], "| follow", json.dumps(agg, ensure_ascii=False))
+    gates = ((out.get("leader") or {}).get("gates") or {})
+    for name in ("E1", "A1", "A2", "S"):
+        g = gates.get(name)
+        if g:
+            print(f"gate {name} (master): {'PASS' if g.get('passed') else 'FAIL'}")
     return 0
 
 
