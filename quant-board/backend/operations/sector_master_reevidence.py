@@ -10,7 +10,9 @@ master 与 legacy 双口径并列）+ M5（M4 + 龙一续板 L4 上调 L5，可�
 诊断（粗桶/映射并集/KPL 同名题材三候选集逐板块-日 n1/n0a/承接，仅诊断不挑选
 主源）；⑥板块日结局表（竞价承接零承接/有承接两档 × 当日收盘节点组的板块-日
 结局，双口径并列 + E1 门）；⑦竞价可买人群候选轴（P=已结算可买行、H=P 中 M4=4
-行：候选轴逐日表 / X1×X2 交叉表 / 三档格与留一日 Brier / 轴门与 S 门）。另附收盘链
+行：候选轴逐日表 / X1×X2 交叉表 / 三档格与留一日 Brier / 轴门与 S 门）；
+⑧历史扩样验证（全部题集版本已结算档按现行判档纯函数重算档位，扩展可买高位区
+H_E 与选定候选的 V1/V2/V3 评门与结论映射）。另附收盘链
 封板家数对照（legacy 侧先按同原料重建并与档内值校验，校验通过才出对照）。
 试盘行经共享读 helper（load_trial_rows）读取：冻结档缺席的日期会按该 helper 的
 幂等规则补写试盘冻结缓存（kpl_auction_trial_frozen），除此之外不写任何集合。
@@ -1073,6 +1075,329 @@ def buyable_scale_candidates(rows: list[dict], axis_passed: dict) -> dict:
     return out
 
 
+# ── ⑧ 历史扩样验证 ────────────────────────────────────────────────────────────
+
+# V1 预留不反向的 test 组结局可评行下限：低于该值或任一组无可评行 → 未能验证
+V1_MIN_TEST_EVALUABLE = 5
+
+
+def expansion_level(*, code: str, auction_pct: Any, limit_pct: Any,
+                    first_pct: Any, trial_row: Any, follow_n: Any) -> dict:
+    """扩展档四格与档位重算（纯函数，与现行判档同一组函数）：
+    high=撮合涨幅≥限制一半（任一不可得→None）；faded=首帧涨幅−撮合涨幅
+    ≥STRUCT_FADE_PP（首帧缺席按未回落；撮合涨幅缺席→None）；开盘位=
+    open_at_limit(code, 行.p0925, 撮合涨幅)（行缺席→三级档按涨幅判）；承接/封单
+    读数=absorb_metrics(行)；首帧涨停=is_limit_up_pct(首帧涨幅, code)。
+    档位=reanchor_level（现行 M4：未到涨停价开盘/承接薄/封单不稳封顶 + 同板跟风
+    降档；在池与昨日活跃不可考 → 低位区（high 非 True）档位不可判）。
+    level=None 即档位不可判。"""
+    from backend.analysis.hotlist.auction_leader_ammo import (
+        STRUCT_FADE_PP,
+        absorb_metrics,
+        open_at_limit,
+        reanchor_level,
+    )
+
+    def _num(v: Any) -> float | None:
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    mp, fp, lp = _num(auction_pct), _num(first_pct), _num(limit_pct)
+    high = (mp >= lp / 2) if (mp is not None and lp is not None) else None
+    fade_pp = (fp - mp) if (fp is not None and mp is not None) else None
+    if mp is None:
+        faded = None
+    elif fp is None:
+        faded = False   # 首帧缺席按未回落读
+    else:
+        faded = fade_pp >= STRUCT_FADE_PP
+    row = trial_row if isinstance(trial_row, dict) else None
+    oal, src = open_at_limit(code, (row or {}).get("p0925"), mp)
+    am = absorb_metrics(row)
+    first_at_limit = is_limit_up_pct(fp, code) if fp is not None else None
+    level = reanchor_level(high=high, faded=faded, in_pool=None, t1_active=None,
+                           open_at_limit=oal, absorb_thin=am["absorb_thin"],
+                           sector_follow_n=follow_n,
+                           break_risk=am["break_risk_level"])["level"]
+    return {"high": high, "faded": faded, "fadePp": fade_pp,
+            "firstAtLimit": first_at_limit, "openAtLimit": oal,
+            "openAtLimitSrc": src, "absorbThin": am["absorb_thin"],
+            "consumePct": am["consume_pct"],
+            "residualFloatPct": am["residual_float_pct"],
+            "queueRebuildX": am["queue_rebuild_x"],
+            "breakRiskLevel": am["break_risk_level"], "level": level}
+
+
+def expansion_rows(db: Any, exclude_keys: set) -> dict:
+    """⑧ 扩样只读装配（零 jev 零写库零外呼）：全部题集版本的已结算 ok live 龙头档
+    中，不在 H（键=日期×代码）的档，按现行判档纯函数重算四格与档位；行形状与
+    ⑦ 可买行一致（另带 questionSetVersion / openAtLimit / trialMissing）。
+    首帧涨幅=试盘冻结行 pct0915；主数据快照缺的日期不出 X1/X4 读数（不可考）；
+    X10 取档内 structFacts.rankTopQ（早期档无此键→不可考）。
+    撮合涨幅或限制不可得的档按日期×题集版本计数披露（不入任何格）。"""
+    from backend.analysis.hotlist.auction_leader_ammo import (
+        _finite_num,
+        price_limit_pct,
+        sector_follow_count,
+    )
+    from backend.operations import diagnose_auction_anchor_reestimate as dg
+    from backend.operations.auction_sector_nodes import (
+        auction_board_readings,
+        load_auction_board_inputs,
+    )
+    from backend.services.jev import jiuyan_board
+
+    candidates = [d for d in db["hotlist_jev_auction_leader_labels"].find(
+        {"docKind": "leader", "status": "ok", "sampleOrigin": "live",
+         "outcomeSealedToday": {"$ne": None}},
+        {"tradingDate": 1, "code": 1, "board": 1, "questionSetVersion": 1,
+         "auctionPct": 1, "outcomeSealedToday": 1, "structFacts.rankTopQ": 1})
+        if _c6(d.get("code"))
+        and (str(d.get("tradingDate") or ""), _c6(d.get("code"))) not in exclude_keys]
+    exp_dates = sorted({str(d.get("tradingDate") or "") for d in candidates})
+    trial_days = dg.load_trial_days(db, exp_dates)
+    frozen = dg.load_frozen_dates(db)
+    boards_by_date, board_errors = dg.load_boards(
+        db, dg.prev_frozen_map(frozen, exp_dates), trial_days,
+        jiuyan_board.board_attribution)
+    prev_lb = _prev_lianban_states(db, exp_dates)
+    members_by_date = {d: _master_members(db, d) for d in exp_dates}
+    inputs_cache: dict[str, tuple] = {}
+    readings_cache: dict[tuple, Any] = {}
+
+    def _master_readings(date: str, board: Any) -> Any:
+        if not board or not members_by_date.get(date):
+            return None
+        pair = inputs_cache.get(date)
+        if pair is None:
+            inputs = load_auction_board_inputs(db, date)
+            inputs_master = _master_inputs(inputs, members_by_date[date])
+            pair = (inputs_master, inputs["canon"])
+            inputs_cache[date] = pair
+        inputs_master, canon = pair
+        key = (date, canon(board))
+        if key not in readings_cache:
+            readings_cache[key] = auction_board_readings(
+                inputs_master, canon(board), prom_none_when_no_members=True)
+        return readings_cache[key]
+
+    def _limit_half(c: str) -> float | None:
+        p = price_limit_pct(c)
+        return p / 2 if p else None
+
+    rows: list[dict] = []
+    unjudgeable: dict[str, int] = {}
+    for d in candidates:
+        date = str(d.get("tradingDate") or "")
+        code = _c6(d.get("code"))
+        row = (trial_days.get(date) or {}).get(code)
+        auction_pct = _finite_num(d.get("auctionPct"))
+        limit_pct = price_limit_pct(code)
+        first_pct = _finite_num((row or {}).get("pct0915")) if row else None
+        fc = sector_follow_count(code, boards_by_date.get(date) or {},
+                                 dg.open_pcts_of(trial_days.get(date) or {}),
+                                 _limit_half)
+        lv = expansion_level(code=code, auction_pct=auction_pct,
+                             limit_pct=limit_pct, first_pct=first_pct,
+                             trial_row=row, follow_n=fc["follow_n"])
+        master = _master_readings(date, d.get("board"))
+        lb = prev_lb.get(date) or {}
+        version = str(d.get("questionSetVersion") or "")
+        if auction_pct is None or limit_pct is None:
+            key = f"{date}|{version}"
+            unjudgeable[key] = unjudgeable.get(key, 0) + 1
+        rows.append({
+            "date": date, "code": code, "questionSetVersion": version,
+            "outcome": d.get("outcomeSealedToday"), "m4": lv["level"],
+            "openAtLimit": lv["openAtLimit"],
+            "leaderSealedMaster": (master or {}).get("leaderSealed"),
+            "contMaster": (master or {}).get("cont"),
+            "firstAtLimit": lv["firstAtLimit"], "fadePp": lv["fadePp"],
+            "followState": fc["state"], "followRatio": fc["follow_ratio"],
+            "absorbThin": lv["absorbThin"], "consumePct": lv["consumePct"],
+            "residualFloatPct": lv["residualFloatPct"],
+            "breakRiskLevel": lv["breakRiskLevel"],
+            "rankTopQ": ((d.get("structFacts") or {}).get("rankTopQ")
+                         if isinstance(d.get("structFacts"), dict) else None),
+            "prevLianban": (None if not lb.get("available")
+                            else (lb.get("lianban") or {}).get(code, 0)),
+            "prevLbAvailable": bool(lb.get("available")),
+            "trialMissing": row is None})
+    return {"rows": rows, "candidateN": len(candidates),
+            "boardAttributionErrors": board_errors,
+            "masterUnavailableDates": [d for d in exp_dates
+                                       if not members_by_date.get(d)],
+            "unjudgeableByDateVersion": unjudgeable,
+            "trialMissingN": sum(1 for r in rows if r.get("trialMissing"))}
+
+
+def _expansion_v1(selected: str, he_rows: list[dict]) -> dict:
+    """V1 预留不反向（纯函数）：H_E 上选定候选 test 组封板率 ≥ 对照组封板率。
+    test 结局可评行 < V1_MIN_TEST_EVALUABLE 或任一组无可评行 → 未能验证
+    （不计通过不计失败，如实标注），格读数原样带出。"""
+    from backend.operations.diagnose_auction_anchor_reestimate import cell
+    test_rows = [r for r in he_rows if buyable_axis_value(r, selected) is True]
+    ctrl_rows = [r for r in he_rows if buyable_axis_value(r, selected) is False]
+    test = cell(test_rows)
+    ctrl = cell(ctrl_rows)
+    tk = sum(1 for r in test_rows
+             if r.get("outcome") is True or r.get("outcome") is False)
+    ck = sum(1 for r in ctrl_rows
+             if r.get("outcome") is True or r.get("outcome") is False)
+    out: dict[str, Any] = {"selected": selected, "test": test, "ctrl": ctrl,
+                           "testEvaluable": tk, "ctrlEvaluable": ck,
+                           "minTestEvaluable": V1_MIN_TEST_EVALUABLE,
+                           "reason": None}
+    if tk < V1_MIN_TEST_EVALUABLE or ck == 0:
+        out["status"] = "unverifiable"
+        out["reason"] = (f"test 可评 {tk} < {V1_MIN_TEST_EVALUABLE}"
+                         if tk < V1_MIN_TEST_EVALUABLE
+                         else "对照组无结局可评行")
+    elif test["rate"] is None or ctrl["rate"] is None:
+        out["status"] = "unverifiable"
+        out["reason"] = "封板率不可评"
+    else:
+        out["status"] = "pass" if test["rate"] >= ctrl["rate"] else "reverse"
+    return out
+
+
+def expansion_verify(selected: str | None, h_rows: list[dict],
+                     he_rows: list[dict], p_rows: list[dict],
+                     cur_cells: dict | None,
+                     cur_band_evaluable_n: dict | None) -> dict:
+    """⑧ 验证标准评门（纯函数）：
+    V1 预留不反向=_expansion_v1；V2 合并轴门=H∪H_E 上选定候选 axis_gate
+    （direction=+1，阈值同 ⑦）；V3 合并刻度门=L5/L4 取「P 的可判档行 ∪ H_E」
+    （H_E 的 test 行升 L5，与 ⑦ 同一升档规则）、LOW 格沿用现窗，scale_gate 四项
+    与三档各格结局可评 n 门按合并后评，留一日 Brier 按仅可判档行同一人群重算
+    （候选 vs 现行）。结论映射：V2、V3 全过且 V1 不反向（未能验证不算反向）→
+    「选定候选经扩样验证」（V1 未能验证须显著标注）；V1 反向或 V2/V3 任一不过 →
+    「选定候选仅现窗通过、扩样未过」；无选定候选 → 扩样未验证。"""
+    from backend.operations import diagnose_auction_anchor_reestimate as dg
+    if not selected:
+        return {"selected": None, "v1": None, "v2": None, "v3": None,
+                "conclusion": "无选定候选（现窗无轴门与刻度门同时通过的候选），扩样未验证",
+                "conclusionKind": "no_candidate"}
+    v1 = _expansion_v1(selected, he_rows)
+    hh = h_rows + he_rows
+    v2 = axis_gate([r for r in hh if buyable_axis_value(r, selected) is True],
+                   [r for r in hh if buyable_axis_value(r, selected) is False],
+                   1, GATE_MIN_DELTA_PP, GATE_MIN_N_AXIS)
+    merged = [r for r in p_rows if r.get("m4") is not None] + he_rows
+
+    def level_fn(r: dict):
+        if r.get("m4") == 4 and buyable_axis_value(r, selected) is True:
+            return 5
+        return r.get("m4")
+
+    cells_m = _three_band_cells_by(merged, level_fn)
+    empty = {"n": 0, "sealed": 0, "rate": None}
+    cells = {"L5": cells_m.get("L5") or empty, "L4": cells_m.get("L4") or empty,
+             "LOW": (cur_cells or {}).get("LOW") or empty}
+    by_band: dict[str, int] = {}
+    for r in merged:
+        b = dg.three_band(level_fn(r))
+        if b is None or not (r.get("outcome") is True or r.get("outcome") is False):
+            continue
+        by_band[b] = by_band.get(b, 0) + 1
+    band_n = {"L5": by_band.get("L5", 0), "L4": by_band.get("L4", 0),
+              "LOW": by_band.get("LOW", 0)}
+    brier_cur = dg.loo_brier(merged, lambda r: r.get("m4"))
+    brier_cand = dg.loo_brier(merged, level_fn)
+    v3 = buyable_scale_gate(cells, band_n, brier_cur, brier_cand)
+    v3["brierRows"] = len(merged)
+    if v1["status"] == "reverse" or not v2["passed"] or not v3["passed"]:
+        conclusion = "选定候选仅现窗通过、扩样未过"
+        kind = "not_extended"
+    elif v1["status"] == "unverifiable":
+        conclusion = ("选定候选经扩样验证（V1 未能验证：H_E 可评样本不足，"
+                      "不计反向，须显著标注）")
+        kind = "verified_v1_pending"
+    else:
+        conclusion = "选定候选经扩样验证"
+        kind = "verified"
+    return {"selected": selected, "v1": v1, "v2": v2, "v3": v3,
+            "conclusion": conclusion, "conclusionKind": kind}
+
+
+def leader_expansion(db: Any, h_rows: list[dict], p_rows: list[dict],
+                     selected: str | None, cur_cells: dict | None,
+                     cur_band_evaluable_n: dict | None) -> dict:
+    """⑧ 扩样装配与验证（只读）：H_E=全部题集版本已结算档（不在 H）中开盘位
+    可买且重算档位=4 的行；C* 为 ⑦ 选定候选。出 V1/V2/V3 与结论、逐日表、
+    按题集版本分布与其余候选轴分桶披露（披露不评门）。结构化失败不抛，
+    ⑦ 侧结果不受影响。"""
+    try:
+        exp = expansion_rows(db, {(r["date"], r.get("code")) for r in h_rows})
+        he = [r for r in exp["rows"]
+              if r.get("openAtLimit") is False and r.get("m4") == 4]
+        from backend.operations.diagnose_auction_anchor_reestimate import cell
+        verify = expansion_verify(selected, h_rows, he, p_rows,
+                                  cur_cells, cur_band_evaluable_n)
+        by_date: dict[str, list] = {}
+        for r in he:
+            by_date.setdefault(r["date"], []).append(r)
+        daily = []
+        for date in sorted(by_date):
+            day = by_date[date]
+            t = ([r for r in day if buyable_axis_value(r, selected) is True]
+                 if selected else [])
+            c = ([r for r in day if buyable_axis_value(r, selected) is False]
+                 if selected else [])
+            daily.append({"date": date, "rows": len(day),
+                          "evaluableN": sum(1 for r in day if r.get("outcome") is True
+                                            or r.get("outcome") is False),
+                          "selTest": cell(t), "selCtrl": cell(c)})
+        by_version: dict[str, dict] = {}
+        for r in he:
+            e = by_version.setdefault(r.get("questionSetVersion") or "?",
+                                      {"rows": 0, "evaluableN": 0})
+            e["rows"] += 1
+            if r.get("outcome") is True or r.get("outcome") is False:
+                e["evaluableN"] += 1
+        cand_by_version: dict[str, int] = {}
+        for r in exp["rows"]:
+            v = r.get("questionSetVersion") or "?"
+            cand_by_version[v] = cand_by_version.get(v, 0) + 1
+        # 可买低位分两类：现窗行（已在 P 内分型，低位判档见 ⑦）与扩样行
+        # （在池/昨日活跃未落库，低位档位无法重算）
+        p_keys = {(r.get("date"), r.get("code")) for r in p_rows}
+        open_kinds = {"yizi": 0, "openUnknown": 0, "lowInWindow": 0, "lowUnknown": 0}
+        for r in exp["rows"]:
+            if r.get("openAtLimit") is True:
+                open_kinds["yizi"] += 1
+            elif r.get("openAtLimit") is None:
+                open_kinds["openUnknown"] += 1
+            elif r.get("m4") is None:
+                kind = ("lowInWindow" if (r.get("date"), r.get("code")) in p_keys
+                        else "lowUnknown")
+                open_kinds[kind] += 1
+        groups = buyable_axis_groups(he)
+        axis_disclosure = {ax["code"]: {
+            "name": ax["name"],
+            "test": cell(groups[ax["code"]]["test"]),
+            "ctrl": cell(groups[ax["code"]]["ctrl"]),
+            "unknownN": groups[ax["code"]]["unknown"]} for ax in BUYABLE_AXES}
+        return {"selected": selected, "v1": verify["v1"], "v2": verify["v2"],
+                "v3": verify["v3"], "conclusion": verify["conclusion"],
+                "conclusionKind": verify["conclusionKind"],
+                "sample": {"candidateN": exp["candidateN"],
+                           "heRows": len(he),
+                           "heEvaluable": sum(1 for r in he if r.get("outcome") is True
+                                              or r.get("outcome") is False),
+                           "trialMissingN": exp["trialMissingN"],
+                           "heTrialMissing": sum(1 for r in he if r.get("trialMissing")),
+                           "unjudgeableN": sum(exp["unjudgeableByDateVersion"].values()),
+                           "unjudgeableByDateVersion": exp["unjudgeableByDateVersion"],
+                           "openKinds": open_kinds,
+                           "candidateNByVersion": cand_by_version},
+                "byDate": daily, "byVersion": by_version,
+                "axisDisclosure": axis_disclosure,
+                "masterUnavailableDates": exp["masterUnavailableDates"],
+                "boardAttributionErrors": exp["boardAttributionErrors"]}
+    except Exception as exc:  # noqa: BLE001 — 扩样失败结构化披露，不阻断 ⑦ 结果
+        return {"reason": f"扩样装配失败 {type(exc).__name__}: {exc}"}
+
+
 def _evidence_leader(db: Any, dates: list[str],
                      board_day: dict | None = None) -> dict:
     """龙头档封板率/炸板率分桶（§11 第二条证据）：已结算龙头档 × vA11 高位区
@@ -1368,6 +1693,12 @@ def _evidence_leader(db: Any, dates: list[str],
         "yizi": (out.get("buyableSplit") or {}).get("一字") or {},
         "overall": {"anyPassed": bool(overall_axes), "axes": overall_axes,
                     "selected": (overall_axes[0] if overall_axes else None)}}
+    # ⑧ 历史扩样验证：H 与 P 直接传入（避免重复读库），选定候选=⑦ 选定刻度候选
+    sel = out["buyableAxes"]["overall"]["selected"]
+    sel_scale = (scale.get(sel) or {}) if sel else {}
+    out["expansion"] = leader_expansion(db, h_rows, p_rows, sel,
+                                        sel_scale.get("cells") or None,
+                                        sel_scale.get("bandEvaluableN") or None)
     return out
 
 
@@ -2221,6 +2552,154 @@ def render_report(out: dict) -> str:
             lines.append("- 前一交易日涨停池日档缺的打标日："
                          + "、".join(str(d) for d in x11["missingDates"]))
     lines.append("")
+    lines.append("## ⑧ 历史扩样验证（预留验证）")
+    lines.append("")
+    exp = leader.get("expansion") or {}
+    if leader.get("reason") and not exp:
+        lines.append(f"- 不可算：{leader['reason']}")
+    elif exp.get("reason"):
+        lines.append(f"- 不可算：{exp['reason']}")
+    else:
+        sel8 = exp.get("selected")
+        sample8 = exp.get("sample") or {}
+        daily8 = exp.get("byDate") or []
+        axes8 = ba.get("axes") or []
+        lines.append(
+            "> 扩样人群=全部题集版本的已结算 ok live 龙头档（不重跑打标、不含 "
+            "backfill / degraded）中，不在 ⑦ 高位区 H（键=日期×代码）的档；四格与"
+            "档位按现行判档纯函数重算（撮合涨幅=档内 auctionPct、限制=按代码规则、"
+            "首帧涨幅=当日试盘冻结行 pct0915、开盘位=open_at_limit、承接/封单="
+            "absorb_metrics、同板跟风=sector_follow_count、档位=reanchor_level 现行 "
+            "M4）。扩展可买高位区 H_E=其中开盘位可买且重算档位=4 的行。")
+        lines.append(
+            "> 来源差异（与本报告 ⑦ 相对）：①首帧涨幅取试盘冻结行 pct0915（⑦ 现窗"
+            "取打标时点 structFacts.firstPct，两源同为 pid8 序列首帧但落库时点不同）；"
+            "②跨题集版本复用档（结局与特征不依赖题集，题集只管叙事与判答）；"
+            "③低位区档位依赖在池与昨日活跃四项（未落库）无法扩样，可买低位行不入；"
+            "④主数据快照缺的日期 X1/X4 不可考；⑤早期档无 structFacts.rankTopQ，"
+            "X10 不可考、不另造。")
+        lines.append(
+            "> 验证标准（先于计算写定，C*=⑦ 选定候选 "
+            f"{sel8 or '无'}）：V1 预留不反向=H_E 上 C* 的 test 组封板率 ≥ 对照组"
+            f"（test 可评 <{V1_MIN_TEST_EVALUABLE} 或任一组无可评行 → 未能"
+            "验证，不计通过不计失败）；V2 合并轴门=H∪H_E 上 axis_gate"
+            f"（direction=+1，差 ≥{GATE_MIN_DELTA_PP:g}pp、逐日同向 "
+            f"≥{GATE_SAME_DIRECTION_RATIO:.2f}、两组可评 ≥{GATE_MIN_N_AXIS}）；"
+            "V3 合并刻度门=L5/L4 取「P 的可判档行∪H_E」（H_E 的 test 行升 L5）、"
+            "LOW 沿用现窗，scale_gate 四项 + 三档各格结局可评 n 门按合并后评，"
+            "留一日 Brier 按仅可判档行同一人群重算（候选 vs 现行）。结论映射："
+            "V2、V3 全过且 V1 不反向（未能验证不算反向、显著标注）→「选定候选经"
+            "扩样验证」；V1 反向或 V2/V3 任一不过 →「选定候选仅现窗通过、扩样未过」。"
+            "其余候选轴在 H_E 上的分桶只作披露，不评门、不据此改选定候选。")
+        lines.append("")
+        lines.append(
+            f"- 扩样候选 {sample8.get('candidateN')} 档（不重算档位不可判 "
+            f"{sample8.get('unjudgeableN')}："
+            + "、".join(f"{k}×{v}" for k, v in sorted(
+                (sample8.get("unjudgeableByDateVersion") or {}).items()))
+            + "）｜试盘行缺席 " + str(sample8.get("trialMissingN"))
+            + "｜开盘位一字 " + str((sample8.get("openKinds") or {}).get("yizi"))
+            + "｜开盘位不可考 " + str((sample8.get("openKinds") or {}).get("openUnknown"))
+            + "｜可买低位现窗行 " + str((sample8.get("openKinds") or {}).get("lowInWindow"))
+            + "（已在 ⑦ 分型，低位判档见 ⑦）｜可买低位扩样行 "
+            + str((sample8.get("openKinds") or {}).get("lowUnknown"))
+            + "（在池/昨日活跃未落库，低位档位无法重算）")
+        lines.append(
+            f"- **H_E {sample8.get('heRows')} 行（结局可评 "
+            f"{sample8.get('heEvaluable')}）**，交易日 {len(daily8)} 天")
+        if sample8.get("heTrialMissing"):
+            lines.append(
+                f"- H_E 中试盘行缺席 {sample8.get('heTrialMissing')} 行：承接/封单读数"
+                "与首帧不可考（未知不触发封顶、首帧按未回落读），开盘位按撮合涨幅判")
+        if exp.get("masterUnavailableDates"):
+            lines.append("- 主数据快照缺的扩样日期（X1/X4 不可考）："
+                         + "、".join(str(d) for d in exp["masterUnavailableDates"]))
+        if exp.get("boardAttributionErrors"):
+            lines.append("- 板块归属异常日：" + "；".join(
+                str(e) for e in exp["boardAttributionErrors"]))
+        lines.append("")
+        lines.append("### ⑧-1 H_E 逐日表（C* 分桶）")
+        lines.append("")
+        lines.append("| 日期 | H_E n | 可评 | C* test n / 封板率 | C* 对照 n / 封板率 |")
+        lines.append("|---|---|---|---|---|")
+        for d in daily8:
+            t, c = d.get("selTest") or {}, d.get("selCtrl") or {}
+            lines.append(f"| {d.get('date')} | {d.get('rows')} | {d.get('evaluableN')} | "
+                         f"{t.get('n')} / {_pp_rate(t.get('rate'))} | "
+                         f"{c.get('n')} / {_pp_rate(c.get('rate'))} |")
+        lines.append("")
+        lines.append("### ⑧-2 按题集版本分布（H_E；候选数括注）")
+        lines.append("")
+        cnv = sample8.get("candidateNByVersion") or {}
+        bv = exp.get("byVersion") or {}
+        lines.append("| 题集版本 | H_E n / 可评 | 扩样候选 n |")
+        lines.append("|---|---|---|")
+        for v in sorted(set(bv) | set(cnv)):
+            e = bv.get(v) or {}
+            lines.append(f"| {v} | {e.get('rows', 0)} / {e.get('evaluableN', 0)} | "
+                         f"{cnv.get(v, 0)} |")
+        lines.append("")
+        lines.append("### ⑧-3 验证标准评门")
+        lines.append("")
+        v1, v2, v3 = exp.get("v1") or {}, exp.get("v2") or {}, exp.get("v3") or {}
+        v1s = (v1.get("status") or "—") if sel8 else "—"
+        v1_txt = {
+            "pass": (f"不反向：test {v1.get('test', {}).get('n')} / "
+                     f"{_pp_rate((v1.get('test') or {}).get('rate'))} ≥ 对照 "
+                     f"{v1.get('ctrl', {}).get('n')} / "
+                     f"{_pp_rate((v1.get('ctrl') or {}).get('rate'))}"),
+            "reverse": (f"**反向**：test {v1.get('test', {}).get('n')} / "
+                        f"{_pp_rate((v1.get('test') or {}).get('rate'))} < 对照 "
+                        f"{v1.get('ctrl', {}).get('n')} / "
+                        f"{_pp_rate((v1.get('ctrl') or {}).get('rate'))}"),
+            "unverifiable": (f"**未能验证**（{v1.get('reason')}；test "
+                             f"{(v1.get('test') or {}).get('n')} / "
+                             f"{_pp_rate((v1.get('test') or {}).get('rate'))}｜对照 "
+                             f"{(v1.get('ctrl') or {}).get('n')} / "
+                             f"{_pp_rate((v1.get('ctrl') or {}).get('rate'))}）"),
+        }.get(v1s, "—")
+        lines.append(f"- **V1（预留不反向）**：{v1_txt}")
+        if sel8:
+            lines.append(
+                f"- **V2（合并轴门，H∪H_E）**："
+                f"{'PASS' if v2.get('passed') else 'FAIL'}——test {v2.get('testN')} / "
+                f"{_pct(v2.get('testRate'))} 对对照 {v2.get('ctrlN')} / "
+                f"{_pct(v2.get('ctrlRate'))}，差 {v2.get('gapPp')}pp，"
+                f"同向 {v2.get('sameDays')} / 反向 {v2.get('oppositeDays')} / "
+                f"可评日 {v2.get('evaluableDays')}")
+            cells3 = {b: (v3.get(b) if isinstance(v3.get(b), (int, float)) else None)
+                      for b in ("L5", "L4", "LOW")}
+            checks3 = v3.get("checks") or {}
+            bn3 = v3.get("bandEvaluableN") or {}
+            lines.append(
+                "- **V3（合并刻度门）**："
+                f"{'PASS' if v3.get('passed') else 'FAIL'}——"
+                + "｜".join(f"{b} {_pp_rate(cells3.get(b))}（可评 {bn3.get(b)}）"
+                            for b in ("L5", "L4", "LOW"))
+                + f"｜带门 L5≥65={checks3.get('L5geMin')} / "
+                f"L4 35–65={checks3.get('L4inBand')} / "
+                f"LOW<15={checks3.get('LOWltMax')} / 各格可评 n≥{GATE_MIN_N_AXIS}="
+                f"{checks3.get('bandNEvaluable')}｜留一日 Brier 候选 "
+                f"{v3.get('brierM5')} vs 现行 {v3.get('brierM4')}"
+                f"（{v3.get('brierRows')} 行，仅可判档行）")
+        else:
+            lines.append("- V2 / V3：无选定候选，不评")
+        lines.append(f"- **总判定：{exp.get('conclusion') or '—'}**")
+        lines.append("")
+        lines.append("### ⑧-4 其余候选轴在 H_E 上的分桶（披露，不评门）")
+        lines.append("")
+        disc = exp.get("axisDisclosure") or {}
+        lines.append("| 轴 | test n / 封板率 | 对照 n / 封板率 | 不可考 n |")
+        lines.append("|---|---|---|---|")
+        for ax in axes8:
+            d8 = disc.get(ax.get("code")) or {}
+            t8, c8 = d8.get("test") or {}, d8.get("ctrl") or {}
+            mark = "（C*）" if ax.get("code") == sel8 else ""
+            lines.append(f"| {ax.get('code')} {ax.get('name')}{mark} | "
+                         f"{t8.get('n')} / {_pp_rate(t8.get('rate'))} | "
+                         f"{c8.get('n')} / {_pp_rate(c8.get('rate'))} | "
+                         f"{d8.get('unknownN')} |")
+    lines.append("")
     lines.append("## 附 收盘链封板家数对照（重建受限，仅供参考，不进切换结论）")
     lines.append("")
     lines.append("> prevCount 列=legacy 与 master 昨封家数逐行不等的板块数"
@@ -2299,6 +2778,11 @@ def main(argv: list[str] | None = None) -> int:
         print("buyableAxes 总判定: "
               + ("存在轴门与 S 门同时通过的候选: " + "、".join(ov.get("axes") or [])
                  if ov.get("anyPassed") else "可买人群刻度无法钉版"))
+    exp8 = ((out.get("leader") or {}).get("expansion") or {})
+    if exp8:
+        he8 = (exp8.get("sample") or {}).get("heRows")
+        print(f"expansion: H_E {he8} 行｜结论: "
+              + str(exp8.get("conclusion") or exp8.get("reason") or "—"))
     return 0
 
 

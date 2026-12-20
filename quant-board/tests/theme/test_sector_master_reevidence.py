@@ -922,3 +922,416 @@ def test_render_report_section7_with_minimal_axes():
     text = re_ev.render_report(out)
     assert "候选轴、阈值与方向先于计算写定" in text
     assert "可买人群刻度无法钉版" in text
+
+
+# ── ⑧ 历史扩样验证 ───────────────────────────────────────────────────────────
+
+def test_expansion_level_branches():
+    """档位重算（与现行判档同一组纯函数）：可买高位→4（未到涨停价开盘封顶）、
+    一字未回落无封顶→5、一字+承接薄→封顶 4、低位开盘（high 非 True）→档位
+    不可判、撮合涨幅缺→不可判、首帧缺席按未回落。"""
+    # 可买（三级档：6.0 未达涨停判定线 9.8）且 high → below_limit 封顶 4
+    lv = re_ev.expansion_level(code="600001", auction_pct=6.0, limit_pct=10,
+                               first_pct=9.5, trial_row=None, follow_n=1)
+    assert lv["high"] is True and lv["faded"] is True
+    assert lv["openAtLimit"] is False and lv["openAtLimitSrc"] == "pct_threshold"
+    assert lv["firstAtLimit"] is False and lv["fadePp"] == 3.5
+    assert lv["level"] == 4
+    # 一字未回落、无封顶轴 → 5
+    lv5 = re_ev.expansion_level(code="600002", auction_pct=10.0, limit_pct=10,
+                                first_pct=10.0, trial_row=None, follow_n=1)
+    assert lv5["openAtLimit"] is True and lv5["faded"] is False
+    assert lv5["level"] == 5
+    # 一字 + 承接薄（消耗率 ≥50%）→ 封顶 4
+    lv4 = re_ev.expansion_level(code="600003", auction_pct=10.0, limit_pct=10,
+                                first_pct=10.5,
+                                trial_row={"jj_amount": 100.0, "last_amount": 100.0},
+                                follow_n=1)
+    assert lv4["absorbThin"] is True and lv4["level"] == 4
+    # 低位开盘（high 非 True）：在池/昨日活跃不可考 → 档位不可判
+    lvlow = re_ev.expansion_level(code="600004", auction_pct=2.0, limit_pct=10,
+                                  first_pct=1.0, trial_row=None, follow_n=0)
+    assert lvlow["high"] is False and lvlow["openAtLimit"] is False
+    assert lvlow["level"] is None
+    # 撮合涨幅缺 → 档位不可判；首帧缺席按未回落
+    assert re_ev.expansion_level(code="600005", auction_pct=None, limit_pct=10,
+                                 first_pct=3.0, trial_row=None, follow_n=None)["level"] \
+        is None
+    lvnf = re_ev.expansion_level(code="600006", auction_pct=9.0, limit_pct=10,
+                                 first_pct=None, trial_row=None, follow_n=1)
+    assert lvnf["faded"] is False and lvnf["level"] == 4
+
+
+class _ListCol:
+    def __init__(self, items):
+        self._items = items
+
+    def find(self, q=None, proj=None):
+        out = []
+        for d in self._items:
+            if not proj:
+                out.append(dict(d))
+                continue
+            doc = {}
+            for key in proj:
+                if "." in key:
+                    top, sub = key.split(".", 1)
+                    v = d.get(top)
+                    if isinstance(v, dict) and sub in v:
+                        doc[top] = {sub: v[sub]}
+                elif key in d:
+                    doc[key] = d[key]
+            out.append(doc)
+        return out
+
+    def find_one(self, q=None, proj=None, **kw):
+        want = (q or {}).get("_id")
+        for d in self._items:
+            if d.get("_id") == want:
+                return d
+        return None
+
+
+class _MapDB:
+    def __init__(self, cols):
+        self._cols = cols
+
+    def __getitem__(self, name):
+        return self._cols.get(name, _ListCol([]))
+
+
+def test_expansion_rows_assembles_and_filters_h_e(monkeypatch):
+    """扩样装配：H 键（日期×代码）排除、档位重算、H_E=可买∧档位4 筛选、
+    原料缺档按日期×题集版本计数、主数据快照缺日期不出 X1/X4 读数、试盘行缺席
+    计数；写法与 ⑦ 可买行同形状（X 轴键齐备）。"""
+    import backend.operations.auction_sector_nodes as asn
+    import backend.operations.diagnose_auction_anchor_reestimate as dg
+    from backend.services.jev import jiuyan_board
+
+    docs = [
+        {"tradingDate": "d1", "code": "600001", "board": "甲",
+         "questionSetVersion": "vA4", "auctionPct": 9.0,
+         "outcomeSealedToday": True},
+        {"tradingDate": "d1", "code": "600002", "board": "甲",
+         "questionSetVersion": "vA4", "auctionPct": 10.0,
+         "structFacts": {"rankTopQ": True}, "outcomeSealedToday": False},
+        {"tradingDate": "d1", "code": "600003", "board": "甲",
+         "questionSetVersion": "vA4", "auctionPct": None,
+         "outcomeSealedToday": True},
+        {"tradingDate": "d2", "code": "600001", "board": "甲",
+         "questionSetVersion": "vA6", "auctionPct": 9.0,
+         "outcomeSealedToday": True},
+        {"tradingDate": "d2", "code": "600009", "board": "乙",
+         "questionSetVersion": "vA6", "auctionPct": 2.0,
+         "outcomeSealedToday": True},
+        {"tradingDate": "d2", "code": "600010", "board": "甲",
+         "questionSetVersion": "vA7", "auctionPct": 9.9,
+         "outcomeSealedToday": True},
+    ]
+    db = _MapDB({"hotlist_jev_auction_leader_labels": _ListCol(docs)})
+    trial_days = {"d1": {"600001": {"pct0915": 9.5, "pct0925": 9.0,
+                                    "jj_amount": 100.0, "last_amount": 1000.0},
+                         "600004": {"pct0925": 9.9}}}
+    monkeypatch.setattr(dg, "load_trial_days", lambda db_, dates: trial_days)
+    monkeypatch.setattr(dg, "load_frozen_dates", lambda db_: ["d0"])
+    monkeypatch.setattr(dg, "load_boards",
+                        lambda db_, pm, td, fn: ({"d1": {"600001": ["甲"],
+                                                         "600004": ["甲"]}}, []))
+    monkeypatch.setattr(re_ev, "_prev_lianban_states",
+                        lambda db_, dates: {d: {"available": d == "d1",
+                                                "lianban": {"600001": 3}}
+                                            for d in dates})
+    monkeypatch.setattr(re_ev, "_master_members",
+                        lambda db_, d: {"甲": ["600001"]} if d == "d1" else {})
+    monkeypatch.setattr(asn, "load_auction_board_inputs",
+                        lambda db_, date: {"canon": lambda s: s,
+                                           "boards": {"甲"},
+                                           "members_by_board": {"甲": ["600001"]},
+                                           "base_by_board": {},
+                                           "base_codes": set()})
+    monkeypatch.setattr(asn, "auction_board_readings",
+                        lambda inp, b, **kw: {"leaderSealed": True,
+                                              "cont": "full"})
+    out = re_ev.expansion_rows(db, {("d2", "600001")})
+    assert out["candidateN"] == 5
+    assert len(out["rows"]) == 5
+    rows_by = {(r["date"], r["code"]): r for r in out["rows"]}
+    r1 = rows_by[("d1", "600001")]
+    assert r1["m4"] == 4 and r1["openAtLimit"] is False
+    assert r1["outcome"] is True   # 结局随投影带出（缺键即全行不可评）
+    assert r1["leaderSealedMaster"] is True and r1["contMaster"] == "full"
+    assert r1["followState"] == "counted" and r1["followRatio"] == 1.0
+    assert r1["consumePct"] == 10.0 and r1["breakRiskLevel"] is None
+    assert r1["firstAtLimit"] is False and r1["fadePp"] == 0.5
+    assert r1["prevLianban"] == 3 and r1["prevLbAvailable"] is True
+    assert r1["trialMissing"] is False
+    # 一字（三级档判定）与低位开盘、原料缺均不入 H_E
+    assert rows_by[("d1", "600002")]["openAtLimit"] is True
+    assert rows_by[("d1", "600002")]["rankTopQ"] is True
+    assert rows_by[("d2", "600009")]["m4"] is None
+    assert rows_by[("d2", "600009")]["leaderSealedMaster"] is None
+    assert rows_by[("d2", "600009")]["prevLbAvailable"] is False
+    assert rows_by[("d2", "600010")]["openAtLimit"] is True
+    he = [r for r in out["rows"]
+          if r.get("openAtLimit") is False and r.get("m4") == 4]
+    assert [(r["date"], r["code"], r["questionSetVersion"]) for r in he] == \
+        [("d1", "600001", "vA4")]
+    assert out["unjudgeableByDateVersion"] == {"d1|vA4": 1}
+    assert out["masterUnavailableDates"] == ["d2"]
+    assert out["trialMissingN"] == 4
+    assert out["boardAttributionErrors"] == []
+
+
+def _verify_row(code, x1, outcome, m4=4, first=(None, None)):
+    return {"date": "d1", "code": code, "outcome": outcome, "m4": m4,
+            "openAtLimit": False,
+            "leaderSealedMaster": x1, "firstAtLimit": first[0],
+            "fadePp": first[1], "contMaster": None, "followState": None,
+            "followRatio": None, "absorbThin": None, "consumePct": None,
+            "residualFloatPct": None, "breakRiskLevel": None,
+            "rankTopQ": None, "prevLianban": None, "prevLbAvailable": True}
+
+
+def test_expansion_verify_all_pass_conclusion():
+    """V1 不反向 + V2 合并轴门过 + V3 合并刻度门过 → 「选定候选经扩样验证」。"""
+    he = [_verify_row(f"9{i:02d}", True, True) for i in range(10)]
+    he += [_verify_row(f"8{i:02d}", False, i < 4, first=(False, None))
+           for i in range(10)]
+    h = [_verify_row(f"7{i:02d}", None, True) for i in range(4)]   # X3 不可考，不入组
+    p = h + [_verify_row(f"6{i:02d}", False, i < 4, first=(False, None))
+             for i in range(10)]
+    p += [_verify_row(f"5{i:02d}", None, i < 1, m4=2) for i in range(10)]
+    cur_cells = {"L5": {"n": 0, "sealed": 0, "rate": None},
+                 "L4": {"n": 10, "sealed": 4, "rate": 40.0},
+                 "LOW": {"n": 10, "sealed": 1, "rate": 10.0}}
+    out = re_ev.expansion_verify("X3", h, he, p, cur_cells,
+                                 {"L5": 0, "L4": 10, "LOW": 10})
+    assert out["v1"]["status"] == "pass"
+    assert out["v1"]["testEvaluable"] == 10 and out["v1"]["ctrlEvaluable"] == 10
+    assert out["v2"]["passed"] is True
+    assert (out["v2"]["testKnownN"], out["v2"]["ctrlKnownN"]) == (10, 10)
+    assert out["v3"]["passed"] is True
+    assert out["v3"]["checks"]["bandNEvaluable"] is True
+    assert out["v3"]["bandEvaluableN"] == {"L5": 10, "L4": 24, "LOW": 10}
+    assert out["v3"]["brierRows"] == 44
+    assert out["conclusionKind"] == "verified"
+    assert out["conclusion"] == "选定候选经扩样验证"
+
+
+def test_expansion_verify_v1_reverse_and_gate_failures():
+    """V1 反向 / V2 不过 / V3 不过各自 → 「选定候选仅现窗通过、扩样未过」。"""
+    he = [_verify_row(f"9{i:02d}", True, False) for i in range(10)]
+    he += [_verify_row(f"8{i:02d}", False, True, first=(False, None))
+           for i in range(10)]
+    p = [_verify_row(f"6{i:02d}", False, i < 4, first=(False, None))
+         for i in range(10)]
+    p += [_verify_row(f"5{i:02d}", None, i < 1, m4=2) for i in range(10)]
+    cur_cells = {"L5": {"n": 0, "sealed": 0, "rate": None},
+                 "L4": {"n": 10, "sealed": 4, "rate": 40.0},
+                 "LOW": {"n": 10, "sealed": 1, "rate": 10.0}}
+    cur_n = {"L5": 0, "L4": 10, "LOW": 10}
+    out = re_ev.expansion_verify("X3", [], he, p, cur_cells, cur_n)
+    assert out["v1"]["status"] == "reverse"
+    assert out["conclusionKind"] == "not_extended"
+    # V2 不过（H_E test 可评 3 < 两组样本门槛 10）
+    he_short = [_verify_row(f"9{i:02d}", True, True) for i in range(3)]
+    out2 = re_ev.expansion_verify("X3", [], he_short, p, cur_cells, cur_n)
+    assert out2["v1"]["status"] == "unverifiable"
+    assert out2["v2"]["passed"] is False
+    assert out2["conclusionKind"] == "not_extended"
+    # V3 不过（L4 出带：合并对照行封板率 70% > 65）；V1 用 test 通过的独立行集
+    he_pass = [_verify_row(f"9{i:02d}", True, True) for i in range(10)]
+    he_pass += [_verify_row(f"8{i:02d}", False, i < 4, first=(False, None))
+                for i in range(10)]
+    p_hi = [_verify_row(f"6{i:02d}", False, True, first=(False, None))
+            for i in range(10)]
+    p_hi += [_verify_row(f"5{i:02d}", None, i < 1, m4=2) for i in range(10)]
+    out3 = re_ev.expansion_verify("X3", [], he_pass, p_hi, cur_cells, cur_n)
+    assert out3["v1"]["status"] == "pass"
+    assert out3["v3"]["passed"] is False
+    assert out3["v3"]["checks"]["L4inBand"] is False
+    assert out3["conclusionKind"] == "not_extended"
+
+
+def test_expansion_verify_v1_pending_and_no_candidate():
+    """V1 未能验证但 V2/V3 过 → 验证成立且显著标注（H_E test 可评 3 < 5，
+    轴门样本量由 H 补足）；无选定候选 → 扩样未验证、两侧门均不评。"""
+    he = [_verify_row(f"9{i:02d}", True, True) for i in range(3)]
+    he += [_verify_row(f"8{i:02d}", False, False, first=(False, None))
+           for i in range(2)]
+    h = [_verify_row(f"7{i:02d}", True, True) for i in range(10)]
+    h += [_verify_row(f"6{i:02d}", False, i < 5, first=(False, None))
+          for i in range(10)]
+    p = h + [_verify_row(f"5{i:02d}", None, i < 1, m4=2) for i in range(10)]
+    cur_cells = {"L5": {"n": 0, "sealed": 0, "rate": None},
+                 "L4": {"n": 10, "sealed": 5, "rate": 50.0},
+                 "LOW": {"n": 10, "sealed": 1, "rate": 10.0}}
+    out = re_ev.expansion_verify("X3", h, he, p, cur_cells,
+                                 {"L5": 0, "L4": 10, "LOW": 10})
+    assert out["v1"]["status"] == "unverifiable"
+    assert "test 可评 3" in (out["v1"]["reason"] or "")
+    assert out["v2"]["passed"] is True
+    assert out["v3"]["passed"] is True
+    assert out["conclusionKind"] == "verified_v1_pending"
+    assert "未能验证" in out["conclusion"]
+    nc = re_ev.expansion_verify(None, h, he, p, cur_cells, {"L5": 0, "L4": 10, "LOW": 10})
+    assert nc["selected"] is None and nc["v1"] is None and nc["v2"] is None
+    assert nc["conclusionKind"] == "no_candidate"
+
+
+def test_expansion_verify_empty_rows_no_zero_fabrication():
+    """空样本不出 0：V1 未能验证（无可评行）、V2/V3 率缺不过门，结论走未过、
+    全程不抛。"""
+    out = re_ev.expansion_verify("X3", [], [], [], None, None)
+    assert out["v1"]["status"] == "unverifiable"
+    assert out["v1"]["test"]["n"] == 0 and out["v1"]["test"]["rate"] is None
+    assert out["v2"]["passed"] is False and out["v2"]["testRate"] is None
+    assert out["v3"]["passed"] is False
+    assert out["v3"]["bandEvaluableN"] == {"L5": 0, "L4": 0, "LOW": 0}
+    assert out["conclusionKind"] == "not_extended"
+
+
+def test_expansion_verify_v3_uses_current_window_low_cell():
+    """V3 的 LOW 格沿用现窗（cur_cells）：H_E 只升 L5/L4，LOW 读数与可评数取
+    现窗口径，不受扩样行影响。"""
+    he = [_verify_row(f"9{i:02d}", True, True) for i in range(10)]
+    he += [_verify_row(f"8{i:02d}", False, False, first=(False, None))
+           for i in range(10)]
+    cur_low = {"n": 373, "sealed": 28, "rate": 7.5}
+    cur_cells = {"L5": {"n": 0, "sealed": 0, "rate": None},
+                 "L4": {"n": 67, "sealed": 31, "rate": 46.3},
+                 "LOW": cur_low}
+    out = re_ev.expansion_verify("X3", [], he, [], cur_cells,
+                                 {"L5": 0, "L4": 67, "LOW": 373})
+    assert out["v3"]["LOW"] == 7.5
+    assert out["v3"]["bandEvaluableN"]["LOW"] == 0   # P 无可判档行 → LOW 可评 0
+
+
+def test_leader_expansion_wraps_failures_and_discloses(monkeypatch):
+    """装配失败结构化披露不抛；正常路径出样本计数、逐日表、版本分布与十一轴
+    分桶披露（含 C* 标记）。"""
+    from backend.operations.diagnose_auction_anchor_reestimate import cell
+
+    def boom(db, exclude_keys):
+        raise RuntimeError("原料读失败")
+
+    monkeypatch.setattr(re_ev, "expansion_rows", boom)
+    out = re_ev.leader_expansion(object(), [], [], "X3", None, None)
+    assert "扩样装配失败" in (out.get("reason") or "")
+
+    he = [_verify_row(f"9{i:02d}", True, True) for i in range(6)]
+    he[0]["questionSetVersion"] = "vA4"
+    he[1]["trialMissing"] = True
+    for r in he[1:]:
+        r["questionSetVersion"] = "vA6"
+    monkeypatch.setattr(re_ev, "expansion_rows",
+                        lambda db, exclude_keys: {
+                            "rows": he + [_verify_row("600099", None, True, m4=None)],
+                            "candidateN": 7,
+                            "boardAttributionErrors": [],
+                            "masterUnavailableDates": ["d0"],
+                            "unjudgeableByDateVersion": {"d0|vA3": 1},
+                            "trialMissingN": 0})
+    cells = {"L5": {"n": 0, "sealed": 0, "rate": None},
+             "L4": {"n": 1, "sealed": 1, "rate": 100.0},
+             "LOW": {"n": 1, "sealed": 0, "rate": 0.0}}
+    band_n = {"L5": 0, "L4": 1, "LOW": 1}
+    out2 = re_ev.leader_expansion(object(), [], [], "X3", cells, band_n)
+    assert out2["sample"]["candidateN"] == 7
+    assert out2["sample"]["heRows"] == 6 and out2["sample"]["heEvaluable"] == 6
+    assert out2["sample"]["heTrialMissing"] == 1
+    assert out2["sample"]["unjudgeableN"] == 1
+    # 可买低位扩样行：不在现窗 P 内 → lowUnknown；同一行在 P 内 → lowInWindow
+    assert out2["sample"]["openKinds"]["lowUnknown"] == 1
+    assert out2["sample"]["openKinds"]["lowInWindow"] == 0
+    out3 = re_ev.leader_expansion(object(), [],
+                                  [{"date": "d1", "code": "600099", "m4": 3,
+                                    "outcome": True}], "X3", cells, band_n)
+    assert out3["sample"]["openKinds"]["lowUnknown"] == 0
+    assert out3["sample"]["openKinds"]["lowInWindow"] == 1
+    assert out2["byDate"][0]["date"] == "d1"
+    assert out2["byDate"][0]["selTest"]["n"] == 6
+    assert out2["byVersion"] == {"vA4": {"rows": 1, "evaluableN": 1},
+                                 "vA6": {"rows": 5, "evaluableN": 5}}
+    assert set(out2["axisDisclosure"]) == {ax["code"] for ax in BUYABLE_AXES}
+    assert out2["axisDisclosure"]["X1"]["test"]["n"] == 6
+    assert cell([he[0]])["n"] == 1
+    assert out2["masterUnavailableDates"] == ["d0"]
+    assert out2["conclusionKind"] in ("verified", "not_extended",
+                                      "verified_v1_pending")
+
+
+def test_render_report_section8_without_data():
+    """报告 ⑧ 节在龙头链无数据 / 扩样失败时不出 0、不抛。"""
+    out = {"follow": [], "auction": [], "sealed": [],
+           "leader": {"reason": "无已结算龙头档（outcomeSealedToday 全缺）"},
+           "candidates": {}, "boardDay": {}}
+    text = re_ev.render_report(out)
+    assert "⑧ 历史扩样验证" in text
+    assert "不可算：无已结算龙头档（outcomeSealedToday 全缺）" in text
+    out2 = {"follow": [], "auction": [], "sealed": [],
+            "leader": {"buyableAxes": {"axes": [dict(ax) for ax in BUYABLE_AXES],
+                                       "overall": {"anyPassed": True,
+                                                   "axes": ["X3"],
+                                                   "selected": "X3"}},
+                       "expansion": {"reason": "扩样装配失败 RuntimeError: x"}},
+            "candidates": {}, "boardDay": {}}
+    text2 = re_ev.render_report(out2)
+    assert "不可算：扩样装配失败" in text2
+
+
+def test_render_report_section8_with_minimal_expansion():
+    """报告 ⑧ 节在空扩样数据（0 行）下渲染不抛、逐日/版本/轴表为空壳、
+    结论按未过映射渲染。"""
+    exp = {"selected": "X3",
+           "v1": {"selected": "X3", "status": "unverifiable",
+                  "reason": "test 可评 0 < 5",
+                  "test": {"n": 0, "sealed": 0, "rate": None},
+                  "ctrl": {"n": 0, "sealed": 0, "rate": None},
+                  "testEvaluable": 0, "ctrlEvaluable": 0,
+                  "minTestEvaluable": re_ev.V1_MIN_TEST_EVALUABLE},
+           "v2": {"passed": False, "testN": 0, "ctrlN": 0, "testRate": None,
+                  "ctrlRate": None, "gapPp": None, "sameDays": 0,
+                  "oppositeDays": 0, "evaluableDays": 0},
+           "v3": {"passed": False, "L5": None, "L4": None, "LOW": None,
+                  "checks": {"L5geMin": False, "L4inBand": False,
+                             "LOWltMax": False, "brierNotWorse": False,
+                             "bandNEvaluable": False},
+                  "bandEvaluableN": {"L5": 0, "L4": 0, "LOW": 0},
+                  "brierM4": None, "brierM5": None, "brierRows": 0},
+           "conclusion": "选定候选仅现窗通过、扩样未过",
+           "conclusionKind": "not_extended",
+           "sample": {"candidateN": 0, "heRows": 0, "heEvaluable": 0,
+                      "trialMissingN": 0, "heTrialMissing": 0, "unjudgeableN": 0,
+                      "unjudgeableByDateVersion": {},
+                      "openKinds": {"yizi": 0, "openUnknown": 0, "lowInWindow": 0,
+                                    "lowUnknown": 0},
+                      "candidateNByVersion": {}},
+           "byDate": [], "byVersion": {},
+           "axisDisclosure": {ax["code"]: {"name": ax["name"],
+                                           "test": {"n": 0, "sealed": 0,
+                                                    "rate": None},
+                                           "ctrl": {"n": 0, "sealed": 0,
+                                                    "rate": None},
+                                           "unknownN": 0}
+                              for ax in BUYABLE_AXES},
+           "masterUnavailableDates": [], "boardAttributionErrors": []}
+    out = {"follow": [], "auction": [], "sealed": [],
+           "leader": {"buyableAxes": {"axes": [dict(ax) for ax in BUYABLE_AXES],
+                                      "overall": {"anyPassed": True,
+                                                  "axes": ["X3"],
+                                                  "selected": "X3"}},
+                      "expansion": exp},
+           "candidates": {}, "boardDay": {}}
+    text = re_ev.render_report(out)
+    assert "⑧ 历史扩样验证" in text
+    assert "验证标准（先于计算写定" in text
+    assert "H_E 0 行（结局可评 0）" in text
+    assert "可买低位现窗行 0" in text and "可买低位扩样行 0" in text
+    assert "H_E 中试盘行缺席" not in text
+    assert "总判定：选定候选仅现窗通过、扩样未过" in text
+    assert "其余候选轴在 H_E 上的分桶" in text
+    # H_E 含试盘行缺席行时披露该行（承接/封单读数与首帧不可考）
+    exp["sample"]["heTrialMissing"] = 1
+    text2 = re_ev.render_report(out)
+    assert "H_E 中试盘行缺席 1 行" in text2
