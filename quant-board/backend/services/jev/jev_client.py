@@ -207,19 +207,30 @@ def parse_jev_response(envelope: dict, latency_ms: int,
     inner = result.get("result")
     inner = inner if isinstance(inner, dict) else {}
     state = result.get("state")
+    # usage 未知 ≠ 零 usage：网关侧成功（模型已执行）但结果体无 usage 键（CF 通道
+    # 原样透传的 envelope 缺该键；官方直连适配层恒写 usage 键）→ 计费与否不可考，
+    # 打 usageUnknown 标记供调用方跳过重投，不把未知当 0
+    usage_unknown = bool(envelope.get("success")) and "usage" not in inner
     if state != "Completed" or not inner.get("answers"):
         errs = envelope.get("errors") or []
-        return {"ok": False, "errorCode": "http_error" if errs else "not_completed",
-                "errorDetail": str(errs)[:300] if errs else f"state={state}", "latencyMs": latency_ms}
+        out = {"ok": False, "errorCode": "http_error" if errs else "not_completed",
+               "errorDetail": str(errs)[:300] if errs else f"state={state}",
+               "latencyMs": latency_ms}
+        if usage_unknown:
+            out["usageUnknown"] = True
+        return out
     answers = inner["answers"]
     # 畸形响应：answers 非 dict（list）或 dict 值非 dict（str/None/list）→ degraded
     # malformed_answers（原始 answers 随档落库审计），不崩不静默；与 score 非数/
     # legend 缺失守卫同构。
     if not isinstance(answers, dict):
-        return {"ok": False, "errorCode": "malformed_answers",
-                "errorDetail": f"answers type={type(answers).__name__}",
-                "model": inner.get("model"), "answers": answers, "scores": {},
-                "usage": inner.get("usage") or {}, "latencyMs": latency_ms}
+        out = {"ok": False, "errorCode": "malformed_answers",
+               "errorDetail": f"answers type={type(answers).__name__}",
+               "model": inner.get("model"), "answers": answers, "scores": {},
+               "usage": inner.get("usage") or {}, "latencyMs": latency_ms}
+        if usage_unknown:
+            out["usageUnknown"] = True
+        return out
     bad_keys = sorted(k for k, v in answers.items() if not isinstance(v, dict))
     scores: dict[str, float] = {}
     for k, a in answers.items():
@@ -235,6 +246,8 @@ def parse_jev_response(envelope: dict, latency_ms: int,
         scores[k] = round(score / denom * 100, 1)
     base = {"model": inner.get("model"), "answers": answers, "scores": scores,
             "usage": inner.get("usage") or {}, "latencyMs": latency_ms}
+    if usage_unknown:
+        base["usageUnknown"] = True
     missing = sorted(set(expected_keys or ()) - {str(k) for k in answers})
     if missing or bad_keys:
         detail = (f"missing answers: {','.join(missing)}" if missing else "")

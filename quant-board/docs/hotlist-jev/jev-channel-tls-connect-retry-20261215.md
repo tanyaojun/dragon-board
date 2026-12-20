@@ -52,7 +52,7 @@ Cloudflare 前置域名」这一跳；节点内部（入口→出口→CF）哪�
 | 缺口 | 修复 | 位置 |
 | --- | --- | --- |
 | ① 每档重试窗（2/5/15/30s 共 52s）短于故障窗；握手失败虽零成本却每次都要等下一个退避档 | **握手期 EOF 档内重连**：`URLError(SSLEOFError)` 判为建连失败（`_is_connect_eof`），至多 `JEV_CONNECT_TRIES=4` 次建连、间隔 `JEV_CONNECT_RETRY_DELAY=0.5s`，不占退避档次数；读响应阶段异常（`RemoteDisconnected`/超时/读期 EOF）与其它建连异常**不重连**（请求可能已发出，重发裁决仍归 `_with_retry`）。CF 网关通道同语义 | `backend/services/jev/jev_client.py`（`_open_with_connect_retry`，两条通道共用） |
-| ② 调度门控：`run()` 返回的 `ok` 是**成功档数**，调度按 `bool(ok)` 记终态 → 部分 degraded、乃至中止后已有成功档，当晚都不重试 | 结果透出 `degradedZeroUsage` / `aborted` / `remaining`；终态判据改 `_theme_leader_run_satisfied`（子进程成功 ∧ 未中止 ∧ 无零 usage degraded 档）；未收口按既有 3 次/≥10 分钟限次重试，非强制重跑只重投零 usage 的 degraded 档与未投喂档；有 usage 的 degraded 档不当晚重投，仍归次晨龙虎榜补齐链。决策逻辑抽到 `_theme_leader_slot_tick` | `theme_leader_label.py` / `operations/schedule.py` / `snapshot_collector/scheduler.py` |
+| ② 调度门控：`run()` 返回的 `ok` 是**成功档数**，调度按 `bool(ok)` 记终态 → 部分 degraded、乃至中止后已有成功档，当晚都不重试 | 结果透出 `degradedZeroUsage` / `aborted` / `remaining`；终态判据改 `_theme_leader_run_satisfied`（子进程成功 ∧ 未中止 ∧ 无零 usage degraded 档）；未收口按既有 3 次/≥10 分钟限次重试，非强制重跑只重投零 usage 的 degraded 档与未投喂档；有 usage 与 usage 未知（CF 通道成功 envelope 缺 usage，`usageUnknown`）的 degraded 档不当晚重投（防二次计费），仍归次晨龙虎榜补齐链。决策逻辑抽到 `_theme_leader_slot_tick` | `theme_leader_label.py` / `operations/schedule.py` / `snapshot_collector/scheduler.py` |
 
 两项互补：① 消掉故障窗之外的零散握手失败；② 跨过分钟级故障窗（重试间隔 10 分钟）。
 更长 outage 仍由「连续 2 次零 usage 中止」+ 龙虎榜补齐链 + fail-visible degraded 档兜底。

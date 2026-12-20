@@ -350,6 +350,36 @@ def test_rerun_refeeds_only_zero_usage_degraded(env, monkeypatch, capsys):
     assert "另有 1 档有 usage 的 degraded 不重投，归次晨龙虎榜补齐链" in capsys.readouterr().out
 
 
+def test_usage_unknown_degraded_not_refed_and_disclosed(env, monkeypatch, capsys):
+    """usage 未知 ≠ 零 usage：通道成功但 envelope 缺 usage 的 degraded 档
+    （已计费与否不可考）记 usageUnknown 且不写数值 usage；非强制重跑不重投
+    （usageUnknown 单列 skippedUsageUnknown，不并入 skippedUsedDegraded），
+    收口打印如实带出；不进零 usage 通道重试门控计数。"""
+    import itertools
+    _calls, db = env
+    unknown_usage_degraded = {"success": True, "result": {"state": "Completed", "result": {
+        "model": "jev-test",
+        "answers": {k: v for k, v in ENVELOPE["result"]["result"]["answers"].items()
+                    if k in L.SECTOR_QUESTIONS}}}}
+    seq = itertools.chain(
+        [(ENVELOPE, 12), (ENVELOPE, 12), (ENVELOPE, 12), (unknown_usage_degraded, 5)])
+    monkeypatch.setattr(L, "_dispatch_jev", lambda n, q: next(seq))
+    out1 = L.run("2026-10-19", confirm_budget=True)
+    assert out1["ok"] == 3 and out1["degraded"] == 1
+    assert out1["usageUnknown"] == 1 and out1["degradedZeroUsage"] == 0
+    doc = db[L.COLLECTION].docs["2026-10-19:603188"]
+    assert doc["usageUnknown"] is True and doc["usage"] is None
+    assert doc["status"] == "degraded"
+    # 第二次（非 force）：usage 未知档不重投（防二次计费），整日收口零调用
+    out2 = L.run("2026-10-19", confirm_budget=True)
+    assert out2["labeled"] == 0
+    assert out2["skippedUsageUnknown"] == 1 and out2["skippedUsedDegraded"] == 0
+    printed = capsys.readouterr().out
+    assert "另有 1 档 usage 未知不重投" in printed
+    # 档未被重写（computedAt 不变）
+    assert db[L.COLLECTION].docs["2026-10-19:603188"]["usageUnknown"] is True
+
+
 def test_master_mode_writes_sector_master_tuple(env, monkeypatch):
     """master 模式打标档四元组：membershipBasis=label_group + masterVersion +
     sectorId + boardSystem；档名未解析在该档自身记 unresolvedNames、sectorId=None；

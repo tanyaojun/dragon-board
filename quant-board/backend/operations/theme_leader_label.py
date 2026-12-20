@@ -1523,6 +1523,9 @@ def _label_one(db, col, date: str, built: dict,
     narrative = built["narrative"]
     env, ms = _dispatch_jev(narrative, questions)
     parsed = parse_jev_response(env, ms, expected_keys=set(questions))
+    # usage 未知 ≠ 零 usage：通道成功但 envelope 缺 usage（已计费与否不可考），
+    # 档记 usageUnknown 且不写数值 usage，不并入零 usage 重投面（防二次计费）
+    usage_unknown = bool(parsed.get("usageUnknown"))
     raw_answers = parsed.get("answers")
     # 畸形响应守卫（与 auction 链同合同）：answers 非 dict（list/None）或 dict 值非
     # dict → 过滤后供下游 .get 提取，原始值存 modelAnswers 审计。
@@ -1658,7 +1661,9 @@ def _label_one(db, col, date: str, built: dict,
         "leaderReboundPopularity": ((answers.get(REBOUND_QUESTION) or {}).get("choice")
                                     if doc_kind == DOC_KIND_LEADER else None),
         "status": "ok" if parsed["ok"] else "degraded",
-        "model": parsed.get("model"), "usage": parsed.get("usage"), "latencyMs": ms,
+        "model": parsed.get("model"),
+        "usage": None if usage_unknown else parsed.get("usage"),
+        "latencyMs": ms,
         "errorCode": parsed.get("errorCode"), "errorDetail": parsed.get("errorDetail"),
         "responseRaw": None if parsed["ok"] else env,
         "computedAt": time.strftime("%Y-%m-%dT%H:%M:%S")
@@ -1680,9 +1685,11 @@ def _label_one(db, col, date: str, built: dict,
                                        and old.get("auditFlag") not in (
                                            "missing_reason", "deviation_from_anchor")):
             doc[k] = v   # 结局/复盘标记是事实性字段，重跑重建必须原样带走（v12 两案标记防抹）
+    if usage_unknown:
+        doc["usageUnknown"] = True
     col.replace_one({"_id": doc["_id"]}, doc, upsert=True)
     from backend.analysis.hotlist.jev_driver_ammo import _usage_tokens
-    return bool(parsed["ok"]), _usage_tokens(parsed.get("usage"))
+    return bool(parsed["ok"]), _usage_tokens(parsed.get("usage")), usage_unknown
 
 
 def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
@@ -1754,14 +1761,20 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                    if d.get("docKind") == DOC_KIND_SECTOR and d.get("board")}
     n_ok_leaders, n_ok_sector_docs = len(done), len(done_boards)
     # 非 force 重跑的重投面 = 未投喂档 + 零 usage 的 degraded 档（请求未送达的纯传输失败）；
-    # 有 usage 的 degraded 档已计费，不当晚重投——并入跳过集合，归次晨龙虎榜补齐链
+    # 有 usage 的 degraded 档已计费、usage 未知档计费与否不可考，均不当晚重投——
+    # 并入跳过集合，归次晨龙虎榜补齐链（usage 未知单列披露，不并入有 usage 计数）
     skipped_used_degraded = 0
+    skipped_usage_unknown = 0
     if not force:
         for d in col.find({"tradingDate": date, "status": "degraded"},
-                          {"code": 1, "board": 1, "docKind": 1, "usage": 1}):
-            if _usage_tokens(d.get("usage")) <= 0:
+                          {"code": 1, "board": 1, "docKind": 1, "usage": 1,
+                           "usageUnknown": 1}):
+            if d.get("usageUnknown"):
+                skipped_usage_unknown += 1
+            elif _usage_tokens(d.get("usage")) <= 0:
                 continue
-            skipped_used_degraded += 1
+            else:
+                skipped_used_degraded += 1
             if d.get("docKind") == DOC_KIND_SECTOR and d.get("board"):
                 done_boards.add(str(d["board"]))
             elif d.get("code"):
@@ -2018,6 +2031,7 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             "excludedNotTheme": len(excluded), "excludedBoards": excluded_boards,
             "alreadyLabeled": len(already),
             "skippedUsedDegraded": skipped_used_degraded,
+            "skippedUsageUnknown": skipped_usage_unknown,
             "questionSetVersion": QUESTION_SET_VERSION_THEME_LEADER,
             "questionSetHash": QUESTION_SET_HASH_THEME_LEADER,
             "baselineMeta": baseline_meta,
@@ -2041,8 +2055,11 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         used_degraded_note = (
             f"；另有 {skipped_used_degraded} 档有 usage 的 degraded 不重投，归次晨龙虎榜补齐链"
             if skipped_used_degraded else "")
+        usage_unknown_note = (
+            f"；另有 {skipped_usage_unknown} 档 usage 未知不重投（防二次计费）"
+            if skipped_usage_unknown else "")
         print(f"{date} 无需投喂（{n_ok_leaders} 只龙头 + {n_ok_sector_docs} 板块 doc "
-              f"已 status=ok，幂等跳过）{used_degraded_note}")
+              f"已 status=ok，幂等跳过）{used_degraded_note}{usage_unknown_note}")
         return {**plan, "labeled": 0, "reconcile": rec}
     if not confirm_budget:
         raise SystemExit(
@@ -2050,7 +2067,7 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
             f"（{date}；{len(todo)} 龙头 doc + {len(sector_todo_boards)} 板块 doc，v12 拆题包络），"
             f"估算 ≤{tokens} tokens（叙事 {plan['charsTotal']} 字，上界口径）。"
             f"确认预算请加 --confirm-budget；先看文本用 --dry-run。")
-    n_ok = n_used = n_degraded_zero_usage = transport_fails = 0
+    n_ok = n_used = n_degraded_zero_usage = n_usage_unknown = transport_fails = 0
     for i, b in enumerate(built_all, 1):
         if b["docKind"] == DOC_KIND_LEADER:
             # v17：标注前先剔除构建期预载注入的判定行、再按本轮缓存重注（review m1：
@@ -2067,11 +2084,13 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
                 b["estimatedTokens"] = estimate_tokens(b["chars"])
             b["sectorJudgmentState"] = _resolve_sector_judgment_state(
                 col, date, rb, b["narrative"])
-        ok, used = _label_one(db, col, date, b, baseline_meta,
-                              sample_origin=sample_origin)
+        ok, used, usage_unknown = _label_one(db, col, date, b, baseline_meta,
+                                             sample_origin=sample_origin)
         n_ok += 1 if ok else 0
         n_used += used
-        n_degraded_zero_usage += 1 if (not ok and used == 0) else 0
+        n_usage_unknown += 1 if usage_unknown else 0
+        # 零 usage 口径只计「可证零」：usage 未知档不进通道重试门控计数（未证未送达）
+        n_degraded_zero_usage += 1 if (not ok and used == 0 and not usage_unknown) else 0
         if b["docKind"] == DOC_KIND_SECTOR:
             sb = str(b["rows"][0]["board"])
             if ok:
@@ -2087,16 +2106,20 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
         else:
             head = f"{b['row']['board']}/{b['row']['name']}"
         print(f"[{i}/{len(built_all)}] {date} {head}"
-              f"({'ok' if ok else 'degraded'}) used={used}")
+              f"({'ok' if ok else 'degraded'}) "
+              f"used={'unknown' if usage_unknown else used}")
         # 通道不可达快速中止（2026-10-20 实测：本地代理 127.0.0.1:7890 挂掉 → typesafe 通道
         # 全量 WinError 10061，继续跑只是空转；零 token 消耗但会白跑 + 掩盖故障形状）。
-        # 只对「失败且零 usage」的连续两次断——单次抖动仍照旧重试，不误杀。
-        transport_fails = transport_fails + 1 if (not ok and used == 0) else 0
+        # 只对「失败且零 usage」的连续两次断——单次抖动仍照旧重试，不误杀；
+        # usage 未知档不进该计数（计费与否不可考 ≠ 证实的未送达）
+        transport_fails = (transport_fails + 1
+                           if (not ok and used == 0 and not usage_unknown) else 0)
         if transport_fails >= _TRANSPORT_FAIL_ABORT:
             rec = reconcile_superseded_leaders(db, date, rows_full)
             return {**plan, "labeled": i, "ok": n_ok, "degraded": i - n_ok,
                     "tokensUsed": n_used, "aborted": "channel_unreachable",
                     "degradedZeroUsage": n_degraded_zero_usage,
+                    "usageUnknown": n_usage_unknown,
                     "reconcile": rec,
                     "remaining": len(built_all) - i,
                     "error": {"code": "jev_channel_unreachable",
@@ -2106,10 +2129,11 @@ def run(date: str, *, dry_run: bool = False, confirm_budget: bool = False,
     rec = reconcile_superseded_leaders(db, date, rows_full)
     # degradedZeroUsage：零 usage 的 degraded 档数（请求未送达的纯传输失败）——调度侧据此判定
     # 当日是否收口、是否限次重试补齐；非强制重跑只重投零 usage 的 degraded 档与未投喂档，
-    # 有 usage 的 degraded 档不当晚重投（已计费），归次晨龙虎榜补齐链
+    # 有 usage 与 usage 未知的 degraded 档不当晚重投（已计费/计费不可考），归次晨龙虎榜补齐链
     return {**plan, "labeled": len(built_all), "ok": n_ok,
             "degraded": len(built_all) - n_ok, "tokensUsed": n_used,
-            "degradedZeroUsage": n_degraded_zero_usage, "reconcile": rec}
+            "degradedZeroUsage": n_degraded_zero_usage,
+            "usageUnknown": n_usage_unknown, "reconcile": rec}
 
 
 def main() -> None:

@@ -187,3 +187,39 @@ def test_http_error_passes_through_without_reconnect(monkeypatch, _no_real_sleep
     assert envelope == {"success": False, "errors": [{"message": "Unauthorized"}]}
     assert len(calls) == len(jev_client.JEV_RETRY_DELAYS) + 1
     assert _no_real_sleep == list(jev_client.JEV_RETRY_DELAYS)
+
+
+# ── usage 未知 ≠ 零 usage（CF 通道成功 envelope 缺 usage）─────────────────────
+
+def test_cf_completed_without_usage_marks_usage_unknown():
+    """CF 通道网关成功（success=true）但结果体无 usage 键：计费与否不可考 →
+    解析结果打 usageUnknown，不当 0；answers 在场与缺题（degraded）两条路径同标记。"""
+    ok_no_usage = {"success": True, "result": {"state": "Completed", "result": {
+        "model": "jev", "answers": {"q": {"type": "choice", "choice": "start"}}}}}
+    parsed = jev_client.parse_jev_response(dict(ok_no_usage), 10)
+    assert parsed["ok"] is True and parsed["usageUnknown"] is True
+    partial = {"success": True, "result": {"state": "Completed", "result": {
+        "model": "jev", "answers": {}}}}
+    parsed_bad = jev_client.parse_jev_response(dict(partial), 10)
+    assert parsed_bad["ok"] is False and parsed_bad["usageUnknown"] is True
+    not_completed = {"success": True, "result": {"state": "Running", "result": {}}}
+    parsed_run = jev_client.parse_jev_response(dict(not_completed), 10)
+    assert parsed_run["ok"] is False and parsed_run["usageUnknown"] is True
+
+
+def test_envelope_with_usage_key_not_marked_unknown():
+    """usage 键在场（含官方直连适配层恒写的 usage: {}）不标未知：typesafe 主通道
+    与既有 CF 成功响应行为不变；网关失败 envelope（success=false）不标未知。"""
+    ok = {"success": True, "result": {"state": "Completed", "result": {
+        "model": "jev", "answers": {"q": {"type": "choice", "choice": "start"}},
+        "usage": {}}}}
+    parsed = jev_client.parse_jev_response(dict(ok), 10)
+    assert parsed["ok"] is True and "usageUnknown" not in parsed
+    typesafe_flat_none = jev_client._typesafe_to_envelope(
+        {"model": "jev", "answers": {"q": {"type": "choice", "choice": "start"}},
+         "usage": None})
+    parsed_ts = jev_client.parse_jev_response(typesafe_flat_none, 10)
+    assert parsed_ts["ok"] is True and "usageUnknown" not in parsed_ts
+    fail = {"success": False, "errors": [{"message": "boom"}]}
+    parsed_fail = jev_client.parse_jev_response(dict(fail), 10)
+    assert parsed_fail["ok"] is False and "usageUnknown" not in parsed_fail

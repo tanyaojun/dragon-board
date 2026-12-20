@@ -162,9 +162,10 @@
 
 **与驱动链分集合存放**：题集/判据代际不同，混读会掩盖代际漂移。
 
-**幂等**：同日同 code `status=ok` 与有 usage 的 degraded 档跳过；零 usage 的 degraded 档与
-未投喂档在非强制重跑时重投（已计费的档不当晚重投，归次晨龙虎榜补齐链）；`--force`
-全量重投（口径代际回放）。收口判据与重投面见 §10.2。
+**幂等**：同日同 code `status=ok`、有 usage 的 degraded 档与 usage 未知（CF 通道成功但
+envelope 缺 usage，计费与否不可考，档记 `usageUnknown`）的 degraded 档跳过；零 usage 的
+degraded 档与未投喂档在非强制重跑时重投（已计费/计费不可考的档不当晚重投，归次晨龙虎榜
+补齐链）；`--force` 全量重投（口径代际回放）。收口判据与重投面见 §10.2。
 
 ### 4.3 成本与替代效应（关键）
 
@@ -478,11 +479,11 @@ cd quant-board
 | 项 | 落地 |
 | --- | --- |
 | 时点 | 8001 loop **17:30**（2026-10-20 挂链 16:20；2026-10-30 用户裁决改 17:30：晚于龙虎榜榜生成 ≈17:00，当日龙虎榜事实行当日可得；仍晚于 16:10 催化正文刷新 + 15:35 收盘名单）；开关 `THEME_LEADER_LABEL_ENABLED`（默认开） |
-| 门控 | 非抛错日历（bridge 宕机不丢一天）→ 子进程自身幂等（同日同股 `status=ok` 与有 usage 的 degraded 档跳过） |
+| 门控 | 非抛错日历（bridge 宕机不丢一天）→ 子进程自身幂等（同日同股 `status=ok`、有 usage 与 usage 未知（`usageUnknown`）的 degraded 档跳过） |
 | 结局回填 | 同一步调用 `scripts/theme_leader_pilot_eval.py --date <上一交易日> --write-outcome`（零 token）——pilot 不能只攒标签不攒结局 |
 | 预算语义 | 属**预登记日包络**下的常态挂链（用户批准），故带 `--confirm-budget`；包络外路径仍须人工批准 |
 | 可见性 | `/api/health` → `snapshotCollector.themeLeader` |
-| 失败重试 | 同日最多 **3 次**、间隔 ≥10 分钟（`_THEME_LEADER_MAX_ATTEMPTS`/`_THEME_LEADER_RETRY_AFTER`）：一次通道抖动不得吃掉整天的 pilot 样本（8001 重启撞上代理不可用是实测场景）。**收口判据** `_theme_leader_run_satisfied`（子进程成功 ∧ 未中止 ∧ 无零 usage 的 degraded 档）：首跑后仍有零 usage 的 degraded 档、或 `channel_unreachable` 中止留有未投喂档，同样不记终态——子进程幂等，非强制重跑只重投零 usage 的 degraded 档与未投喂档；有 usage 的 degraded 档不当晚重投，归次晨龙虎榜补齐链（2026-12-15，[jev-channel-tls-connect-retry-20261215.md](jev-channel-tls-connect-retry-20261215.md)） |
+| 失败重试 | 同日最多 **3 次**、间隔 ≥10 分钟（`_THEME_LEADER_MAX_ATTEMPTS`/`_THEME_LEADER_RETRY_AFTER`）：一次通道抖动不得吃掉整天的 pilot 样本（8001 重启撞上代理不可用是实测场景）。**收口判据** `_theme_leader_run_satisfied`（子进程成功 ∧ 未中止 ∧ 无零 usage 的 degraded 档）：首跑后仍有零 usage 的 degraded 档、或 `channel_unreachable` 中止留有未投喂档，同样不记终态——子进程幂等，非强制重跑只重投零 usage 的 degraded 档与未投喂档；有 usage 与 usage 未知的 degraded 档不当晚重投（已计费/计费不可考，防二次计费），归次晨龙虎榜补齐链（2026-12-15，[jev-channel-tls-connect-retry-20261215.md](jev-channel-tls-connect-retry-20261215.md)） |
 
 ### 10.3 pilot 台账（逐日累积，20 交易日=首评门槛）
 
@@ -502,8 +503,8 @@ cd quant-board
 - 2026-12-15 补洞：`run()` 结果的 `ok` 是**成功档数**，调度侧原按 `bool(ok)` 记终态 →
   部分 degraded、乃至中止后已有成功档，当晚都不重试。现以 `_theme_leader_run_satisfied`
   （子进程成功 ∧ 未中止 ∧ 无零 usage degraded 档）为终态判据，结果透出 `degradedZeroUsage`/
-  `aborted`/`remaining`，非强制重跑只重投零 usage 的 degraded 档与未投喂档（有 usage 的
-  degraded 档不当晚重投，归次晨龙虎榜补齐链），决策逻辑抽到 `_theme_leader_slot_tick`；另一类故障窗
+  `aborted`/`remaining`，非强制重跑只重投零 usage 的 degraded 档与未投喂档（有 usage 与
+  usage 未知（CF 通道成功 envelope 缺 usage）的 degraded 档不当晚重投，防二次计费，归次晨龙虎榜补齐链），决策逻辑抽到 `_theme_leader_slot_tick`；另一类故障窗
   （代理出口去往 Cloudflare 的 TLS 握手中断）的取证见
   [jev-channel-tls-connect-retry-20261215.md](jev-channel-tls-connect-retry-20261215.md)。
 
