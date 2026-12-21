@@ -613,5 +613,14 @@ v3 + 审计 `2026-09-30-emotion-score-audit.md` + 校准 `2026-09-30-emotion-sco
   影响）；节点取值冲突记不可判（`evidence.node=None`，不择一），并以文档级 `sourceNames` 与
   `evidence.sourceNodes` 披露组内名字与逐名节点值；`summary.migrated` 每键每日只计一次。主数据注册表读失败时
   不阻断落档（续态键退名字等值、`sectorId` 为 null，文档带 `masterRegistryError`）。
+- 家数口径（2026-12-21 用户裁决）：板块节点家数列与家数判据输入改回**韭研分组口径**
+  （对齐涨停复盘分组；当日实证：网络安全分组封板 25 只 vs 产业树实体成员∩封板 7 只，
+  树外 18 只多为新爆发股；算力/大消费反向偏高）。实体成员口径保留为龙头/梯队/
+  晋级/昨日统计判据输入，节点行带 `masterMemberN`（实体∩封板数）与 `boardNBasis`
+  并排透出，两口径不一致时行注记说明；未解析行无实体口径可分叉，
+  `masterMemberN`=分组封板数（与 boardN 恒等）；relayStructure.mainline.sustain
+  桶键仍实体口径（龙头/梯队判据侧）；板数桶语料（combo_key/baselineBucket）
+  历史档为实体口径、新档为分组口径，同 countSeries 混杂口径如实保留不回填；
+  不回填历史档（countSeries 混杂口径如实保留）。
 - 测试纪律：断言 legacy 行为的测试必须显式钉 `master_mode=False`——本机 `.env.local` 可把缺省切到
   master，不钉会随环境红绿不一。

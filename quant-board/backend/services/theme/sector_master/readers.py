@@ -5,7 +5,8 @@
 按主数据全成员计读数，未解析原名按分组原成员计并标 unresolved）；封板/触板/
 连板高度与龙一择序沿用既有单源（sealed_and_info / jiuyan_streak_map /
 rank_board_stocks / space 分轨），只替换「板块名 → 成员」这一层原料。计数在
-成员全宇宙上进行——一股属多个实体时各实体各计一次。
+成员全宇宙上进行——一股属多个实体时各实体各计一次；家数列（boardN）例外：
+韭研分组口径，实体全成员仅用于龙头/梯队/昨日统计（行带 masterMemberN 对照）。
 """
 from __future__ import annotations
 
@@ -84,12 +85,20 @@ def day_leader_rows_master(db: Any, date: str,
     resolved: dict[str, str] = {}   # sid → 标准名（行集实体，保持分组出现序）
     unresolved_groups: list[str] = []
     group_fields: dict[str, dict] = {}
+    # 韭研分组口径封板码集（节点家数列口径）：键与行集对齐——
+    # resolved=sectorId，unresolved=原分组名；同实体异名分组 set 累加防双计。
+    group_sealed: dict[str, set[str]] = {}
     for field in doc.get("fields") or []:
         bname = str(field.get("name") or "").strip()
         if not bname or bname in group_fields:
             continue
         group_fields[bname] = field
         sid = resolver.resolve_sector(bname, db)
+        gkey = sid["sectorId"] if sid else bname
+        group_sealed.setdefault(gkey, set()).update(
+            str(st.get("code") or "")[-6:]
+            for st in field.get("stocks") or []
+            if st.get("code") and str(st.get("code"))[-6:] in sealed)
         if sid is None:
             unresolved_groups.append(bname)
         else:
@@ -194,6 +203,16 @@ def day_leader_rows_master(db: Any, date: str,
         else:
             leaders_iter = [(None, rank_board_stocks(stocks)[0], True)]
         prev_members = (prev_pack or {}).get("sealedPrev") or (prev_pack or {}).get("codes")
+        # 家数列口径：resolved 行=韭研分组口径；unresolved 行 stocks 本就是
+        # 分组原成员，口径不变。实体成员口径（龙头/梯队输入）随行带
+        # masterMemberN 并排透出，不伪装一致。
+        if sid is not None:
+            group_n = len(group_sealed.get(sid) or set())
+            board_n, master_n = group_n, len(stocks)
+            board_n_basis = "label_group"
+        else:
+            board_n, master_n = len(stocks), len(stocks)
+            board_n_basis = "label_group"
         for seg, leader, sealed_today in leaders_iter:
             leader_streak = leader["streak"] if sealed_today else None
             leader_time = leader["time"] if sealed_today else None
@@ -223,7 +242,8 @@ def day_leader_rows_master(db: Any, date: str,
                 "masterBasis": sid is not None,
                 "code": leader["code"], "name": leader.get("name"),
                 "streak": leader_streak, "time": leader_time,
-                "boardN": len(stocks), "othersN": len(others),
+                "boardN": board_n, "othersN": len(others),
+                "masterMemberN": master_n, "boardNBasis": board_n_basis,
                 "ladderFollowers": (None if not sealed_today else sum(
                     1 for s in others
                     if (s["streak"] or 0) >= max(1, (leader_streak or 1) - 1))),

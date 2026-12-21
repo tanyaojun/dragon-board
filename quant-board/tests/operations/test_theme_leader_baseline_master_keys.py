@@ -98,12 +98,12 @@ def _patch_master(monkeypatch):
 
 
 def test_board_count_history_master_keys_entity_standard_names(monkeypatch):
-    """master：两个分组名同属一个实体 → 序列只有该实体标准名一个键（成员=实体
-    全成员 ∩ 封板，3 只）；未解析分组保留原名键。"""
+    """master：两个分组名同属一个实体 → 序列只有该实体标准名一个键；家数列
+    =韭研分组口径（两分组码集并集∩封板，2 只）；未解析分组保留原名键。"""
     _patch_master(monkeypatch)
     hist = tlb.board_count_history(_master_db(), D0, days=5)
     assert set(hist) == {"存储芯片", "全新分组"}
-    assert hist["存储芯片"] == [(D1, 3)]
+    assert hist["存储芯片"] == [(D1, 2)]   # 分组口径：{600001}∪{600001,600002}
     assert hist["全新分组"] == [(D1, 1)]
 
 

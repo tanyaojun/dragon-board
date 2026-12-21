@@ -294,6 +294,12 @@ def assemble_rows(*, date: str, today_rows: list[dict[str, Any]] | None,
         prev_node = (prev_nodes or {}).get(b)
 
         notes: list[str] = []
+        # 家数（含判据）与实体成员两口径不一致时并排透出，不伪装一致
+        if trow is not None and trow.get("boardNBasis") == "label_group" \
+                and trow.get("masterMemberN") is not None \
+                and int(trow["masterMemberN"]) != int(trow.get("boardN") or 0):
+            notes.append(f"家数（含判据）=韭研分组口径 {trow['boardN']}；"
+                         f"主数据实体成员口径 {trow['masterMemberN']}（龙头/梯队）")
         if prev_rows is None and prev_date is not None:
             notes.append("昨日 THS 池缺失，昨日家数不可考")
         elif prev2_rows is None and prev2_date is not None:

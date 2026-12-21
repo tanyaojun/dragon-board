@@ -355,7 +355,10 @@ def test_day_leader_rows_master_master_members_and_prev_stats(monkeypatch):
     assert set(by_board) == {"存储芯片", "光伏组件"}
     row = by_board["存储芯片"]
     assert row["masterBasis"] is True and row["sectorId"] == "sm-0001"
-    assert row["boardN"] == 2 and sorted(row["boardCodes"]) == ["000005", "600001"]
+    # 家数列=韭研分组口径（分组封板 {600001}）；板内名单/龙头仍实体口径（000005 是
+    # 主数据成员但不在分组内），实体口径数随行 masterMemberN 并排透出
+    assert row["boardN"] == 1 and sorted(row["boardCodes"]) == ["000005", "600001"]
+    assert row["masterMemberN"] == 2 and row["boardNBasis"] == "label_group"
     assert row["code"] == "600001" and row["streak"] == 2
     # prevTotal=当日成员∩昨日封板（600010 昨日未封不计入）；prevStill=其中今日仍封
     assert row["prevTotal"] == 2 and row["prevStill"] == 1
@@ -375,6 +378,26 @@ def test_day_leader_rows_master_unresolved_group_keeps_raw_members(monkeypatch):
     row = next(r for r in rows if r["board"] == "全新分组")
     assert row["masterBasis"] is False and row["sectorId"] is None
     assert sorted(row["boardCodes"]) == ["600001", "600003"]   # 分组原成员
+
+
+def test_day_leader_rows_master_board_n_label_group_merges_alias_fields(monkeypatch):
+    """家数列=韭研分组口径：同实体多个分组名按码集累加不双计。"""
+    db = _master_db()
+    db._cols["jiuyan_action"] = FakeCol([
+        {"_id": "2026-12-18:final", "fields": [
+            {"name": "存储", "stocks": [{"code": "600001", "name": "甲", "time": "09:25:00"}]},
+            {"name": "存储芯片", "stocks": [{"code": "000005"}]},
+            {"name": "存储芯片", "stocks": [{"code": "000005"}]},
+        ]},
+    ])
+    _patch_chain_sources(monkeypatch, sealed={"600001", "000005"}, prev_sealed=set(),
+                         streaks={})
+    rows, _meta = readers.day_leader_rows_master(db, "2026-12-18")
+    by_board = {r["board"]: r for r in rows}
+    assert set(by_board) == {"存储芯片"}   # 行集仍按实体去重，别名分组不派生第二行
+    row = by_board["存储芯片"]
+    assert row["boardN"] == 2 and sorted(row["boardCodes"]) == ["000005", "600001"]
+    assert row["masterMemberN"] == 2 and row["boardNBasis"] == "label_group"
 
 
 def test_day_leader_rows_master_snapshot_missing_degrades_whole_day(monkeypatch):
