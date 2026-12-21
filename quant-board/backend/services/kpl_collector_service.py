@@ -3943,11 +3943,23 @@ class KplCollectorService:
                 snap = self._plate_stocks_snap.setdefault(
                     pid, {"pages": {}, "indexes": {}, "total": 0, "days": [],
                           "state": None, "ts": 0.0})
-                # 页快照=最后到达帧整页覆盖（items 打包序=实测显示序；f21 位次
-                # 实测恒等 0..n-1，稀疏增量帧仅瞬时出现且 3s 周期重请求自愈，
-                # 按位次跨代累积会因池序漂移残留幽灵行——2026-12-17 实测回退）
+                # 页快照分帧形态（items 打包序=实测显示序；f21 位次实测恒等 0..n-1）：
+                # - 重请求应答帧=整页覆盖（成员与池序的权威同步；按位次跨代累积
+                #   会因池序漂移残留幽灵行，故不累积）
+                # - 稀疏增量推送帧=按 stock_id 原位更新页内行 quotas，不增删行、
+                #   不动页序（推送帧只含变更行子集，整页覆盖会把首页砸成残缺
+                #   子集，页满度逐帧抖动）；新成员/池序漂移由下一次应答帧整页纠正
                 st = int(data.get("start") or 0)
-                if data.get("items"):
+                if fr.get("fmt") == "push" and snap["pages"] and data.get("items"):
+                    upd = {str(it.get("stock_id") or "").strip(): it
+                           for it in data["items"]}
+                    upd.pop("", None)
+                    for pst, page in snap["pages"].items():
+                        snap["pages"][pst] = [
+                            upd.get(str(it.get("stock_id") or "").strip(), it)
+                            for it in page]
+                    snap.pop("last_empty_seen", None)
+                elif data.get("items"):
                     snap["pages"][st] = data["items"]
                     snap["indexes"][st] = data.get("indexes") or []
                     snap.pop("last_empty_seen", None)

@@ -14,6 +14,7 @@ import socket
 import sys
 import threading
 import time
+import datetime
 from pathlib import Path
 
 import pytest
@@ -3268,6 +3269,11 @@ class TestKaMode:
             _mk_svc(ka_mode="bogus")
 
 
+def _today() -> str:
+    """当日池页夹具日期：zt_counts 按当日口径过滤，硬编码日期跨日后必腐。"""
+    return datetime.datetime.now(TZ_SHANGHAI).strftime("%Y-%m-%d")
+
+
 class TestPlateStocks2501:
     """2501 板块股票池实时名单（App 板块详情页实时态源，2026-12-17 与 App 名单
     不一致事故修复）：订阅帧形态、推送解析/快照、fail-visible 缺位。"""
@@ -3350,9 +3356,11 @@ class TestPlateStocks2501:
         assert svc.status()["plate_face"] == "801159"
         assert svc.status()["plate_stocks_snaps"] == {"801159": 1}
 
-    def test_page_overwrite_and_self_heal(self, monkeypatch):
-        """页快照=最后帧整页覆盖（f21 位次实测恒等，稀疏帧瞬时出现由 3s 周期
-        重请求自愈）；事件附 merged_items（采集端装配的显示序行，前端直接消费）。"""
+    def test_push_merge_in_place_and_resp_overwrite(self, monkeypatch):
+        """页快照分帧形态（2026-12-21 盘中实帧定档：重请求应答=整页 200 行、
+        推送=稀疏子集）：应答帧整页覆盖（成员/池序权威同步）；推送帧按
+        stock_id 原位更新页内行 quotas，不增删行不动页序（整页覆盖会砸残
+        页快照，成分列表随推送/应答交替塌缩抖动）。"""
         svc = KplCollectorService(
             FakeCodec(), device_id="test-dev", user_id="0", token="",
             stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
@@ -3360,28 +3368,34 @@ class TestPlateStocks2501:
         svc.set_plate_subscription("801159")
         ext = bytes([0x02]) + (2501).to_bytes(2, "big")
 
-        def frame(sids) -> bytes:
+        def frame(rows) -> bytes:
             body = proto.pb_bytes(1, b"801159") + proto.pb_varint_field(11, 600)
-            body += proto.pb_bytes(21, b"".join(proto.encode_varint(i) for i in range(len(sids))))
-            for sid in sids:
-                body += proto.pb_bytes(22, proto.pb_bytes(1, sid))
+            body += proto.pb_bytes(21, b"".join(proto.encode_varint(i) for i in range(len(rows))))
+            for sid, quotas in rows:
+                item = proto.pb_bytes(1, sid.encode())
+                for q in quotas:
+                    item += proto.pb_bytes(100, q.encode())
+                body += proto.pb_bytes(22, item)
             return b"\xaa" + body
 
         responses = self._session_responses([
-            _push(2501, ext, frame([b"A", b"B", b"C"])),
-            _push(2501, ext, frame([b"B"])),          # 瞬时稀疏帧整页覆盖
-            _push(2501, ext, frame([b"A", b"B", b"C"])),   # 3s 自愈恢复
+            _echo(20, 2501, 0x01, frame([("A", ["1"]), ("B", ["2"]), ("C", ["3"])])),   # 应答=整页
+            _push(2501, ext, frame([("B", ["2.5"])])),          # 推送=稀疏子集：原位更新不砸页
+            _echo(21, 2501, 0x01, frame([("A", ["1"]), ("C", ["3"])])),   # 池收缩：应答整页覆盖
         ])
         fake = FakeSocket(responses)
         monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
         svc._session()
         snap = svc.plate_stocks_snapshot("801159")
-        assert [it["stock_id"] for it in snap["items"]] == ["A", "B", "C"]
+        assert [it["stock_id"] for it in snap["items"]] == ["A", "C"]
         evs = [e for e in _drain_q(svc.subscribe()) if e.get("type") == "plate_stocks"]
-        assert [it["stock_id"] for it in evs[-1]["merged_items"]] == ["A", "B", "C"]
+        assert [[it["stock_id"] for it in e["merged_items"]] for e in evs] == [
+            ["A", "B", "C"], ["A", "B", "C"], ["A", "C"]]
+        b_row = next(it for it in evs[1]["merged_items"] if it["stock_id"] == "B")
+        assert b_row["quotas"] == ["2.5"]   # 推送帧行 quotas 原位更新
 
     def test_multi_page_merge_by_start(self, monkeypatch):
-        """池全量>单页：多 start 帧按 start 升序合并；pages_expected 透出覆盖。"""
+        """池全量>单页：多 start 应答帧按 start 升序合并；pages_expected 透出覆盖。"""
         svc = KplCollectorService(
             FakeCodec(), device_id="test-dev", user_id="0", token="",
             stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
@@ -3397,9 +3411,9 @@ class TestPlateStocks2501:
             return b"\xaa" + body
 
         responses = self._session_responses([
-            _push(2501, ext, page_payload(0, ["600001"])),
-            _push(2501, ext, page_payload(200, ["600200"])),
-            _push(2501, ext, page_payload(400, ["600400"])),
+            _echo(20, 2501, 0x01, page_payload(0, ["600001"])),
+            _echo(21, 2501, 0x01, page_payload(200, ["600200"])),
+            _echo(22, 2501, 0x01, page_payload(400, ["600400"])),
         ])
         fake = FakeSocket(responses)
         monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
@@ -3430,8 +3444,8 @@ class TestPlateStocks2501:
             return b"\xaa" + body
 
         responses = self._session_responses([
-            _push(2501, ext, frame(0, ["600001", "600002", "600003"])),
-            _push(2501, ext, frame(200, ["600200", "600001"])),   # 跨页漂移重复 600001
+            _echo(20, 2501, 0x01, frame(0, ["600001", "600002", "600003"])),
+            _echo(21, 2501, 0x01, frame(200, ["600200", "600001"])),   # 跨页漂移重复 600001
         ])
         fake = FakeSocket(responses)
         monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
@@ -3523,19 +3537,19 @@ class TestPlateStocks2501:
             FakeCodec(), device_id="test-dev", user_id="0", token="",
             stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
         )
-        svc._pool_seen_plate = {"date": "2026-12-17", "map": {"002599": "801159"}}
-        svc._daban_lists[1] = {0: {"date": "2026-12-17", "items": [
+        svc._pool_seen_plate = {"date": _today(), "map": {"002599": "801159"}}
+        svc._daban_lists[1] = {0: {"date": _today(), "items": [
             {"stock_id": "600376", "plate_id": "801159"},
             {"stock_id": "603728", "plate_id": "801159"},
             {"stock_id": "000030", "plate_id": "801044"},
             {"stock_id": "300001", "plate_id": ""},       # 无归属且无留存不计
         ]}}
-        svc._daban_lists[2] = {0: {"date": "2026-12-17", "items": [
+        svc._daban_lists[2] = {0: {"date": _today(), "items": [
             {"stock_id": "600376", "plate_id": "801159"},   # 回封重复：去重
             {"stock_id": "002599", "plate_id": ""},         # 炸板股：留存表兑底 801159
         ]}}
         r = svc.zt_counts_by_plate()
-        assert r["date"] == "2026-12-17" and r["stocks"] == 5
+        assert r["date"] == _today() and r["stocks"] == 5
         assert r["counts"] == {"801159": 3, "801044": 1}
 
     def test_zt_rank_is_server_row_position(self, monkeypatch):
@@ -3562,8 +3576,8 @@ class TestPlateStocks2501:
             return b"\xaa" + body
 
         responses = self._session_responses([
-            _push(2501, ext, frame(0, [(b"600376", "4连板"), (b"301252", ""), (b"000002", ""), (b"002472", "昨日首板")])),
-            _push(2501, ext, frame(200, [(b"603009", "首板"), (b"000001", ""), (b"000003", ""), (b"000004", "")])),
+            _echo(20, 2501, 0x01, frame(0, [(b"600376", "4连板"), (b"301252", ""), (b"000002", ""), (b"002472", "昨日首板")])),
+            _echo(21, 2501, 0x01, frame(200, [(b"603009", "首板"), (b"000001", ""), (b"000003", ""), (b"000004", "")])),
         ])
         fake = FakeSocket(responses)
         monkeypatch.setattr(svc, "_tls_connect", lambda: fake)
@@ -3608,7 +3622,7 @@ class TestPlateStocks2501:
             FakeCodec(), device_id="test-dev", user_id="0", token="",
             stock_ids=["801044"], host="127.0.0.1", port=1, daban_list_pages=7,
         )
-        svc._daban_lists[1] = {0: {"date": "2026-12-17", "items": [
+        svc._daban_lists[1] = {0: {"date": _today(), "items": [
             {"stock_id": "603728", "plate_id": "801159"},
         ]}}
         assert svc.zt_counts_by_plate()["counts"]["801159"] == 1   # 2103 口径
