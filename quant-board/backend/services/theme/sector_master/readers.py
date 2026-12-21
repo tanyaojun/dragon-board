@@ -350,13 +350,14 @@ def auction_board_universe_master(db: Any, date: str, prev_rows: dict[str, Any],
     成员宇宙 = 按结算日快照全部实体的成员（一股属多个实体时各实体各计一次），
     以主归属标准名为键；行集 = T-1 档板块（按 sectorId / 别名解析到标准名，
     sectorId 指向退役实体或旧档无 ID 时按名字重解析取在役实体；多条档行归一到
-    同一实体时保留 T-1 档行序的首条）∪ 当日试盘行的 board/boardBridge 原值；
-    昨日封板池成员按实体归属分板。返回键与 legacy 装配层同形：b_idx（主归属）、
-    boards、members_by_board、base_by_board、prev_rows（标准名键）、
-    meta（prevRowsUnresolved/universeN/rowsetSources 各来源入集计数/
-    trialRowsUnresolved/boardMeta）。当日档缺回落 ≤date 最新
-    旧档（boardMeta.stale 披露，由调用方透出到档级 meta）；≤date 全无快照或
-    实体注册表读失败 → universe_missing（带原因），调用方整档降级不回退
+    同一实体时保留 T-1 档行序的首条）∪ 当日试盘行展示归属（boardDisplay 单值：
+    韭研分组名＞链顶实体，缺席回落 board 主归属；不展开多归属——多归属成员
+    仍在成员宇宙内按实体分板计数，只是不派生行）；昨日封板池成员按实体归属分板。
+    返回键与 legacy 装配层同形：b_idx（主归属）、boards、members_by_board、
+    base_by_board、prev_rows（标准名键）、meta（prevRowsUnresolved/universeN/
+    rowsetSources 各来源入集计数/trialRowsUnresolved/boardMeta）。当日档缺回落
+    ≤date 最新旧档（boardMeta.stale 披露，由调用方透出到档级 meta）；≤date 全无
+    快照或实体注册表读失败 → universe_missing（带原因），调用方整档降级不回退
     legacy 宇宙混口径。
     """
     from backend.services.theme.sector_master import adaptors
@@ -407,17 +408,19 @@ def auction_board_universe_master(db: Any, date: str, prev_rows: dict[str, Any],
             name = str(raw_name)
         std_prev.setdefault(name, {**row, "board": name, "sectorId": resolved_sid})
 
-    # 行集 = T-1 标准名 ∪ 当日试盘行 board/boardBridge 原值（legacy 四键收窄为两键，
-    # boardHist/labelGroups 不入行集）；各来源入集计数结构化披露
+    # 行集 = T-1 标准名 ∪ 当日试盘行展示归属（boardDisplay 单值，不展开多归属；
+    # 多归属成员仍在成员宇宙内按实体分板计数，只是不派生行）；boardDisplay 缺席
+    # （旧调用方）回落 board 主归属；各来源入集计数结构化披露
     boards: set[str] = set(std_prev)
-    trial_names: dict[str, set[str]] = {"board": set(), "boardBridge": set()}
+    trial_names: dict[str, set[str]] = {"display": set(), "board": set()}
     for a in (attr or {}).values():
-        for key in ("board", "boardBridge"):
-            vals = a.get(key)
-            for n in (vals if isinstance(vals, list) else [vals]):
-                if n:
-                    trial_names[key].add(str(n))
-                    boards.add(str(n))
+        disp = a.get("boardDisplay")
+        if disp:
+            trial_names["display"].add(str(disp))
+            boards.add(str(disp))
+        elif a.get("board"):
+            trial_names["board"].add(str(a["board"]))
+            boards.add(str(a["board"]))
     base_by_board: dict[str, set[str]] = {}
     for c in base_codes:
         for b in resolver.profile(c, date, db, allow_lazy=False):
@@ -426,10 +429,10 @@ def auction_board_universe_master(db: Any, date: str, prev_rows: dict[str, Any],
                 base_by_board.setdefault(name, set()).add(str(c)[-6:])
     meta = {"universeN": len(b_idx), "prevRowsUnresolved": sorted(set(unresolved)),
             "rowsetSources": {"prevRows": len(std_prev),
-                              "trialBoard": len(trial_names["board"]),
-                              "trialBridge": len(trial_names["boardBridge"])},
+                              "trialDisplay": len(trial_names["display"]),
+                              "trialBoardFallback": len(trial_names["board"])},
             "trialRowsUnresolved": sorted(
-                n for n in trial_names["board"] | trial_names["boardBridge"]
+                n for n in trial_names["display"] | trial_names["board"]
                 if resolver.resolve_sector(n, db) is None),
             "boardMeta": b_meta}
     return {"b_idx": b_idx, "boards": boards, "members_by_board": members_by_board,

@@ -798,29 +798,33 @@ def test_auction_settle_unresolved_names_union(monkeypatch):
     # 「旧名」别名目标实体已退役 → 按名重解析仍失败：原名出行、不标主数据口径
     assert row_by_board["旧名"]["masterBasis"] is False
     assert row_by_board["旧名"]["sectorId"] is None
-    assert row_by_board["光伏组件"]["masterBasis"] is True
+    # boardBridge（光伏组件）不入行集：多归属成员仍在宇宙内分板计数，不派生行
+    assert "光伏组件" not in row_by_board
     assert row_by_board["全新分组"]["masterBasis"] is False
     assert doc["unresolvedNames"] == ["全新分组", "旧名"]
 
 
 def test_universe_master_rowset_sources_disclosure(monkeypatch):
-    """行集来源披露：prevRows=T-1 归一标准名数、trialBoard/trialBridge=试盘行两键
-    去重名数；试盘行未解析名单列披露；行集本身不变（并集原值）。"""
+    """行集来源披露：prevRows=T-1 归一标准名数、trialDisplay=boardDisplay 展示
+    归属（boardDisplay 缺席回落 board 主归属，计入 trialBoardFallback）；多归属
+    boardBridge 不入行集（成员仍在宇宙内分板计数）；试盘行未解析名单列披露。"""
     from backend.services.theme.sector_master import readers
     db = _master_db()
     prev_rows = {"存储芯片": {"board": "存储芯片", "sectorId": "sm-0001", "count": 2}}
-    attr = {"600003": {"board": "光伏组件", "boardBridge": ["存储芯片"]},
+    attr = {"600003": {"board": "光伏组件", "boardBridge": ["存储芯片"],
+                      "boardDisplay": "光伏组件"},
             "600009": {"board": "全新分组"}}
     out = readers.auction_board_universe_master(db, "2026-12-18", prev_rows, set(), attr)
-    assert out["meta"]["rowsetSources"] == {"prevRows": 1, "trialBoard": 2,
-                                            "trialBridge": 1}
+    assert out["meta"]["rowsetSources"] == {"prevRows": 1, "trialDisplay": 1,
+                                            "trialBoardFallback": 1}
+    # boardBridge 的存储芯片不入行集（prevRows 已有同名行）；多归属不派生行
     assert out["boards"] == {"存储芯片", "光伏组件", "全新分组"}
     assert out["meta"]["trialRowsUnresolved"] == ["全新分组"]
     assert out["meta"]["prevRowsUnresolved"] == []
     # 试盘行为空：trial 两键计数为 0（结构化在案，不缺席）
     out2 = readers.auction_board_universe_master(db, "2026-12-18", prev_rows, set(), {})
-    assert out2["meta"]["rowsetSources"] == {"prevRows": 1, "trialBoard": 0,
-                                             "trialBridge": 0}
+    assert out2["meta"]["rowsetSources"] == {"prevRows": 1, "trialDisplay": 0,
+                                             "trialBoardFallback": 0}
     # 宇宙缺席（无快照）：整层降级，不落伪行集来源计数
     db3 = _master_db()
     db3._cols.pop(COLLECTION_SNAPSHOT)
