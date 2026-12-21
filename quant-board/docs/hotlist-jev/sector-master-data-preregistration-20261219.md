@@ -391,7 +391,7 @@ KPL 题材体系内的热度 / 轮动 / 主材读数只有一套名字；语料�
 
 | 页面 | 现状（客户端二次推导） | 整改 |
 |---|---|---|
-| 竞价试盘页 `kpl-trial.js` | `atCanonical` 查 `aliasMap`；`atIsEventBucket` 过滤事件桶；`atBoardModel` 用 board ∪ boardBridge ∪ boardHist 拼成员 | 消费 `/jiuyan-action` 的标准名与 `isEventBucket`、试盘行的 `boardsAll[]`；master 下左列表每股一行一板块（展示名 = `boardDisplay`：韭研分组名 > 链顶实体），多归属不再展开成行，只进板块多选筛选与悬停披露；三段客户端逻辑删除 |
+| 竞价试盘页 `kpl-trial.js` | `atCanonical` 查 `aliasMap`；`atIsEventBucket` 过滤事件桶；`atBoardModel` 用 board ∪ boardBridge ∪ boardHist 拼成员 | 消费 `/jiuyan-action` 的标准名与 `isEventBucket`、试盘行的 `boardsAll[]`；master 下左列表每股一行一板块（展示名 = `boardDisplay`：韭研分组名 > 链顶实体），多归属不再展开成行；筛选下拉/检索与展示归属同口径（实体全集 334 名下拉 16 页不可用，2026-12-21 用户裁决收口；韭研分组名全保留，链顶实体兑底组 cnt≥5 才进下拉，被滤股仍在「全部」与左列表可见），`boardsAll[]` 只供悬停披露实体多归属；三段客户端逻辑删除 |
 | 连板行情页 `lianban.js` | `lbNormName` / `lbNameKeys` 自造模糊匹配查「今封」；五处按名字等值跨 API 关联 | 左表家数与「今封」改读 `/sector-nodes` 行（按 `sectorId`），打标分组名单作明细；关联键换成 `sectorId`；模糊匹配删除并加防回潮守卫 |
 | 题材龙头页 `leaders-tl.js` | `PSEUDO_BOARDS` 硬编码事件桶 | 消费 `relayStructure.sectors[].isEventBucket`（字段优先）；本地词表仅作字段缺席回落（legacy 读路不产出该字段），随下一版未消费字段裁剪退役 |
 | 涨停 / 上涨 / 下跌复盘 `reviews.js` | `boardName \|\| board` 双源兜底 | 只读归一后的 `board` |

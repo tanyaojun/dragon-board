@@ -281,7 +281,7 @@ const AT = {doc: null, dates: [], nameMiss: 0, boardMiss: 0, boardMeta: null, un
             accBands: [], openBands: [], lbBands: [], srcSel: [],
             ddOpen: {board: false, tab: false, acc: false, open: false, lb: false, src: false},
             listView: 'trial', boardSort: {key: 'amt', dir: -1}, stockSort: {key: 'maxN', dir: -1},
-            codeBoards: {}, jy: {doc: null, error: null, fb: null},
+            codeBoards: {}, codeBoardsAll: {}, jy: {doc: null, error: null, fb: null},
             picks: {}, serverPicks: {}, picksDirty: false, pickBusy: false, pickMsg: null, sourceChips: {}};
 function atCode6(c){ const m = String(c || '').match(/(\d{6})\s*$/); return m ? m[1] : ''; }
 // 板块名归一已由读口后端单源完成（fields[].name 标准名/原名留 rawName），客户端不再查表
@@ -476,7 +476,9 @@ function atBoardModel(){
   for (const r of rows) byCode[r.code6] = r;
   const boards = [];
   const covered = new Set();
+  const groupNames = new Set();   // 韭研分组名集合（下拉与兜底组区分用）
   AT.codeBoards = {};
+  AT.codeBoardsAll = {};   // 实体多归属全集（悬停披露用，不进筛选下拉）
   AT.codeDisp = {};   // 展示板块（master：韭研分组名 > 链顶实体 boardDisplay；legacy 不用）
   const master = rows.some(r => 'boardDisplay' in r);
   for (const f of fields){
@@ -493,6 +495,7 @@ function atBoardModel(){
       AT.codeDisp[c6] = AT.codeDisp[c6] || cname;
     }
     boards.push({name: cname, jyCount: f.count != null ? f.count : (f.stocks || []).length, members});
+    groupNames.add(cname);
   }
   const boardByName = {};
   for (const b of boards) boardByName[b.name] = b;
@@ -523,13 +526,13 @@ function atBoardModel(){
     }
   } else {
     for (const r of rows){
-      // 全归属全集（板块多选筛选/检索用，一股属多板块各计一次）：master=boardsAll
-      // （实体全集）；多归属不再展开成左列表行（每股一个展示板块，悬停披露）
+      // 实体多归属全集：只供悬停披露；筛选下拉/检索与展示归属同口径，
+      // 不再展开全集（master 实体全集 334 名，下拉 16 页不可用）
       const extra = Array.isArray(r.boardsAll) ? r.boardsAll : [];
       for (const bn of extra){
         if (!bn) continue;
-        if ((AT.codeBoards[r.code6] || []).includes(bn)) continue;
-        (AT.codeBoards[r.code6] = AT.codeBoards[r.code6] || []).push(bn);
+        if ((AT.codeBoardsAll[r.code6] || []).includes(bn)) continue;
+        (AT.codeBoardsAll[r.code6] = AT.codeBoardsAll[r.code6] || []).push(bn);
       }
       if (!AT.codeDisp[r.code6]) AT.codeDisp[r.code6] = r.boardDisplay || null;
     }
@@ -547,7 +550,7 @@ function atBoardModel(){
   const unboarded = master
     ? rows.filter(r => !AT.codeDisp[r.code6])   // 无分组且链顶无实体：主数据未解析，不伪装归属
     : rows.filter(r => !(AT.codeBoards[r.code6] || []).length);
-  return {boards, unboarded, master};
+  return {boards, unboarded, master, groupNames: new Set(groupNames)};
 }
 function atNum(v){ const n = typeof v === 'number' ? v : parseFloat(v); return Number.isFinite(n) ? n : null; }
 // 竞价冻结节点（sector-nodes auction）：9:27 定档，当日档有值时优先于 T-1 收盘节点
@@ -657,15 +660,21 @@ function atRenderTabFilters(){
   atDDMount('tab', 'atTabDD', '页签', opts, AT.tabFilter.map(String), !has);
 }
 function atRenderBoardFilter(){
-  // 板块归属多选：一股属多板块各计一次；未分板块（无归属）单列一档
+  // 板块归属多选：一股属多板块各计一次；未分板块（无归属）单列一档。
+  // master 下兜底组（链顶实体名，非韭研分组）家数达到门槛才进下拉，
+  // 分组名始终保留；被滤掉的股仍可在「全部」与左列表看到（板块列不变）
+  const model = atBoardModel();
+  const FALLBACK_BOARD_MIN = 5;   // 兑底组进下拉的最小家数门槛
   const cnt = {};
   for (const r of atRows()){
     const bs = AT.codeBoards[r.code6] || [];
     if (!bs.length) cnt['__noboard__'] = (cnt['__noboard__'] || 0) + 1;
     else for (const b of bs) cnt[b] = (cnt[b] || 0) + 1;
   }
+  const isGroup = (v) => !model.master || model.groupNames.has(v);
   const vals = Object.keys(cnt).sort((a, b) => a === '__noboard__' ? 1 : b === '__noboard__' ? -1
-    : (cnt[b] - cnt[a]) || a.localeCompare(b, 'zh'));
+    : (cnt[b] - cnt[a]) || a.localeCompare(b, 'zh'))
+    .filter(v => v === '__noboard__' || isGroup(v) || cnt[v] >= FALLBACK_BOARD_MIN);
   if (AT.boardSel.length) AT.boardSel = AT.boardSel.filter(v => vals.includes(v));   // 换日后已无该板块时剔除
   const opts = vals.map(v => ({v, label: v === '__noboard__' ? '--（未分板块）' : v, cnt: cnt[v] || 0,
                               title: '按板块归属筛选个股（一股属多板块，命中任一即入选）；与左侧板块点选可叠加（取交集）'}));
@@ -1089,7 +1098,7 @@ function atRender(){
       + `<td class="kpl-uni">${esc(r.code || '--')}</td>`
       + `<td${nameTip ? ` title="${esc(nameTip)}"` : ''}>${esc(name)}</td>`
       + `<td class="kpl-sub" title="${model.master
-          ? '展示板块＝韭研打标分组名，无分组时取主数据所属实体中成员最多者（链顶）；全部归属：' + esc(((AT.codeBoards[r.code6] || []).join('·')) || '无')
+          ? '展示板块＝韭研打标分组名，无分组时取主数据所属实体中成员最多者（链顶）；实体多归属：' + esc(((AT.codeBoardsAll[r.code6] || []).join('·')) || '无')
           : '板块归属（韭研粗桶口径，多归属·分隔；未分板块显 --）'}">${r.boardStr ? esc(r.boardStr) : '--'}</td>`
       + `<td class="kpl-uni ${kcls(r.aucPctN)}" title="${esc(pctTip)}">${atPct(r.aucPctN)}</td>`
       + `<td class="kpl-uni ${kcls(r.openPctN)}" title="${atOpenTip(r)}">${atPct(r.openPctN)}${r.openSrc === 'tencent_live' || r.openSrc === 'series_last' ? '*' : ''}</td>`
