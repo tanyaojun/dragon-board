@@ -631,9 +631,10 @@ def settle_auction_sector_nodes(db: Any, date: str, *,
     if meta.get("membershipBasis") == "sector_master":
         # 实体关联键：行级 sectorId/masterBasis（冻结行键集之外的新增键，既有行键
         # 不变；masterBasis=该行读数按主数据成员宇宙计算，行板块解析到实体才 True）
-        # + 档级版本、未解析名（T-1 行 ∪ 试盘行集）与家数序列跨基准披露（竞价档
+        # + 档级 basis/版本、未解析名（T-1 行 ∪ 试盘行集）与家数序列跨基准披露（竞价档
         # n1/countSeries 尾段取自 T-1 收盘节点档，切换后窗口内跨两种成员基准）
         from backend.services.theme.sector_master import resolver
+        out["membershipBasis"] = "sector_master"
         out["masterVersion"] = resolver.registry(db).get("version")
         unresolved: set[str] = set(meta.get("prevRowsUnresolved") or [])
         unresolved.update(meta.get("trialRowsUnresolved") or [])
