@@ -659,7 +659,7 @@ def test_hygiene_auction_absorb_and_sector_follow_lines():
 
 
 def test_hygiene_board_belong_push_concept_suffix():
-    """2026-11-13 裁决：板块归属=韭研板块名 + 推送概念事实并列（非开发注释）。"""
+    """板块归属行口径桥：异名各轨并列（推送概念与归属板名异名才出，非开发注释）。"""
     from backend.analysis.hotlist import auction_leader_ammo as AL
     narr = AL.build_auction_leader_narrative(
         date="2026-11-13", prev_date="2026-11-12",

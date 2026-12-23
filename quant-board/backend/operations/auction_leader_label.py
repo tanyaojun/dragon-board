@@ -348,13 +348,13 @@ def _resolve_population_rows(db: Any, raw_rows: list[dict], bctx: dict,
                              kpl: dict | None = None) -> list[dict]:
     """注册表并集行 → 打标人群行（板籍解析 ABM 单源；名称补齐韭研股名字典）。
 
-    板籍 = 主来源线索走 ABM.resolve_leader_board（T−1 涨停分组优先，miss 回退
-    线索概念本身，boardSource 结构化留痕）；逐源线索分键保留（叙事口径桥：
-    pushBoard=推送概念 / opportunityBoard=文章题材锚 / topicBoard=明天炒什么
-    要点题材）；对比载荷 last_amount 透传。线索为空且不在 T−1 分组时走 KPL 题材库
-    兜底（kpl=ABM.build_kpl_context 产物；kpl_text=机会文章标题+说明、明天源事件
-    标题+要点说明文本，供四级序第②级）；kpl 字段随 boardMapping 落库
-    （kplThemes/kplPickedBy/kplState/kplUpdatedAt/kplNewsOk）。
+    板籍 = 主来源线索锚直取（与 T−1 涨停分组同名互认记分组口径；异名记
+    primary_hint，boardSource 结构化留痕）；线索缺位回退 T−1 涨停分组；逐源线索分键
+    保留（叙事口径桥：pushBoard=推送概念 / opportunityBoard=文章题材锚 /
+    topicBoard=明天炒什么要点题材）；对比载荷 last_amount 透传。线索为空且不在
+    T−1 分组时走 KPL 题材库兜底（kpl=ABM.build_kpl_context 产物；kpl_text=机会文章
+    标题+说明、明天源事件标题+要点说明文本，供四级序第②级）；kpl 字段随
+    boardMapping 落库（kplThemes/kplPickedBy/kplState/kplUpdatedAt/kplNewsOk）。
     """
     names: dict = {}
     try:

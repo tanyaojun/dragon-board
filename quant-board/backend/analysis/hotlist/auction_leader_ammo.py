@@ -1321,12 +1321,11 @@ def build_auction_leader_narrative(*, date: str, prev_date: str,
                                    evidence_block: str) -> str:
     """个股级晨间叙事（顺序固定，便于逐字复现与回归比对）。
 
-    板块归属行口径桥：归属板名外的同股异名各轨并列——push_board（KPL 推送的
-    题材炒作概念，2026-11-13 裁决：板块归属取韭研板块名，推送概念作事实并列
-    披露）、trial_board（试盘板块 root 名，与 ABM 归属分轨）、opportunity_board
-    （盘前机会早知道正文题材锚名）、topic_board（明天炒什么要点题材名）、
-    industry_name（产业树节点名）；各轨仅在与归属板名异名时出现（产业树名另与
-    试盘板块名去重），同名不占位。
+    板块归属行口径桥：归属板名（主来源线索锚，同名互认记 T−1 分组口径）外的
+    同股异名各轨并列——push_board（KPL 推送的题材炒作概念）、trial_board（试盘
+    板块名，与 ABM 归属分轨）、opportunity_board（盘前机会早知道正文题材锚名）、
+    topic_board（明天炒什么要点题材名）、industry_name（产业树节点名）；各轨仅在
+    与归属板名异名时出现（产业树名另与试盘板块名去重），同名不占位。
     source_line = 入选来源行（多源选股：主来源徽章在首，人群构成数据事实）。
     `popularity_rank_line` 接线（身位题证据清单/Top3 例外此前悬空）：与涨停原因行
     同源 reason_corpus，零新采集；None 不出行。

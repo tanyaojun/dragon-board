@@ -55,26 +55,40 @@ def test_single_t1_group_wins():
     assert r["candidates"] == [{"name": "光伏", "n": 1}]
 
 
-def test_push_bridge_beats_group_size():
+def test_primary_hint_wins_over_t1_groups():
+    """主来源线索锚直取（2026-12-23 裁决）：与分组异名 → 线索名 primary_hint；
+    线索名与分组名归一相等 → 同名互认记 T−1 分组口径（证据层同口径）。"""
     ctx = _ctx({"大消费": ["601188", "600327", "002086"], "冰雪经济": ["601188"]})
     r = ABM.resolve_leader_board(ctx, "601188", "冰雪产业")
-    assert r["board"] == "冰雪经济" and r["pickedBy"] == "push_bridge"
+    assert r["board"] == "冰雪产业" and r["boardSource"] == "primary_hint"
+    assert r["pickedBy"] == "primary_hint"
+    assert [c["name"] for c in r["candidates"]] == ["大消费", "冰雪经济"]
+    ctx2 = _ctx({"机器人": ["603135"], "大消费": ["603135"]})
+    r2 = ABM.resolve_leader_board(ctx2, "603135", "机器人")
+    assert r2["board"] == "机器人" and r2["boardSource"] == "jiuyan_action_t1"
+    assert r2["pickedBy"] == "t1_group"
+    # 同名互认按归一相等（后缀剥除后互认，非精确等串）
+    r3 = ABM.resolve_leader_board(ctx2, "603135", "机器人概念")
+    assert r3["board"] == "机器人" and r3["pickedBy"] == "t1_group"
 
 
 def test_group_size_desc_then_name_tiebreak():
+    """线索缺位时分组定板：分组成员数降序（主战场）→ 组名升序兜底。"""
     ctx = _ctx({"大消费": ["002086", "600327", "601188"], "医疗医药": ["002086"]})
-    r = ABM.resolve_leader_board(ctx, "002086", "羊年")
+    r = ABM.resolve_leader_board(ctx, "002086", None)
     assert r["board"] == "大消费" and r["pickedBy"] == "group_size"
     ctx2 = _ctx({"B组": ["002086"], "A组": ["002086"]})
     r2 = ABM.resolve_leader_board(ctx2, "002086", None)
     assert r2["board"] == "A组" and r2["pickedBy"] == "group_size"   # 组名升序兜底
 
 
-def test_no_hit_falls_back_push_concept():
+def test_primary_hint_no_group():
+    """线索在场但不在 T−1 分组 → 线索直取 primary_hint；线索缺位 + 不在分组
+    + kpl 未给 → 归属为空（fail-visible 不伪造）。"""
     ctx = _ctx({"光伏": ["603366"]})
     r = ABM.resolve_leader_board(ctx, "002172", "羊年")
-    assert r["board"] == "羊年" and r["boardSource"] == "push_concept"
-    assert r["pickedBy"] == "push_fallback" and r["candidates"] == []
+    assert r["board"] == "羊年" and r["boardSource"] == "primary_hint"
+    assert r["pickedBy"] == "primary_hint" and r["candidates"] == []
     r2 = ABM.resolve_leader_board(ctx, "002172", None)
     assert r2["board"] is None and r2["boardSource"] == "push_concept"
 
@@ -82,9 +96,13 @@ def test_no_hit_falls_back_push_concept():
 def test_t1_final_missing_fail_visible():
     ctx = _ctx({"光伏": ["603366"]}, prev=None)
     assert ctx["t1Final"] is False
+    # 线索在场 → 线索直取；T−1 final 缺席由 t1Final 结构化披露
     r = ABM.resolve_leader_board(ctx, "603366", "光伏")
-    assert r["board"] == "光伏" and r["boardSource"] == "push_concept"
-    assert r["pickedBy"] == "t1_final_missing" and r["t1Final"] is False
+    assert r["board"] == "光伏" and r["boardSource"] == "primary_hint"
+    assert r["pickedBy"] == "primary_hint" and r["t1Final"] is False
+    # 线索缺位 + final 缺席 → 归属为空留痕
+    r2 = ABM.resolve_leader_board(ctx, "603366", None)
+    assert r2["board"] is None and r2["pickedBy"] == "t1_final_missing"
 
 # ── vA8：KPL 题材库兜底（预登记 auction-leader-vA8-kpl-theme-fallback-preregistration-20261202）──
 
@@ -137,9 +155,9 @@ def test_kpl_resolve_leader_board_precedence():
     # T−1 分组命中 → 不走 KPL
     r = ABM.resolve_leader_board(_ctx({"机器人": ["603135"]}), "603135", "机器人", kpl=k)
     assert r["boardSource"] == "jiuyan_action_t1" and r["board"] == "机器人"
-    # 来源线索在场 → 推送概念，不走 KPL
+    # 来源线索在场 → 线索直取 primary_hint，不走 KPL
     r2 = ABM.resolve_leader_board(_ctx({}, prev=None), "603135", "算力概念", kpl=k)
-    assert r2["boardSource"] == "push_concept" and r2["board"] == "算力概念"
+    assert r2["boardSource"] == "primary_hint" and r2["board"] == "算力概念"
     # 线索为空 + 分组未命中 → KPL 兜底
     r3 = ABM.resolve_leader_board(_ctx({}, prev=None), "603135", None, kpl=k)
     assert r3["board"] == "稀土永磁" and r3["boardSource"] == "kpl_theme"

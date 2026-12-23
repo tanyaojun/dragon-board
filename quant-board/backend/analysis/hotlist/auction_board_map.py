@@ -1,21 +1,18 @@
 # -*- coding: utf-8 -*-
-"""竞价龙头板块映射（2026-11-13 用户裁决二次修订）：取 **jiuyan 打标链 T−1 涨停分组
-板块名**（`jiuyan_action {T−1}:final` fields 分组反查）。
+"""竞价龙头板块映射（板籍单源）。
 
-病案链：①KPL 推送板块前缀是题材炒作概念（光伏/冰雪产业/羊年），与证据层口径错位；
-②首版改韭研产业树全成分反查仍映射不上（产业树节点名/成分覆盖与涨停分组脱节，
-2026-11-13 用户裁决作废）。**涨停分组名才是证据层单一口径**：板内解析
-（board_snapshot fields name 精确相等）、产业树匹配、热度序列别名桥都消费它。
-
-T−1 而非当日：09:26 晨间当日 final 尚未生成；T−1 涨停分组即昨日资金主战场。
-多候选确定性序：①推送概念桥（归一包含/别名关键词，复用 digest 单实现）→
-②分组成员数降序（主战场）→③组名升序。无命中/ T−1 final 缺席 → 回退推送概念 +
-`boardSource=push_concept` 结构化留痕（fail-visible，不伪造映射）。
-
-KPL 题材库兜底：
-不在 T−1 涨停分组且来源线索为空时（机会文章无题材锚的典型），按题材库映射选主题材
-作板块归属，`boardSource=kpl_theme`；四级确定性序见 `resolve_kpl_primary`。
-映射无该股/题材库读口不可用 → 归属为空 + `kplState` 留痕，仍不伪造映射。
+板块归属优先级（2026-12-23 用户裁决「板块语义统一=主来源」）：
+①主来源线索板块（题材锚）在场直取——线索名与 T−1 涨停分组名归一相等时视为同一
+板块（`boardSource=jiuyan_action_t1`，证据层同口径），否则
+`boardSource=primary_hint`（板块名=线索锚名；板内解析按分组名精确相等匹配，
+异名时该层缺席由题面证据门如实降置信，不烘值）；
+②线索缺位 → T−1 涨停分组（`jiuyan_action {T−1}:final` fields 分组反查：单组
+直取，多组按分组成员数降序、组名升序；T−1 而非当日：09:26 晨间当日 final
+尚未生成，T−1 涨停分组即昨日资金主战场）；
+③无线索且不在分组 → KPL 题材库兜底（kpl 给出时按四级确定性序选主题材，
+`boardSource=kpl_theme`，序见 `resolve_kpl_primary`）；题材库不可用/无该股映射
+→ 归属为空 + `kplState` 留痕；kpl 未给 → 归属为空 + `boardSource=push_concept`
+留痕（fail-visible，不伪造映射）。
 """
 from __future__ import annotations
 
@@ -24,6 +21,7 @@ from typing import Any
 from backend.analysis.hotlist import theme_event_digest as digest
 
 SOURCE_JIUYAN = "jiuyan_action_t1"
+SOURCE_PRIMARY_HINT = "primary_hint"
 SOURCE_PUSH = "push_concept"
 SOURCE_KPL = "kpl_theme"
 # KPL 兜底命中层级（kplPickedBy；pickedBy 机制位恒 kpl_theme_fallback）
@@ -119,32 +117,30 @@ def resolve_kpl_primary(kpl: dict, code: str, text: str | None = None) -> dict:
             "candidates": cand, "themes": themes, "state": "ok"}
 
 
-def _push_bridge(push_board: str, cand_name: str) -> bool:
-    p = digest.normalize_name(push_board)
-    c = digest.normalize_name(cand_name)
-    if not p or not c:
-        return False
-    if p == c or p in c or c in p:
-        return True
-    return any(digest.normalize_name(k) in c
-               for k in digest.board_keywords(push_board))
-
-
 def resolve_leader_board(ctx: dict, code: str, push_board: str | None,
                          kpl: dict | None = None,
                          kpl_text: str | None = None) -> dict:
     """返回 {board, boardSource, pickedBy, pushBoard, candidates, t1Final[, kpl*]}。
 
-    kpl 给出时：T−1 分组与来源线索均未命中 → 题材库兜底选主题材；
-    题材库不可用/无该股映射 → board=None，kplState 留痕归属缺失原因。
+    板块=主来源线索锚优先（优先级合同见模块 docstring）；pickedBy 机制位：
+    primary_hint（线索直取，同名互认时为 t1_group）/ t1_group（单组）/ group_size
+    （多组无线索）；KPL 兜底恒 kpl_theme_fallback + kplPickedBy 四级序机制位。
     """
     push = str(push_board or "").strip() or None
     names = list((ctx.get("index") or {}).get(str(code)[-6:], []))
     cands = [{"name": n, "n": (ctx.get("groupN") or {}).get(n, 0)} for n in names]
     base = {"pushBoard": push, "candidates": cands,
             "t1Final": bool(ctx.get("t1Final"))}
+    nrm = digest.normalize_name
+    if push:
+        same = next((c for c in cands if nrm(c["name"]) == nrm(push)), None)
+        if same is not None:
+            return {**base, "board": same["name"], "boardSource": SOURCE_JIUYAN,
+                    "pickedBy": "t1_group"}
+        return {**base, "board": push, "boardSource": SOURCE_PRIMARY_HINT,
+                "pickedBy": "primary_hint"}
     if not cands:
-        if not push and kpl is not None:
+        if kpl is not None:
             if not kpl.get("ok"):
                 return {**base, "board": None, "boardSource": SOURCE_KPL,
                         "pickedBy": "kpl_unresolved", "candidates": [],
@@ -166,13 +162,8 @@ def resolve_leader_board(ctx: dict, code: str, push_board: str | None,
                     "kplState": r["state"],
                     "kplUpdatedAt": str(kpl.get("updatedAt") or ""),
                     "kplNewsOk": kpl.get("newsOk")}
-        return {**base, "board": push, "boardSource": SOURCE_PUSH,
+        return {**base, "board": None, "boardSource": SOURCE_PUSH,
                 "pickedBy": "push_fallback" if ctx.get("t1Final") else "t1_final_missing"}
-    if len(cands) == 1:
-        pick, by = cands[0], "t1_group"
-    else:
-        bridge = [c for c in cands if push and _push_bridge(push, c["name"])]
-        pool, by = ((bridge, "push_bridge") if bridge else (cands, "group_size"))
-        pick = sorted(pool, key=lambda c: (-c["n"], c["name"]))[0]
+    pick = sorted(cands, key=lambda c: (-c["n"], c["name"]))[0]
     return {**base, "board": pick["name"], "boardSource": SOURCE_JIUYAN,
-            "pickedBy": by}
+            "pickedBy": "t1_group" if len(cands) == 1 else "group_size"}

@@ -696,9 +696,9 @@ def test_codes_selfheal_degraded_sector(env):
     assert len(calls) == n + 1
 
 
-def test_board_mapping_t1_group_bridge_priority(env, monkeypatch):
-    """2026-11-13 用户裁决（二次修订）：板籍=T−1 涨停分组优先（ABM 同口径），
-    多归属推送桥优先于组大小。"""
+def test_board_mapping_primary_hint_semantics(env, monkeypatch):
+    """2026-12-23 用户裁决（板块语义统一=主来源）：推送概念与 T−1 分组同名互认
+    （记 jiuyan_action_t1 分组口径，证据层同口径）。"""
     db, calls = env
     monkeypatch.setattr(L.ABM, "resolve_leader_board", _REAL_RESOLVE)
     monkeypatch.setattr(L, "trading_dates_before", lambda *a, **k: ["2026-11-11", "2026-11-12"])
@@ -710,7 +710,7 @@ def test_board_mapping_t1_group_bridge_priority(env, monkeypatch):
     doc = db[L.COLLECTION].docs[f"{DATE}:603135"]
     assert doc["board"] == "机器人" and doc["pushBoard"] == "机器人"
     assert doc["boardSource"] == "jiuyan_action_t1"
-    assert doc["boardMapping"]["pickedBy"] == "push_bridge"   # 推送桥优先于组大小
+    assert doc["boardMapping"]["pickedBy"] == "t1_group"
     assert doc["boardMapping"]["t1Date"] == "2026-11-12"
     assert "板块归属：机器人" in doc["narrative"]
     sec = db[L.COLLECTION].docs[f"{DATE}:board:机器人"]
@@ -718,17 +718,17 @@ def test_board_mapping_t1_group_bridge_priority(env, monkeypatch):
     assert sec["segmentRows"][0]["code"] == "603135"
 
 
-def test_board_mapping_t1_missing_fallback(env, monkeypatch):
-    """T−1 final 缺席 → 回退推送概念 + pickedBy=t1_final_missing 留痕（不伪造）。"""
+def test_board_mapping_primary_hint_when_t1_missing(env, monkeypatch):
+    """T−1 final 缺席 → 主来源线索直取（primary_hint），t1Final=False 结构化
+    披露（不伪造）；板块覆盖不分口径：线索板名同建板块档，判答注入。"""
     db, calls = env
     monkeypatch.setattr(L.ABM, "resolve_leader_board", _REAL_RESOLVE)
     monkeypatch.setattr(L, "trading_dates_before", lambda *a, **k: ["2026-11-11", "2026-11-12"])
     L.run(DATE, confirm_budget=True)
     doc = db[L.COLLECTION].docs[f"{DATE}:603135"]
-    assert doc["board"] == "机器人" and doc["boardSource"] == "push_concept"
-    assert doc["boardMapping"]["pickedBy"] == "t1_final_missing"
+    assert doc["board"] == "机器人" and doc["boardSource"] == "primary_hint"
+    assert doc["boardMapping"]["pickedBy"] == "primary_hint"
     assert doc["boardMapping"]["t1Final"] is False
-    # 板块覆盖不分口径：推送概念板名同建板块档，判答注入
     assert doc["sectorJudgmentState"] == "injected"
     assert db[L.COLLECTION].docs[f"{DATE}:board:机器人"]["docKind"] == "sector"
 
