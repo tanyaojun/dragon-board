@@ -109,20 +109,71 @@ function alSourceKey(row) {
   const s = row.selectionSources || []
   return s[0] || ''
 }
+// 来源徽章 tooltip 逐源详情（sourcePayload 纯数据事实，旧档载荷缺 → 空串）：
+// 机/明＝叙事机会/明天行同口径（栏目《标题》（时点）【题材锚】；原文要点，分段
+// 缺席不出现）；播＝推送概念与推送涨幅；首/连＝昨日涨停分组/涨停时间/价格/
+// 回封；手动＝勾选时间；msgId/eventId 等审计字段不进 tooltip
+function alSourceTip(row, id) {
+  const p = (row.sourcePayload || {})[id]
+  if (!p || typeof p !== 'object') return ''
+  if (id === 'preopen_opportunity' || id === 'tomorrow_topic') {
+    const board = id === 'preopen_opportunity' ? row.opportunityBoard : row.topicBoard
+    const title = String(p.title || '').trim()
+    const hm = String(p.ctimeHHMM || '').trim()
+    const b = String(board || '').trim()
+    let head = id === 'preopen_opportunity' ? '盘前机会早知道：' : '明天炒什么：'
+    if (title) head += '《' + title + '》'
+    if (hm) head += '（' + hm + '）'
+    if (b) head += '【' + b + '】'
+    const segs = title || hm || b ? [head] : []
+    const note = String(p.note || '').trim()
+    if (note) segs.push('原文要点：' + note)
+    return segs.join('；')
+  }
+  if (id === 'auction_push') {
+    let seg = '09:15 竞价看龙头直播推送'
+    const b = String(row.pushBoard || '').trim()
+    if (b) seg += '【' + b + '】'
+    if (typeof p.pct === 'number') seg += '；推送时涨幅 ' + p.pct.toFixed(2) + '%'
+    return seg
+  }
+  if (id === 'zt_first_board' || id === 'zt_body_board') {
+    const segs = [id === 'zt_first_board' ? '昨日涨停首板' : '昨日连板']
+    const b = String(p.board || '').trim()
+    const others = (Array.isArray(p.boards) ? p.boards : []).filter(
+      (x) => String(x || '').trim() && String(x).trim() !== b,
+    )
+    if (b) segs.push('分组 ' + b + (others.length ? '（另属 ' + others.join('、') + '）' : ''))
+    if (p.time) segs.push('涨停时间 ' + p.time)
+    if (typeof p.price === 'number') segs.push('涨停价 ' + p.price)
+    if (p.resealed) segs.push('曾炸板尾盘回封')
+    return segs.join('；')
+  }
+  if (id === 'manual_pick') {
+    return p.pickedAt ? '手动勾选（' + p.pickedAt + '）' : '手动勾选'
+  }
+  return ''
+}
 function alSourceBadges(row) {
   const s = row.selectionSources || []
   if (!s.length) return ''
   return s
-    .map(
-      (id) =>
+    .map((id) => {
+      const detail = alSourceTip(row, id)
+      const tip =
+        '选股源' +
+        (id === (s[0] || '') ? '（主来源）' : '') +
+        (detail ? '\n' + detail : '')
+      return (
         '<span class="badge ' +
         (AL_SOURCE_BADGE[id] || 'b-gray') +
-        '" title="选股源' +
-        (id === (s[0] || '') ? '（主来源）' : '') +
+        '" title="' +
+        esc(tip) +
         '">' +
         esc(AL_SOURCE_CN[id] || id) +
-        '</span>',
-    )
+        '</span>'
+      )
+    })
     .join(' ')
 }
 function alRows() {

@@ -145,8 +145,8 @@ def _row_of(d: dict, sector: dict | None, with_narrative: bool,
     row = {
         "tradingDate": d.get("tradingDate"), "code": d.get("code"),
         "name": d.get("name"), "board": d.get("board"),
-        # 板籍口径留痕：boardSource（jiuyan_action_t1/push_concept/kpl_theme）
-        # 与 boardMapping（pickedBy/kpl 字段）；旧档缺 → None，前端徽章按值判
+        # 板籍口径留痕：boardSource（jiuyan_action_t1/primary_hint/push_concept/
+        # kpl_theme）与 boardMapping（pickedBy/kpl 字段）；旧档缺 → None，前端徽章按值判
         "boardSource": d.get("boardSource"),
         "boardMapping": d.get("boardMapping"),
         "auctionPct": auction_pct,
@@ -214,6 +214,7 @@ def _row_of(d: dict, sector: dict | None, with_narrative: bool,
         "primarySource": d.get("primarySource"),
         "droppedSources": d.get("droppedSources"),
         "sourcePayload": d.get("sourcePayload"),
+        "pushBoard": d.get("pushBoard"),
         "opportunityBoard": d.get("opportunityBoard"),
         "topicBoard": d.get("topicBoard"),
         "mblTabs": d.get("mblTabs"),
