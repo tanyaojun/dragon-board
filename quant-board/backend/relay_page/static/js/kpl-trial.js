@@ -282,7 +282,8 @@ const AT = {doc: null, dates: [], nameMiss: 0, boardMiss: 0, boardMeta: null, un
             ddOpen: {board: false, tab: false, acc: false, open: false, lb: false, src: false},
             listView: 'trial', boardSort: {key: 'amt', dir: -1}, stockSort: {key: 'maxN', dir: -1},
             codeBoards: {}, codeBoardsAll: {}, jy: {doc: null, error: null, fb: null},
-            picks: {}, serverPicks: {}, picksDirty: false, pickBusy: false, pickMsg: null, sourceChips: {}};
+            picks: {}, serverPicks: {}, picksDirty: false, pickBusy: false, pickMsg: null, sourceChips: {},
+            readStale: null, lastGoodAt: null, docReqDay: null};
 function atCode6(c){ const m = String(c || '').match(/(\d{6})\s*$/); return m ? m[1] : ''; }
 // 板块名归一已由读口后端单源完成（fields[].name 标准名/原名留 rawName），客户端不再查表
 function atCanonical(n){ return String(n || '').trim(); }
@@ -366,14 +367,17 @@ async function atLiveTick(){
   if (AT.live.fetching) return;
   AT.live.fetching = true;
   const seq = ++AT.live.seq;
-  let r = null;
-  try { r = await jget('/api/kpl/daban-list?pid_type=8'); }
-  catch (e){ r = {ok: false, degraded: true, reason: '读口失败：' + (e && e.message ? e.message : e)}; }
-  AT.live.fetching = false;
-  if (seq !== AT.live.seq) return;
-  AT.live.data = r;
-  AT.live.err = (r && (r.ok === false || r.degraded)) ? (r.reason || r.error || '数据暂不可用') : null;
-  atLiveRender();
+  try {
+    let r = null;
+    try { r = await jget('/api/kpl/daban-list?pid_type=8', 35000); }
+    catch (e){ r = {ok: false, degraded: true, reason: '读口失败：' + (e && e.message ? e.message : e)}; }
+    if (seq !== AT.live.seq) return;
+    AT.live.data = r;
+    AT.live.err = (r && (r.ok === false || r.degraded)) ? (r.reason || r.error || '数据暂不可用') : null;
+    atLiveRender();
+  } finally {
+    AT.live.fetching = false;
+  }
 }
 function atSetView(v){
   AT.listView = v;
@@ -806,102 +810,134 @@ function atPickHeadToggle(){
   AT.picksDirty = true;
   atRender();
 }
+function kplNowHms(){
+  const n = new Date();
+  return n.getHours() + ':' + String(n.getMinutes()).padStart(2, '0') + ':' + String(n.getSeconds()).padStart(2, '0');
+}
+// 读口降级横幅：同请求域保留上次好档时披露（换日空态无此横幅）；成功刷新后清除
+function atRenderReadStale(){
+  const el = $('atReadStale');
+  if (!el) return;
+  if (!AT.readStale){ el.style.display = 'none'; el.innerHTML = ''; return; }
+  el.style.display = '';
+  // 代理 502 路径 reason=「读口失败：HTTP 502」，展示层去前缀避免叠语
+  const why = esc(String(AT.error || '未知').replace(/^读口失败：/, ''));
+  el.innerHTML = '● 本次刷新读口失败（' + why + '），仍展示上次成功刷新（'
+    + esc(AT.lastGoodAt || '--') + '）的数据；列表非实时，下轮心跳自动重试';
+}
 async function atLoad(force){
   if (AT.loading && !force) return;
   AT.loading = true;
   const seq = ++AT.seq;
-  const sel = kplSelDate();
-  const date = sel === kplTodayKey() ? '' : sel;   // 今天=最新语义（不传日期参）
-  const qs = date ? '?date=' + encodeURIComponent(date) : '';
-  let r = null, jy = null;
-  try { r = await jget('/api/hotlist-jev/auction-trial' + qs); }
-  catch (e) { r = {ok: false, degraded: true, reason: '读口失败：' + (e && e.message ? e.message : e)}; }
-  try { jy = await jget('/api/hotlist-jev/jiuyan-action' + qs); }
-  catch (e) { jy = {ok: false, degraded: true, reason: '读口失败：' + (e && e.message ? e.message : e)}; }
   try {
-    // 节点档请求恒带选中日 date：选中日档缺时读口回退至更早最新档并带
-    // dateFallback（served≠选中日同按回退档守卫），T-1 节点取档内 node；
-    // 不带 date 则取最新档且无回退标记，prevNode 分支会取到 T-2 档期
-    const nr = await jget('/api/hotlist-jev/sector-nodes?days=5&date=' + encodeURIComponent(sel));
-    AT.nodesRows = {};
-    for (const row of ((nr.doc && nr.doc.rows) || [])) AT.nodesRows[row.board] = row;
-    AT.nodesFb = (nr && (nr.dateFallback
-      || ((nr.doc && nr.doc.tradingDate && nr.doc.tradingDate !== sel)
-        ? {requested: sel, served: nr.doc.tradingDate} : null))) || null;
-  } catch (e) { if (seq === AT.seq){ AT.nodesRows = {}; AT.nodesFb = null; } }
-  try {
-    const an = await jget('/api/hotlist-jev/auction-sector-nodes' + (date ? '?date=' + encodeURIComponent(date) : ''));
-    AT.auctionRows = {};
-    for (const row of ((an.doc && an.doc.rows) || [])) AT.auctionRows[row.board] = row;
-    AT.auctionState = an.state || null;
-    AT.auctionError = (an.ok === false || an.degraded) ? (an.reason || an.error || '数据暂不可用') : null;
-    // 整档原料缺（快照缺/宇宙缺）→ 竞价口径当日不存在，整列回落 T-1 收盘定档；
-    // 「不可判」仅限 ok 档内个别板块真不可判，两态不混用
-    AT.auctionDegraded = (an.doc && an.doc.degraded)
-      ? ((an.doc.meta && (an.doc.meta.snapshotMissing || an.doc.meta.promPoolError)) || '原料缺') : null;
-    if (AT.auctionDegraded) AT.auctionRows = {};
-  } catch (e) {
-    if (seq === AT.seq){
-      AT.auctionRows = {}; AT.auctionState = null; AT.auctionDegraded = null;
-      AT.auctionError = '读口失败：' + (e && e.message ? e.message : e);
-    }
-  }
-  if (seq !== AT.seq) return;
-  AT.dates = (r && r.dates) || [];
-  AT.doc = (r && r.doc) || null;
-  AT.nameMiss = (r && r.nameMissCount) || 0;
-  AT.boardMiss = (r && r.boardMissCount) || 0;
-  AT.boardMeta = (r && r.boardMeta) || null;
-  AT.unmapped = (r && r.bridgeUnmapped) || [];
-  AT.rootMeta = (r && r.rootMeta) || null;
-  AT.prevPctMiss = (r && r.prevPctMissCount) || 0;
-  AT.priceMiss = (r && r.priceMissCount) || 0;
-  AT.fb = (r && r.dateFallback) || null;
-  AT.trialState = (r && r.trialState) || null;
-  AT.error = (r && (r.ok === false || r.degraded)) ? (r.reason || r.error || '数据暂不可用') : null;
-  AT.jy.doc = (jy && jy.doc) || null;
-  AT.jy.fb = (jy && jy.dateFallback) || null;
-  AT.jy.error = (jy && (jy.ok === false || jy.degraded)) ? (jy.reason || jy.error || '数据暂不可用') : null;
-  // 手动选股名单 + 来源芯片（多源选股）：服务端权威态回读；本地未提交勾选
-  // （AT.picksDirty）不被轮询覆写。在途期保持 loading，防 3s 轮询并发旧包覆写。
-  const atDay = (AT.doc && AT.doc.tradingDate) || date || '';
-  if (atDay){
+    const sel = kplSelDate();
+    const date = sel === kplTodayKey() ? '' : sel;   // 今天=最新语义（不传日期参）
+    const qs = date ? '?date=' + encodeURIComponent(date) : '';
+    let r = null, jy = null;
+    try { r = await jget('/api/hotlist-jev/auction-trial' + qs, 25000); }
+    catch (e) { r = {ok: false, degraded: true, reason: '读口失败：' + (e && e.message ? e.message : e)}; }
+    try { jy = await jget('/api/hotlist-jev/jiuyan-action' + qs, 25000); }
+    catch (e) { jy = {ok: false, degraded: true, reason: '读口失败：' + (e && e.message ? e.message : e)}; }
     try {
-      const pk = await jget('/api/hotlist-jev/auction-leaders/picks?date=' + encodeURIComponent(atDay));
-      if (seq !== AT.seq) return;
-      if (pk && pk.ok === false) throw new Error(pk.reason || '名单读口降级');
-      const server = {};
-      for (const p of ((pk && pk.picks) || [])) server[p.code] = p;
-      AT.serverPicks = server;
-      AT.sourceChips = (pk && pk.sourceChips) || {};
-      if (!AT.picksDirty){
-        AT.picks = {};   // 无本地脏增量 → 勾选态=服务端权威
-        for (const k of Object.keys(server)) AT.picks[k] = server[k];
-      }
+      // 节点档请求恒带选中日 date：选中日档缺时读口回退至更早最新档并带
+      // dateFallback（served≠选中日同按回退档守卫），T-1 节点取档内 node；
+      // 不带 date 则取最新档且无回退标记，prevNode 分支会取到 T-2 档期
+      const nr = await jget('/api/hotlist-jev/sector-nodes?days=5&date=' + encodeURIComponent(sel), 25000);
+      AT.nodesRows = {};
+      for (const row of ((nr.doc && nr.doc.rows) || [])) AT.nodesRows[row.board] = row;
+      AT.nodesFb = (nr && (nr.dateFallback
+        || ((nr.doc && nr.doc.tradingDate && nr.doc.tradingDate !== sel)
+          ? {requested: sel, served: nr.doc.tradingDate} : null))) || null;
+    } catch (e) { if (seq === AT.seq){ AT.nodesRows = {}; AT.nodesFb = null; } }
+    try {
+      const an = await jget('/api/hotlist-jev/auction-sector-nodes' + (date ? '?date=' + encodeURIComponent(date) : ''), 25000);
+      AT.auctionRows = {};
+      for (const row of ((an.doc && an.doc.rows) || [])) AT.auctionRows[row.board] = row;
+      AT.auctionState = an.state || null;
+      AT.auctionError = (an.ok === false || an.degraded) ? (an.reason || an.error || '数据暂不可用') : null;
+      // 整档原料缺（快照缺/宇宙缺）→ 竞价口径当日不存在，整列回落 T-1 收盘定档；
+      // 「不可判」仅限 ok 档内个别板块真不可判，两态不混用
+      AT.auctionDegraded = (an.doc && an.doc.degraded)
+        ? ((an.doc.meta && (an.doc.meta.snapshotMissing || an.doc.meta.promPoolError)) || '原料缺') : null;
+      if (AT.auctionDegraded) AT.auctionRows = {};
     } catch (e) {
       if (seq === AT.seq){
-        AT.serverPicks = {};
-        AT.sourceChips = {};
-        if (!AT.picksDirty) AT.picks = {};
-        if (window.sbLog) sbLog('warn', '[竞价试盘] 手动选股名单读失败：' + (e && e.message ? e.message : e));
+        AT.auctionRows = {}; AT.auctionState = null; AT.auctionDegraded = null;
+        AT.auctionError = '读口失败：' + (e && e.message ? e.message : e);
       }
     }
-  } else {
-    AT.serverPicks = {}; AT.sourceChips = {};
-    if (!AT.picksDirty) AT.picks = {};
+    if (seq !== AT.seq) return;
+    // 试盘日档读口降级：同请求域（未换日）保留上次好档不清屏，横幅披露降级原因
+    // 与数据时刻；换日/无档不保留，空态如实（不冒充其它日数据）
+    const keepStale = !(r && r.doc) && !!AT.doc && (AT.docReqDay || '') === (date || '');
+    if (keepStale){
+      AT.error = (r && (r.reason || r.error)) || '数据暂不可用';
+      AT.readStale = true;
+    } else {
+      AT.readStale = null;
+      AT.dates = (r && r.dates) || [];
+      AT.doc = (r && r.doc) || null;
+      AT.docReqDay = date || '';
+      if (AT.doc) AT.lastGoodAt = kplNowHms();
+      AT.nameMiss = (r && r.nameMissCount) || 0;
+      AT.boardMiss = (r && r.boardMissCount) || 0;
+      AT.boardMeta = (r && r.boardMeta) || null;
+      AT.unmapped = (r && r.bridgeUnmapped) || [];
+      AT.rootMeta = (r && r.rootMeta) || null;
+      AT.prevPctMiss = (r && r.prevPctMissCount) || 0;
+      AT.priceMiss = (r && r.priceMissCount) || 0;
+      AT.fb = (r && r.dateFallback) || null;
+      AT.trialState = (r && r.trialState) || null;
+      AT.error = (r && (r.ok === false || r.degraded)) ? (r.reason || r.error || '数据暂不可用') : null;
+    }
+    AT.jy.doc = (jy && jy.doc) || null;
+    AT.jy.fb = (jy && jy.dateFallback) || null;
+    AT.jy.error = (jy && (jy.ok === false || jy.degraded)) ? (jy.reason || jy.error || '数据暂不可用') : null;
+    // 手动选股名单 + 来源芯片（多源选股）：服务端权威态回读；本地未提交勾选
+    // （AT.picksDirty）不被轮询覆写。在途期保持 loading，防 3s 轮询并发旧包覆写。
+    const atDay = (AT.doc && AT.doc.tradingDate) || date || '';
+    if (atDay){
+      try {
+        const pk = await jget('/api/hotlist-jev/auction-leaders/picks?date=' + encodeURIComponent(atDay), 25000);
+        if (seq !== AT.seq) return;
+        if (pk && pk.ok === false) throw new Error(pk.reason || '名单读口降级');
+        const server = {};
+        for (const p of ((pk && pk.picks) || [])) server[p.code] = p;
+        AT.serverPicks = server;
+        AT.sourceChips = (pk && pk.sourceChips) || {};
+        if (!AT.picksDirty){
+          AT.picks = {};   // 无本地脏增量 → 勾选态=服务端权威
+          for (const k of Object.keys(server)) AT.picks[k] = server[k];
+        }
+      } catch (e) {
+        if (seq === AT.seq){
+          AT.serverPicks = {};
+          AT.sourceChips = {};
+          if (!AT.picksDirty) AT.picks = {};
+          if (window.sbLog) sbLog('warn', '[竞价试盘] 手动选股名单读失败：' + (e && e.message ? e.message : e));
+        }
+      }
+    } else {
+      AT.serverPicks = {}; AT.sourceChips = {};
+      if (!AT.picksDirty) AT.picks = {};
+    }
+    // 服务日只进 tooltip：回写会把「最新」态钉成历史日，轮询随后按历史日取数
+    // 服务日只经 KPI 日期条展示（kplKpiDate）
+    if (AT.sel){
+      const names = atBoardModel().boards.map(b => b.name);
+      if (AT.sel !== '__noboard__' && !names.includes(AT.sel)) AT.sel = '';
+    }
+    atRender();
+  } finally {
+    // 在途标记 finally 兜底：读口慢/挂死不再永久停摆自动刷新心跳；
+    // 旧调用不触碰新调用在途标记（seq 守卫）
+    if (seq === AT.seq) AT.loading = false;
   }
-  AT.loading = false;
-  // 服务日只进 tooltip：回写会把「最新」态钉成历史日，轮询随后按历史日取数
-  // 服务日只经 KPI 日期条展示（kplKpiDate）
-  if (AT.sel){
-    const names = atBoardModel().boards.map(b => b.name);
-    if (AT.sel !== '__noboard__' && !names.includes(AT.sel)) AT.sel = '';
-  }
-  atRender();
 }
 const AT_PCT_TIP = '竞价涨幅＝试盘结束时点的匹配涨幅：09:25 结束为撮合冻结值；09:20 前结束为撤单前的时点值。';
 function atRender(){
   if (STATE.view !== 'kpltrial') return;
+  atRenderReadStale();
   atRenderTabFilters();
   atRenderAccFilter();
   atRenderOpenFilter();

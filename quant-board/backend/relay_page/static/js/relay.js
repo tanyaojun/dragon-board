@@ -317,10 +317,19 @@ function phaseSegments(rows){
   }
   return out;
 }
-async function jget(path){ const r = await fetch(path); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
-async function jpost(path, body){
-  const r = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'},
-                               body: JSON.stringify(body || {})});
+// timeoutMs=读口兜底超时（毫秒）：不传=行为不变；超时抛 AbortError 由调用方按读口失败降级。
+// 页面超时须大于 :8008 代理 GET 自带上限（hotlist/market 20s、kpl 30s），
+// 让代理的结构化降级包先行到达；页面超时只兜代理自身挂死/建连黑洞。
+async function jget(path, timeoutMs){
+  const r = await fetch(path, timeoutMs ? {signal: AbortSignal.timeout(timeoutMs)} : undefined);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+async function jpost(path, body, timeoutMs){
+  const opt = {method: 'POST', headers: {'Content-Type': 'application/json'},
+               body: JSON.stringify(body || {})};
+  if (timeoutMs) opt.signal = AbortSignal.timeout(timeoutMs);
+  const r = await fetch(path, opt);
   const txt = await r.text();
   try { return JSON.parse(txt); } catch (e) { throw new Error('HTTP ' + r.status); }
 }
