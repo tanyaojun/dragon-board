@@ -338,9 +338,10 @@ def _static_rows_compute(db: Any, date: str, boards: list[str]) -> dict[str, dic
 
 
 def ledger_leaders(db: Any, date: str) -> dict[str, dict[str, Any]] | None:
-    """龙一台账读口（2026-11-09 三链合一 v5.1）：{板块: leader dict}。
+    """龙一台账读口（2026-11-09 三链合一）：{板块: leader dict}。
 
-    - 文档缺失/非 ok/非 v5 → None（消费方 fail-visible，不回退其他口径）；
+    - 文档缺失/非 ok/版本非当前代 → None（消费方 fail-visible，不回退其他口径；
+      版本契约=SECTOR_NODE_VERSION 单点，v6 起龙头排序为现役连板主键）；
     - leader dict 含扩容事实键（gain10/leaderSealedToday/segment/poolDay/days/boards/
       dayStatus；days/boards=区间高度 N天M板，dayStatus=今日龙一自身接力状态，
       2026-11-12 用户修复龙头列徽章口径）；

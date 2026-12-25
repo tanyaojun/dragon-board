@@ -200,14 +200,15 @@ def test_compute_board_leads_ladder():
     assert bmeta["gain_unavailable_plates"] == []
     lad = boards["801159"]["items"]
     codes = [it["code"] for it in lad]
-    # 龙一锚=主轨空间龙一：空间板组（height≥2）gain10 最高 → F(40, main, 断板反包候选)
-    assert lad[0]["code"] == "603001" and lad[0]["leader_basis"] == "space_main"
-    assert lad[0]["label"] == "龙一" and lad[0]["sealed_today"] is False
-    # 龙二..N = dragon_rows 口径（区间板数 M 降序 → 首封时间升序，断板 M 缺失垫后）：
-    # A(3板) > B(2板) > 首板按时间 C(09:35) > E/M 缺失垫后
-    assert codes[1:] == ["000001", "600001", "300001", "000002"]
-    assert lad[1]["label"] == "龙二" and lad[1]["boards"] == 3
-    assert lad[2]["label"] == "龙三" and lad[2]["boards"] == 2
+    # 龙一锚=主轨空间龙一（v13：封板组独占旗位）→ A(000001，现役 3 连板，main)
+    assert lad[0]["code"] == "000001" and lad[0]["leader_basis"] == "space_main"
+    assert lad[0]["label"] == "龙一" and lad[0]["sealed_today"] is True
+    # 龙二..N = dragon_rows 口径（区间板数 M 降序 → 首封时间升序，断板 M 同级时间
+    # 缺失垫后）：B(2板) > F(断板 M=2，time 缺失垫后) > 首板按时间 C(09:35) > E/M 缺失垫后
+    assert codes[1:] == ["600001", "603001", "300001", "000002"]
+    assert lad[1]["label"] == "龙二" and lad[1]["boards"] == 2
+    assert lad[2]["label"] == "龙三" and lad[2]["code"] == "603001"
+    assert lad[2]["sealed_today"] is False and lad[2]["boards"] == 2
     assert lad[3]["label"] == "龙四" and lad[3]["time"] == "09:35"
     assert lad[4]["label"] == "龙五" if len(lad) > 4 else True
     # 他板独立成榜（跨板块各排各的）
@@ -251,7 +252,8 @@ def test_compute_and_archive_and_load():
     loaded = load_lead_corpus(db, D_TODAY)
     assert loaded["ok"] and loaded["lane"] == "lead" and loaded["lead_source"] == "leader_trinity_v1"
     lad = loaded["lead_boards"]["801159"]["items"]
-    assert lad[0]["code"] == "603001" and lad[0]["label"] == "龙一"
+    # v13：龙一锚=当日封板组主轨首位（现役连板主键），断板候选 F 不占旗位
+    assert lad[0]["code"] == "000001" and lad[0]["label"] == "龙一"
     assert loaded["lead_limit_down_excluded"]["801159"][0]["code"] == "000003"
     assert loaded["lead_pool_dates"] == POOL_DATES
 

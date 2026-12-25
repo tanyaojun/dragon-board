@@ -97,6 +97,19 @@ def collect_materials(db: Any, date: str, dataset_id: str,
         leader_meta = dict(leader_meta or {})
         leader_meta["ledgerAnchor"] = {"anchored": False, "error": type(exc).__name__}
     leader_rows, anchor_info = anchor_rows_to_ledger(leader_rows, _ledger)
+    # v13 反包事件门单源（2026-12-24 用户裁决）：昨日龙一码集读 T-1 台账
+    # （同名对位，档缺失/异常如实 None 降级，analysis 层注记回落）
+    prev_leader_codes: set[str] | None = None
+    if pool_days:
+        try:
+            _prev_ledger = ledger_leaders(db, pool_days[-1]) or {}
+            prev_leader_codes = {str((v or {}).get("code") or "")[-6:]
+                                 for v in _prev_ledger.values()
+                                 if (v or {}).get("code")}
+            if not prev_leader_codes:
+                prev_leader_codes = None
+        except Exception:
+            prev_leader_codes = None
     # 无条件落痕（P2-7 评审）：anchored/未锚定/剔除/漂移全披露，与 theme_cycle 同语义
     leader_meta = dict(leader_meta or {})
     leader_meta["ledgerAnchor"] = anchor_info
@@ -126,7 +139,8 @@ def collect_materials(db: Any, date: str, dataset_id: str,
             "streaks_by_day": streaks_by_day, "streaks_today": streaks_today,
             "today_sealed": today_sealed, "leader_rows": leader_rows,
             "leader_meta": leader_meta, "bars_by_code": bars_by_code,
-            "member_states": member_states}
+            "member_states": member_states,
+            "prev_leader_codes": prev_leader_codes}
 
 
 def build_and_save_leader_wzs(db: Any, date: str,
@@ -148,7 +162,8 @@ def build_and_save_leader_wzs(db: Any, date: str,
         pool_members=mat["pool_members"], streaks_by_day=mat["streaks_by_day"],
         streaks_today=mat["streaks_today"], leader_rows=mat["leader_rows"],
         bars_by_code=mat["bars_by_code"], segment_fn=segment_of,
-        member_states=mat.get("member_states"))
+        member_states=mat.get("member_states"),
+        prev_leader_codes=mat.get("prev_leader_codes"))
     if meta.get("status") != "degraded" and mat.get("leader_meta"):
         meta["leaderMeta"] = mat["leader_meta"]
     doc = {"_id": date, "tradingDate": date, "status": meta.get("status"),

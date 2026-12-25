@@ -317,8 +317,9 @@ const TL_SJ_STATE_CN = { injected: '已注入', sector_degraded: '板块档降�
 const TL_ORIGIN_CN = { live: '前瞻', backfill: '回填' };
 
 function tlRows(){
-  const all = (STATE.tlData && STATE.tlData.rows) || [];
-  return all.filter(r => !r.labelMissing);
+  // 缺打标档的行不再整行过滤（读口合同 2026-11-09 裁决「不阻断清单」；v13 换代后
+  // 新龙一无旧档，模型列显 '-'，缺档量由 nodeFilter.labelMissingRows 披露）
+  return (STATE.tlData && STATE.tlData.rows) || [];
 }
 function tlKey(r){ return (r.tradingDate || '') + ':' + (r.code || ''); }
 // 续板概率=四档中值加权期望（与后端 CONTINUE_BUCKET_MIDPOINTS 同口径）

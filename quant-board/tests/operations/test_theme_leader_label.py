@@ -1250,14 +1250,13 @@ def test_budget_guard_aggregates_over_leaders():
 
 
 def test_day_leader_rows_space_mode_unsealed_leader(monkeypatch):
-    """v12 定稿龙一口径（用户 2026-10-28 三轮裁决）：候选池=今∪近3日封板池；
+    """v13 换代龙一口径（2026-12-24 用户裁决）：旗位=当日封板股独占；断板候选
+    （高度≥2 未跌停）只作 reboundCandidates 披露，永不回流旗位。
 
-    空间板=高度 ≥2（含断板股最近封板日高度 histStreak——三种情况均参与），组内 10日
-    涨幅最高；全首板按当日首封最早。10-26 机器人实证复刻：大业断板（今日不在封板池）
-    靠昨日池入候选、histStreak=6，gain10 77.7% 压过 3 板卡位正裕（40.9%）——
-    leaderSealedToday=False，streak/time 如实 None，跟风不可算。默认 streak 口径不变
-    （基线/历史窗口样本人群不随规则换代漂移）；TDX 全候选不可算 → 板块 fail-visible
-    跳过 + meta 披露；断板跌停剔除（未跌停条件）。
+    10-26 机器人实证复刻：正裕当日封板（streak 3）当选龙一；大业断板（近池
+    histStreak=6，gain10 77.7% 再高也不夺旗）入反包披露（poolDay=最近封板日）。
+    默认 streak 口径不变（基线/历史窗口样本人群不随规则换代漂移）；TDX 全候选
+    不可算 → 板块 fail-visible 跳过 + meta 披露；断板跌停剔除（未跌停条件）。
     """
     import backend.operations.theme_leader_baseline as B
     import backend.operations.jev_label_jiuyan as J
@@ -1292,11 +1291,13 @@ def test_day_leader_rows_space_mode_unsealed_leader(monkeypatch):
                                    day_change_fetcher=lambda codes, date:
                                        {c: -2.0 for c in codes})
     row = rows[0]
-    assert row["code"] == "603278" and row["name"] == "大业", "空间板组内 10日涨幅最高（断板未跌停仍可当选）"
-    assert row["leaderSealedToday"] is False and row["gain10"] == 77.7
-    assert row["streak"] is None and row["time"] is None
-    assert row["ladderFollowers"] is None and row["boardN"] == 1
-    assert row["secondStreak"] == 3 and row["peerCodes"] == ["603089"]
+    assert row["code"] == "603089" and row["name"] == "正裕", "旗位=当日封板股（现役连板主键）"
+    assert row["leaderSealedToday"] is True and row["gain10"] == 40.9
+    assert row["streak"] == 3 and row["boardN"] == 1
+    # 断板股不占旗位：只作反包候选披露（区间高度/最近封板日如实随行）
+    rb = row["reboundCandidates"] or []
+    assert [c["code"] for c in rb] == ["603278"], "断板大业入反包披露（不回流旗位）"
+    assert rb[0]["gain10"] == 77.7 and rb[0]["poolDay"] == "2026-10-23"
     assert meta["leaderMode"] == "space"
 
     rows_streak, meta_streak = B.day_leader_rows(db, "2026-10-26")
@@ -1313,7 +1314,9 @@ def test_day_leader_rows_space_mode_unsealed_leader(monkeypatch):
 
 def test_day_leader_rows_space_mode_multi_pool_day_keeps_recent_streak(monkeypatch):
     """P0-1（review）：近 3 日池去重必须保留**最近**封板日高度——多日连板断板股
-    （d-3 首板、d-1 二板、今日断板）曾系统性塌成首板、丢失空间板组资格。"""
+    （d-3 首板、d-1 二板、今日断板）曾系统性塌成首板、丢失空间板资格。v13 下该
+    高度继续供「断板候选高度≥2 保留」判定：塌成立 → 候选被剔（低高度披露）；
+    保留 → 反包披露在场。"""
     import backend.operations.theme_leader_baseline as B
     import backend.operations.jev_label_jiuyan as J
     # legacy 行为断言显式钉 legacy（.env.local 可把缺省切到 master，不钉随环境红绿不一）
@@ -1344,9 +1347,12 @@ def test_day_leader_rows_space_mode_multi_pool_day_keeps_recent_streak(monkeypat
         db, "2026-10-28", space_mode=True, pool_dates=["2026-10-23", "2026-10-26", "2026-10-27"],
         gain_fetcher=lambda codes, end: gains,
         day_change_fetcher=lambda codes, date: {c: -2.0 for c in codes})
-    row = next(r for r in rows if r["code"] == "603278")
-    assert row["streak"] is None and row["leaderSealedToday"] is False, "今日断板如实"
-    assert row["gain10"] == 87.6 and row["boardN"] == 1
+    # 旗位=当日封板正裕；603278 今日断板不占旗位，但最近封板日高度保留（10-27 高度 2）
+    # → 高度≥2 剔除不触发（无 lowHeightBrokenExcluded）且进反包披露——高度塌成首板则两断言皆翻
+    assert rows[0]["code"] == "603089" and rows[0]["leaderSealedToday"] is True
+    assert "lowHeightBrokenExcluded" not in _m, "最近封板日高度保留（非首板塌陷）"
+    rb = rows[0]["reboundCandidates"] or []
+    assert [c["code"] for c in rb] == ["603278"] and rb[0]["gain10"] == 87.6
 
 
 def test_day_leader_rows_space_mode_limit_down_excluded(monkeypatch):
@@ -1386,12 +1392,14 @@ def test_day_leader_rows_space_mode_limit_down_excluded(monkeypatch):
     assert rows[0]["code"] == "603089", "断板跌停股剔除后龙一=当日封板正裕"
     assert meta["limitDownExcluded"]["机器人"] == ["大业(-10.2%)"]
 
-    # 涨跌幅不可考 → 保留（不猜）
+    # 涨跌幅不可考 → 保留（不猜）：保留的断板候选不占旗位，只进反包披露
     rows2, meta2 = B.day_leader_rows(
         db, "2026-10-26", space_mode=True, pool_dates=["2026-10-23"],
         gain_fetcher=lambda codes, end: gains,
         day_change_fetcher=lambda codes, date: {c: None for c in codes})
-    assert rows2[0]["code"] == "603278" and "limitDownExcluded" not in meta2
+    assert rows2[0]["code"] == "603089" and rows2[0]["leaderSealedToday"] is True
+    assert "limitDownExcluded" not in meta2
+    assert [c["code"] for c in rows2[0]["reboundCandidates"] or []] == ["603278"]
 
 
 # ── v12 G1/G2：KPL 直播播报 + 板块名匹配 v2（2026-10-28 用户裁决） ──

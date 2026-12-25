@@ -335,46 +335,102 @@ def rank_board_stocks(stocks: list[dict]) -> list[dict]:
 
     输入 `[{code, name?, time?, streak?}]`；纯排序不改输入。
     2026-10-27 起仅作历史窗口/回退口径（baseline 构建等）；当日标注龙一现用
-    `rank_board_stocks_seal`（v12 复合排序，历史沿革见 AMMO 注记）。
+    `rank_board_stocks_seal`（v13 复合排序，2026-12-24 换代，历史沿革见 AMMO 注记）。
     """
     return sorted(stocks, key=lambda s: (-(s.get("streak") or 0), _time_key(s.get("time"))))
 
 
+def sealed_today_of(s: dict) -> bool:
+    """当日封板标志（v13 排序分组键）：显式 sealed_today 优先，缺省回落当日首封时间。
+
+    断板反包候选由调用方置 time=None / sealed_today=False（近池候选无当日封板事实），
+    不可凭既有字段伪造——回落仅对携带当日首封时间的候选生效。
+    """
+    v = s.get("sealed_today")
+    if isinstance(v, bool):
+        return v
+    return bool(str(s.get("time") or "").strip())
+
+
+def _range_boards(s: dict) -> int:
+    """区间高度键（韭研 num「N天M板」的 M）；不可算按 0 垫底（fail-visible，不猜）。"""
+    b = s.get("boards")
+    return b if isinstance(b, int) else 0
+
+
 def rank_board_stocks_seal(candidates: list[dict]) -> list[dict]:
-    """龙一复合排序（v12 定稿，2026-10-28 用户三轮裁决合成）：空间板优先、首封时间次之。
+    """龙一复合排序（v13 换代，2026-12-24 用户裁决，预登记
+    space-leader-height-primary-preregistration-20261224）：现役连板主键、当日封板独占旗位。
 
-    用户定义（定稿）：空间板 = **10日涨幅最高的高位股**，分三种情况——真连板 /
-    断板反包 / 断板不反包未跌停；同板块内 10日涨幅一致（主要是首板，主板与双创涨跌幅
-    限制不同不可同类对比）→ 涨停时间优先。
+    用户定义（裁决）：龙头的功能语义=当日情绪引领，旗帜必须现役——连板是市场逐日
+    确认的进行时计量，涨幅（gain10/区间涨幅）是存量计量，断板日存量不变而引领权已
+    移交（12-24 实证：粤宏远A 断板 gain10=81.7 全场最高，压过当日 3 连板的广东鸿图
+    37.1；v12 gain10 主键 12-22/23/24 三日全部选出断板股）。分层结论：龙一=旗帜
+    （现役连板）、空间锚=板块天花板（区间高度，随行披露）、反包候选=观察位（随行
+    披露，见 space_anchor_and_rebound），不混装一个槽位。
 
-    可操作键（单一事实源；「空间」用连板高度判定身份，组内以 10日涨幅定最高——
-    首板间 gain10 差异是回撤节奏不是空间，不可裸比，AI硬件 10-28 实证 gain10 主键会
-    选出回撤股长缆 -1.6% 而漏掉早封自身催化的菲林格尔）：
-    ① **空间板组整体优先**：候选高度 ≥2（`height`：当日封板股=当日真连板 streak 与
-       近 3 日历史高度取大；断板反包/断板不反包股=近 3 日内最近封板日高度，由调用方
-       填）——三种情况（真连板/断板反包/断板不反包未跌停）均参与；
-    ② 空间板组内按 **10日涨幅最高**（用户规则 1）→ 并列时当日首封最早 → 高度降序
-       （「涨停时间晚于龙二依然龙一」）；
-    ③ 全首板（高度 ≤1 或不可算，gain10 不可比）：按当日首封最早 → 10日涨幅并列
-       → 高度降序；
-    ④ 断板不反包且**今日跌停**的候选由调用方剔除（「未跌停」条件，大面股不是龙一）；
-       真连板不可算按首板参与时间排序（fail-visible，不猜）。
-    v10 的 gain10 主键口径函数（rank_board_stocks_space）随 v12 淘汰删除（红线：改录用
-    删除，历史见 AMMO 注记）。纯排序不改输入。
+    可操作键（单一事实源）：
+    ① **当日封板组整体优先**：断板未封股一律不占龙一槽位（存量高度/涨幅不能压过
+       现役强度，否则僵尸龙头永驻）；
+    ② 封板组内：现役连板 streak 最高 → 区间高度 boards（num 的 M）高 → 当日首封早
+       → gain10 高（现役平手时存量成就分先后：断板回封 1 板但 8天4板 的股居首板组
+       之首——铁流股份 12-24 案例；同高度再比资金确认速度与赚钱空间）；
+    ③ streak/boards 不可算按 0 垫底（fail-visible，不猜）；
+    ④ 断板不反包且**今日跌停**的候选由调用方剔除（「未跌停」条件沿用，大面股不是
+       任何角色）；断板组只作披露序（boards→首封→gain10），永不回流旗位。
+    v12 的「空间板组 gain10 最高优先」键序随本代淘汰（红线：改录用删除，历史见 AMMO
+    注记）。纯排序不改输入。
     """
     def _gain(s: dict) -> float:
         return s["gain10"] if s.get("gain10") is not None else float("-inf")
 
-    def _h(s: dict) -> int:
-        h = s.get("height")
-        return h if isinstance(h, int) else 0
+    def _streak(s: dict) -> int:
+        v = s.get("streak")
+        return v if isinstance(v, int) else 0
 
-    # 两组排序键不同（空间板组内 gain10 最高优先，首板组内时间优先），分组各自排序拼接
-    highs = [s for s in candidates if _h(s) >= 2]
-    rest = [s for s in candidates if _h(s) < 2]
-    highs.sort(key=lambda s: (-_gain(s), _time_key(s.get("time")), -_h(s)))
-    rest.sort(key=lambda s: (_time_key(s.get("time")), -_gain(s), -_h(s)))
-    return highs + rest
+    # 封板组旗位键序与断板组披露键序不同，分组各自排序拼接（封板组恒在前）
+    sealed = [s for s in candidates if sealed_today_of(s)]
+    broken = [s for s in candidates if not sealed_today_of(s)]
+    sealed.sort(key=lambda s: (-_streak(s), -_range_boards(s),
+                               _time_key(s.get("time")), -_gain(s)))
+    broken.sort(key=lambda s: (-_range_boards(s), _time_key(s.get("time")), -_gain(s)))
+    return sealed + broken
+
+
+def space_anchor_and_rebound(candidates: list[dict],
+                             leader_code: object) -> dict:
+    """空间锚/反包候选随行披露（v13 配套，2026-12-24 用户裁决）。
+
+    - spaceAnchor：全候选（含断板股）区间高度最高者（boards 降序 → streak → 首封 →
+      gain10），回答「板块空间记忆/天花板在哪」；与龙一同股时不单列（None）。
+    - reboundCandidates：断板候选（高度≥2 未跌停的保留集，剔除由调用方完成）按
+      区间高度降序 cap 3，回答「昨日旗帜今日状态」；逐项如实带 poolDay（最近封板日），
+      当日未封板无 streak/time 事实不伪造。
+    纯函数不改输入；候选空返回空披露（不伪造）。
+    """
+    if not candidates:
+        return {"spaceAnchor": None, "reboundCandidates": []}
+
+    def _streak(s: dict) -> int:
+        v = s.get("streak")
+        return v if isinstance(v, int) else 0
+
+    def _gain(s: dict) -> float:
+        return s["gain10"] if s.get("gain10") is not None else float("-inf")
+
+    anchor = sorted(candidates, key=lambda s: (-_range_boards(s), -_streak(s),
+                                               _time_key(s.get("time")), -_gain(s)))[0]
+    code6 = str(leader_code or "")[-6:]
+    anchor_out = None
+    if anchor and str(anchor.get("code") or "")[-6:] != code6:
+        anchor_out = {k: anchor.get(k) for k in
+                      ("code", "name", "days", "boards", "streak", "gain10")}
+    rebound = sorted((s for s in candidates if not sealed_today_of(s)),
+                     key=lambda s: (-_range_boards(s), -_streak(s), -_gain(s)))[:3]
+    rebound_out = [{k: s.get(k) for k in
+                    ("code", "name", "days", "boards", "poolDay", "gain10")}
+                   for s in rebound]
+    return {"spaceAnchor": anchor_out, "reboundCandidates": rebound_out}
 
 
 def segment_of(code: Any) -> str | None:
@@ -394,16 +450,19 @@ SEGMENT_CN = {"main": "主板", "growth": "双创"}
 
 
 def space_leaders_by_segment(candidates: list[dict]) -> list[tuple[str, dict]]:
-    """分轨龙一（v12）：同一排序键（首封最早→真连板→10日涨幅，rank_board_stocks_seal）
-    下主板/双创各取首位。
+    """分轨龙一（v13）：封板组同一排序键（现役streak→区间高度→首封→gain10）下主板/双创
+    各取首位；断板候选不占旗位（2026-12-24 用户裁决），某轨当日无封板候选则不出该轨。
 
-    复用单次排序（单一事实源：排序键只此一份），轨内取首位=全序过滤，与「每轨单独
-    排序」同构。返回 [(segment, leader), ...]，顺序固定 main→growth（确定性，回归可比）；
-    某轨无候选则不出该轨。候选 gain10 全缺的整板块跳过由调用方负责（沿用 2026-10-27
-    fail-visible 裁决，本函数不重复判）。
+    复用单次排序（单一事实源：排序键只此一份），全序中封板组恒在前——遇首个断板
+    候选即止（等价于封板组过滤后按轨取首位）。返回 [(segment, leader), ...]，顺序
+    固定 main→growth（确定性，回归可比）；候选 gain10 全缺的整板块跳过由调用方
+    负责（沿用 2026-10-27 fail-visible 裁决，本函数不重复判）。空间锚/反包候选披露
+    走 space_anchor_and_rebound（调用方拼装），不在此混入旗位。
     """
     picked: dict[str, dict] = {}
     for s in rank_board_stocks_seal(candidates):
+        if not sealed_today_of(s):
+            break
         seg = segment_of(s.get("code"))
         if seg and seg not in picked:
             picked[seg] = s

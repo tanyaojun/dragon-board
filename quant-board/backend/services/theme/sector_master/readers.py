@@ -6,7 +6,8 @@
 连板高度与龙一择序沿用既有单源（sealed_and_info / jiuyan_streak_map /
 rank_board_stocks / space 分轨），只替换「板块名 → 成员」这一层原料。计数在
 成员全宇宙上进行——一股属多个实体时各实体各计一次；家数列（boardN）例外：
-韭研分组口径，实体全成员仅用于龙头/梯队/昨日统计（行带 masterMemberN 对照）。
+韭研分组口径；候选池（龙头/梯队输入）自 v13（2026-12-24）起 =（实体成员 ∪ 当日
+韭研分组码全集）∩ 封板，与家数列同源（行带 masterMemberN 候选池口径对照）。
 """
 from __future__ import annotations
 
@@ -85,9 +86,12 @@ def day_leader_rows_master(db: Any, date: str,
     resolved: dict[str, str] = {}   # sid → 标准名（行集实体，保持分组出现序）
     unresolved_groups: list[str] = []
     group_fields: dict[str, dict] = {}
-    # 韭研分组口径封板码集（节点家数列口径）：键与行集对齐——
-    # resolved=sectorId，unresolved=原分组名；同实体异名分组 set 累加防双计。
+    # 韭研分组口径封板码集（节点家数列口径）与分组码全集（候选池并集口径）：
+    # 键与行集对齐——resolved=sectorId，unresolved=原分组名；同实体异名分组 set 累加
+    # 防双计。全集不限当日封板：断板股（今日未封的昨日分组成员）也要进近池候选，
+    # 否则反包披露漏当日断板的昨日旗帆（12-24 粤宏远A 实证）
     group_sealed: dict[str, set[str]] = {}
+    group_all: dict[str, set[str]] = {}
     for field in doc.get("fields") or []:
         bname = str(field.get("name") or "").strip()
         if not bname or bname in group_fields:
@@ -95,10 +99,11 @@ def day_leader_rows_master(db: Any, date: str,
         group_fields[bname] = field
         sid = resolver.resolve_sector(bname, db)
         gkey = sid["sectorId"] if sid else bname
+        codes6 = [str(st.get("code") or "")[-6:]
+                  for st in field.get("stocks") or [] if st.get("code")]
+        group_all.setdefault(gkey, set()).update(codes6)
         group_sealed.setdefault(gkey, set()).update(
-            str(st.get("code") or "")[-6:]
-            for st in field.get("stocks") or []
-            if st.get("code") and str(st.get("code"))[-6:] in sealed)
+            c for c in codes6 if c in sealed)
         if sid is None:
             unresolved_groups.append(bname)
         else:
@@ -117,8 +122,14 @@ def day_leader_rows_master(db: Any, date: str,
     rows_src: list[tuple[str, str | None, list[dict], int, dict | None]] = []
     for sid, std_name in resolved.items():
         members = _members(sid, date)
+        # 候选池分组同源（2026-12-24 用户裁决，预登记
+        # space-leader-height-primary-preregistration-20261224）：龙头候选与家数列
+        # （boardNBasis=label_group）同源——实体成员 ∪ 当日韭研分组封板码；主数据
+        # 成员合同不动（产业树/KPL 题材/tag 轨政策演进另立预登记）。昨日统计/触板
+        # 计数仍用实体口径（语义同名实体，保持最小侵入）
+        union = members | (group_all.get(sid) or set())
         stocks = [_st_entry(st_by_code.get(c), c, streaks, _jiuyan_days_boards)
-                  for c in sorted(members & sealed)]
+                  for c in sorted(union & sealed)]
         prev_pack = None
         if prev_sealed is not None:
             prev_pack = {"sealedPrev": members & prev_sealed,
@@ -158,6 +169,10 @@ def day_leader_rows_master(db: Any, date: str,
     if space_mode:
         for sid, std_name in resolved.items():
             entries: list[dict] = []
+            # 近池候选同一并集口径（实体成员 ∪ 当日分组码全集）：分组并入的新题材股
+            # 断板后仍留本板块候选池，与旗位候选同源；不限当日封板，昨日分组成员今日
+            # 断板才进得了反包披露
+            union_codes = (_members(sid, date) | (group_all.get(sid) or set()))
             for pd in reversed(pool_dates or []):
                 if not pd or pd == date:
                     continue
@@ -172,7 +187,7 @@ def day_leader_rows_master(db: Any, date: str,
                         if pc and pc not in p_st:
                             p_st[pc] = st
                 have = {c["code"] for c in entries}
-                for code in sorted(_members(sid, pd) & p_sealed):
+                for code in sorted(union_codes & p_sealed):
                     if code in have:
                         continue
                     _pd, _pb = _jiuyan_days_boards(p_st.get(code) or {})
@@ -193,18 +208,20 @@ def day_leader_rows_master(db: Any, date: str,
         if space_mode:
             cands = list(stocks) + [c for c in pool_prev.get(board, [])
                                     if c["code"] not in today_codes]
-            picked = _space_pick_leaders(cands, board, today_codes, date,
-                                         pool_prev.get(board, []), meta,
-                                         gain_fetcher=gain_fetcher,
-                                         day_change_fetcher=day_change_fetcher)
+            picked, extras = _space_pick_leaders(
+                cands, board, today_codes, date,
+                pool_prev.get(board, []), meta,
+                gain_fetcher=gain_fetcher,
+                day_change_fetcher=day_change_fetcher)
             if not picked:
                 continue
             leaders_iter = [(seg, ld, ld["code"] in sealed) for seg, ld in picked]
         else:
+            extras = {"spaceAnchor": None, "reboundCandidates": []}
             leaders_iter = [(None, rank_board_stocks(stocks)[0], True)]
         prev_members = (prev_pack or {}).get("sealedPrev") or (prev_pack or {}).get("codes")
         # 家数列口径：resolved 行=韭研分组口径；unresolved 行 stocks 本就是
-        # 分组原成员，口径不变。实体成员口径（龙头/梯队输入）随行带
+        # 分组原成员，口径不变。候选池口径（实体∪当日分组，v13 同源改造）随行带
         # masterMemberN 并排透出，不伪装一致。
         if sid is not None:
             group_n = len(group_sealed.get(sid) or set())
@@ -264,6 +281,11 @@ def day_leader_rows_master(db: Any, date: str,
                 "boards": (leader.get("boards") if space_mode else None),
                 "leaderSealedToday": sealed_today,
                 "poolDay": (leader.get("poolDay") if space_mode else None),
+                # v13 分层披露（2026-12-24 用户裁决）：空间锚/反包候选随龙一行落库；
+                # 非 space_mode 恒空（不伪造）
+                "spaceAnchor": (extras.get("spaceAnchor") if space_mode else None),
+                "reboundCandidates": (extras.get("reboundCandidates")
+                                      if space_mode else []),
             }
             rows.append(row)
     if space_mode:

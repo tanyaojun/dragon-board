@@ -11,17 +11,19 @@
 自家龙头三合一（涨停打标 / 板块节点 / 题材龙头，v12 空间龙一排序），我们自己的最
 权威，不做官方对照列。
 
-口径（三合一单源纪律：排序复用 ``rank_board_stocks_seal``，禁止第二套实现）：
+口径（三合一单源纪律：排序复用 ``rank_board_stocks_seal``（v13 现役连板主键、
+当日封板独占旗位，2026-12-24 用户裁决换代），禁止第二套实现）：
 - 候选池 = 当日封板池（kpl_daban_pool 当日档 pool_state='sealed'，炸板 broken 不算
   封板——与韭研「触板−炸板二分」同哲学）∪ 近 3 个交易日封板池（断板反包覆盖）；
   按 ``plate_id``（2103 quotas[21] 涨停原因关联板块，KPL 板块体系 801xxx）分组，
   跨板块各排各的（与 relay 题材梯队表 _boards_of 分组口径一致）；
-- 身位序列 = 龙一锚（主轨空间龙一：``rank_board_stocks_seal`` 全序 + ``segment_of``
+- 身位序列 = 龙一锚（主轨空间龙一：``rank_board_stocks_seal`` 封板组全序 + ``segment_of``
   取 main 轨首位，纯双创板块取 growth 轨首位——与节点档 _collapse_segment_rows
   同构）+ 龙二..龙N（其余候选按 ``dragon_rows`` 口径：区间板数 M 降序 → 首封时间
   升序，M 缺失垫后、time 缺失垫底；``dragon_rows`` 只出 top3 不能直接复用全序列，
   排序键与其 lambda 逐字同构、M 解析复用 ``_jiuyan_board_count``）；
-- height = 当日 streak 与近 3 日历史高度取大（rank_board_stocks_seal ①空间板组）；
+- height = 当日 streak 与近 3 日历史高度取大（断板候选高度披露与展示键；v13 排序
+  改现役 streak 主键，height 不再入排序键）；
   streak = 连续封板交易日数（池日档自算）；断板候选 ``sealed_today=False`` 如实注记；
 - 断板不反包且今日跌停剔除：``limit_rules.is_limit_down_pct``（公共权威源，非硬编码；
   涨跌幅原料与题材链同款 TDX 日线当日 bar——注意涨跌幅阈值容差 0.2pp（-9.8/-19.8/
@@ -234,7 +236,7 @@ def assemble_candidates(
                 meta["missing_plate"].append(code)
             cands.append({
                 "code": code, "name": m.get("name"),
-                "time": None,               # 今日未封：无当日首封时间（rank_board_stocks_seal 语义）
+                "time": None,               # 今日未封：无当日首封时间（断板组仅披露序，不占旗位）
                 "streak": _streak_ending(sealed_by_day, days_desc, code),
                 "sealed_today": False,
                 "num_state": m.get("state"),
@@ -242,7 +244,7 @@ def assemble_candidates(
             })
     if not cands:
         return [], meta
-    # ③ height 合成（rank_board_stocks_seal ①）：当日 streak 与近 3 日历史高度取大
+    # ③ height 合成（断板候选高度≥2 展示键）：当日 streak 与近 3 日历史高度取大
     for c in cands:
         code = c["code"]
         hist = _streak_ending(sealed_by_day, days_desc, code) if c["sealed_today"] else c["streak"]
@@ -279,7 +281,7 @@ def compute_board_leads(
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     """按 plate_id 分组出全梯队身位（龙一锚 = 三合一空间龙一；龙二.. = dragon_rows 口径）。
 
-    排序单源纪律：龙一序复用 ``rank_board_stocks_seal``（v12 复合排序，禁止第二套）；
+    排序单源纪律：龙一序复用 ``rank_board_stocks_seal``（v13 复合排序，禁止第二套）；
     龙二..N 序与 ``dragon_rows`` 排序键逐字同构（M 降序 → 首封时间升序，缺失垫后），
     M 解析复用 ``_jiuyan_board_count``（候选 num_state 与韭研 num 同为「N天M板」格式）。
     纯函数；返回 ({plate_id: {items, n, gain_unavailable}}, meta)。

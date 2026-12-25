@@ -718,10 +718,10 @@ def test_gate_reason_labels_cover_v3_and_legacy():
 
 
 def test_rank_board_stocks_seal_composite_rule():
-    """龙一复合排序（v12 定稿，用户三轮裁决定稿）：
+    """龙一复合排序（v13 换代，2026-12-24 用户裁决）：当日封板独占旗位、现役连板主键。
 
-    空间板（height≥2，真连板/断板反包/断板不反包未跌停三种情况）组整体优先、组内
-    10日涨幅最高（尾封/断板依然龙一）；全首板按当日首封最早（gain10 不可比）。
+    断板股（存量 gain10/高度再高）不占旗位只作披露序；封板组内现役 streak 最高 →
+    区间高度 boards 高 → 首封早 → gain10 高；不可考键按 0 垫底（fail-visible 不猜）。
     """
     cands = [
         {"code": "a", "name": "早封首板", "streak": 1, "time": "09:25:00",
@@ -733,17 +733,22 @@ def test_rank_board_stocks_seal_composite_rule():
         {"code": "d", "name": "断板高位", "streak": None, "time": None,
          "gain10": 77.7, "height": 6},
     ]
-    # 空间板组整体优先，组内 gain10 最高（断板高位 77.7 > 尾封2板 25.0，涨停时间无关）；
-    # 首板组内时间最早优先（gain10 不可比，40.9 也不参加比）
-    assert [s["code"] for s in A.rank_board_stocks_seal(cands)] == ["d", "b", "c", "a"]
+    # 封板组独占旗位：现役 streak 主键（b 2板）→ streak 平手按首封（c 09:20 早于 a）
+    # → 断板组垫底（d gain10 77.7 不夺旗）
+    assert [s["code"] for s in A.rank_board_stocks_seal(cands)] == ["b", "c", "a", "d"]
     assert [s["code"] for s in cands] == ["a", "b", "c", "d"], "不得原地改输入"
+    # 现役 streak 平手：区间高度次键（断板回封 1 板但 8天4板 的存量旗标压普通首板）
+    a_case = {"code": "a", "name": "早封首板", "streak": 1, "time": "09:25:00",
+              "gain10": 40.9, "height": 1}
+    e = {"code": "e", "streak": 1, "time": "09:50:00", "gain10": 3.0, "boards": 4}
+    assert [s["code"] for s in A.rank_board_stocks_seal([a_case, e])] == ["e", "a"]
     # 全首板：时间最早赢（AI硬件 10-28 实证：菲林格尔 10:37 早封胜过 gain10 更高的尾封股）
     firsts = [
         {"code": "f", "streak": 1, "time": "10:37:00", "gain10": -17.4, "height": 1},
         {"code": "g", "streak": 1, "time": "13:24:00", "gain10": -1.6, "height": 1},
     ]
     assert [s["code"] for s in A.rank_board_stocks_seal(firsts)] == ["f", "g"]
-    # 高度不可算按首板参与时间排序（fail-visible 不猜）
+    # 高度不可算按 0 垫底（fail-visible 不猜）
     unk = [{"code": "u", "streak": None, "time": "10:00:00", "gain10": 50.0},
            {"code": "v", "streak": 1, "time": "09:30:00", "gain10": 5.0}]
     assert [s["code"] for s in A.rank_board_stocks_seal(unk)] == ["v", "u"]

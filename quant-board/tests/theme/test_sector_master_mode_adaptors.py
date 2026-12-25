@@ -463,7 +463,8 @@ def test_promotion_by_board_master_counts_per_entity(monkeypatch):
 
 
 def test_day_leader_rows_master_space_pool_candidates(monkeypatch):
-    """space_mode：近池候选=同实体近池封板成员，断板反包候选参与空间龙一选取。"""
+    """space_mode：近池候选=同实体近池封板成员；v13 旗位=当日封板股独占，断板反包
+    候选只作 reboundCandidates 披露。"""
     db = _master_db()
     db._cols["jiuyan_action"] = _action_db()._cols["jiuyan_action"]
     # 近池日快照（成员按实体取：12-17 档含 600002）
@@ -486,12 +487,56 @@ def test_day_leader_rows_master_space_pool_candidates(monkeypatch):
         day_change_fetcher=lambda codes, date: {c: 2.0 for c in codes})
     by = {r["board"]: r for r in rows}
     row = by["存储芯片"]
-    # 600002 当日未封但近池真连板高度 2（断板反包候选）当选空间龙一
-    assert row["code"] == "600002"
-    assert row["leaderSealedToday"] is False and row["poolDay"] == "2026-12-17"
-    assert row["streak"] is None and row["gain10"] == 1.0
+    # 旗位=当日封板 600001（现役 streak 1）；600002 当日未封但近池真连板高度 2，
+    # 只作反包候选披露（poolDay=最近封板日），gain10 再高也不夺旗
+    assert row["code"] == "600001"
+    assert row["leaderSealedToday"] is True and row["streak"] == 1
+    rb = row["reboundCandidates"] or []
+    assert [c["code"] for c in rb] == ["600002"] and rb[0]["poolDay"] == "2026-12-17"
+    assert rb[0]["gain10"] == 1.0
     assert meta["leaderMode"] == "space"
     assert meta["leaderAttribution"] == {"version": "sector-master"}
+
+
+def test_day_leader_rows_master_group_union_candidates(monkeypatch):
+    """v13 候选池分组同源（2026-12-24，预登记 §三）：当日韭研分组并入码（不在主数据
+    快照成员）进候选池可当选龙一；分组内今日断板股（近池封板）进近池反包披露——
+    12-24 粤宏远A 实证（标的在分组/涨停原因均在机器人，快照成员外）。"""
+    db = _master_db()
+    action = FakeCol([
+        {"_id": "2026-12-18:final", "fields": [
+            {"name": "存储芯片", "stocks": [
+                {"code": "600001", "name": "甲", "time": "09:25:00"},
+                {"code": "600077", "name": "新题材股", "time": "09:30:00"},
+                {"code": "600088", "name": "断板股", "time": "09:26:00"}]}]},
+        {"_id": "2026-12-17:final", "fields": [
+            {"name": "存储芯片",
+             "stocks": [{"code": "600088", "name": "断板股"}]}]},
+    ])
+    db._cols["jiuyan_action"] = action
+    import backend.operations.jev_label_jiuyan as jlj_u
+    monkeypatch.setattr(jlj_u, "jiuyan_streak_map",
+                        lambda db, date, dataset_id=None: (
+                            {"600001": 1, "600077": 2} if date == "2026-12-18"
+                            else {"600088": 2}))
+    import backend.operations.theme_leader_baseline as baseline_u
+    monkeypatch.setattr(baseline_u, "sealed_and_info",
+                        lambda db, date, dataset_id=None: (
+                            ({"600001", "600077"}, {}, {"thsPoolFound": True})
+                            if date == "2026-12-18" else
+                            ({"600088"}, {}, {"thsPoolFound": True})))
+    rows, meta = readers.day_leader_rows_master(
+        db, "2026-12-18", space_mode=True, pool_dates=["2026-12-17"],
+        gain_fetcher=lambda codes, date: {c: 1.0 for c in codes},
+        day_change_fetcher=lambda codes, date: {c: 2.0 for c in codes})
+    row = {r["board"]: r for r in rows}["存储芯片"]
+    assert row["code"] == "600077", "分组并入码（快照成员外）进候选池可当选龙一"
+    assert row["streak"] == 2 and row["leaderSealedToday"] is True
+    assert row["masterMemberN"] == 2 and row["boardN"] == 2
+    rb = row["reboundCandidates"] or []
+    assert [c["code"] for c in rb] == ["600088"], "分组内今日断板股进近池反包披露"
+    assert rb[0]["poolDay"] == "2026-12-17"
+    assert meta["leaderMode"] == "space"
 
 
 # ══════════ 六路名字同轴契约 ══════════

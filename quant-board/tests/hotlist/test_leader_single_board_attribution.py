@@ -101,7 +101,8 @@ def test_migrated_stock_leads_only_new_board(monkeypatch):
 
 
 def test_broken_leader_stays_on_latest_board_only(monkeypatch):
-    """闽发铝业式断板迁移：前日旧板、昨日新板、今日缺席 → 断板龙一仅留新板（反包本意保留）。"""
+    """闽发铝业式断板迁移：前日旧板、昨日新板、今日缺席 → 断板股仅留最近在池板块的
+    候选池（反包披露），v13 下不占旗位，新板龙一=当日封板成员。"""
     docs = {
         f"{T}:final": {"fields": [
             {"name": "旧板", "stocks": [_st("600002", "旧板成员", "1天1板")]},
@@ -117,10 +118,12 @@ def test_broken_leader_stays_on_latest_board_only(monkeypatch):
     rows, meta = _run(_DB(docs), pool_dates=[P2, P1],
                       gains={"600004": 80.0, "600002": 5.0, "600003": 6.0})
     ld = _leaders(rows)
-    assert ld.get("新板") == "600004", "断板龙一留最近在池板块（断板反包本意保留）"
+    assert ld.get("新板") == "600003", "旗位=当日封板成员（断板候选不占旗位，v13）"
     assert ld.get("旧板") == "600002", "更旧板块不得再挂已迁走断板股"
-    broken = next(r for r in rows if r["board"] == "新板")
-    assert broken.get("streak") is None and broken.get("poolDay") == P1
+    new_row = next(r for r in rows if r["board"] == "新板")
+    rb = new_row.get("reboundCandidates") or []
+    assert [c["code"] for c in rb] == ["600004"], "断板龙一留最近在池板块候选池（反包披露）"
+    assert rb[0].get("poolDay") == P1
     assert len({r["code"] for r in rows}) == len(rows)
     mb = {m["code"]: m for m in (meta.get("leaderAttribution") or {}).get("multiBoard") or []}
     assert mb["600004"]["chosen"] == "新板"

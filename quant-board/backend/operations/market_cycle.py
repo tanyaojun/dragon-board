@@ -8,7 +8,7 @@
 3. 深历史回填复用 `leader_wzs.bars_covering`/`covering_*_fetcher`（覆盖式日线单源）。
 
 命运计算单源 = `jev_relay_index._pool_of/_status_map/_close_pct`（池权威 + 日线补洞，
-停牌不算断板 v4）；排序键单源 = `analysis/hotlist/market_cycle.rank_market_space`（v13 市场接力口径 height 主键；题材链仍 v12 `theme_leader_ammo.space_leaders_by_segment`）。
+停牌不算断板 v4）；排序键单源 = `analysis/hotlist/market_cycle.rank_market_space`（v13 市场接力口径 height 主键；题材链同日换代 v13 `theme_leader_ammo.rank_board_stocks_seal` 现役连板主键）。
 生产写库只入 `dragon_board_quant`；pytest 只入 `dragon_board_test`（conftest 护栏）。
 P1 产事件流（anchor/ceiling/events）；P2 增状态机（state/transition/daysInState，输入=事件流
 only）与并列参照（reference：relayPhase/relayIndex/大盘wzs/规则五档同日只读快照，不进判据）。

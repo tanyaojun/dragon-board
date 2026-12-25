@@ -85,13 +85,16 @@ def _rows(db, gains):
 
 
 def test_unsealed_leader_carries_pool_day_range_height(monkeypatch):
-    """断板龙一（今日未封）days/boards=最近封板日 num；streak/time 如实 None。"""
+    """断板候选（v13 不占旗位）days/boards=最近封板日 num、streak/time 如实 None，
+    只作 reboundCandidates 披露；旗位=当日封板股。"""
     db = _fixture(monkeypatch)
     rows, _m = _rows(db, {"603366": 55.0, "601599": 70.0})
     row = rows[0]
-    assert row["code"] == "601599" and row["leaderSealedToday"] is False
-    assert row["streak"] is None and row["poolDay"] == PD
-    assert row["days"] == 5 and row["boards"] == 5, "区间高度截至最近封板日 num"
+    assert row["code"] == "603366" and row["leaderSealedToday"] is True
+    rb = row["reboundCandidates"] or []
+    assert [c["code"] for c in rb] == ["601599"], "断板股入反包披露（不回流旗位）"
+    assert rb[0]["days"] == 5 and rb[0]["boards"] == 5, "区间高度截至最近封板日 num"
+    assert rb[0]["poolDay"] == PD
 
 
 def test_sealed_leader_carries_today_range_height(monkeypatch):
@@ -104,12 +107,15 @@ def test_sealed_leader_carries_today_range_height(monkeypatch):
 
 
 def test_num_missing_range_height_none_not_fabricated(monkeypatch):
-    """num 不可解析 → days/boards=None（宁缺毋猜）；histStreak 仍供空间板判定。"""
+    """num 不可解析 → 反包候选 days/boards=None（宁缺毋猜）；histStreak 仍供高度≥2
+    保留判定。"""
     db = _fixture(monkeypatch, pool_num=None)
     rows, _m = _rows(db, {"603366": 55.0, "601599": 70.0})
     row = rows[0]
-    assert row["code"] == "601599", "高度≥2 由 histStreak 保证，不因 num 缺被剔"
-    assert row["days"] is None and row["boards"] is None
+    assert row["code"] == "603366", "旗位=当日封板股（v13）"
+    rb = row["reboundCandidates"] or []
+    assert [c["code"] for c in rb] == ["601599"], "高度≥2 由 histStreak 保证，不因 num 缺被剔"
+    assert rb[0]["days"] is None and rb[0]["boards"] is None
 
 
 def test_default_streak_mode_range_height_absent(monkeypatch):

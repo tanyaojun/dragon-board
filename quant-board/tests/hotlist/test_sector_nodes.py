@@ -240,7 +240,7 @@ def test_index_anchor_placeholder():
 
 
 def test_labels_and_version():
-    assert SECTOR_NODE_VERSION == "v5"   # v5=板块龙一统一空间龙一（2026-11-09 用户裁决）；v4=池外晋级并入 promN
+    assert SECTOR_NODE_VERSION == "v6"   # v6=龙一排序 v13 换代（2026-12-24 用户裁决：现役连板主键，预登记 space-leader-height-primary-preregistration-20261224）；v5=板块龙一统一空间龙一（2026-11-09 用户裁决）；v4=池外晋级并入 promN
     assert NODE_LABELS_CN["wzs"] == "弱转强" and NODE_LABELS_CN["collapse"] == "退潮"
 
 
@@ -426,8 +426,8 @@ def test_v2_defense_note_on_collapse_and_ice():
 
 
 def test_v2_version_frozen():
-    """v2 判据延续（V2d 仅收紧首板分支，资金先手/防守注记不变）。"""
-    assert _V2 == "v5"
+    """v2 判据延续（V2d 仅收紧首板分支，资金先手/防守注记不变）；v6 龙一排序换代不改判据表。"""
+    assert _V2 == "v6"
 
 
 # ── V2d（sector-nodes-v2d-preregistration） ────────────────────────────────

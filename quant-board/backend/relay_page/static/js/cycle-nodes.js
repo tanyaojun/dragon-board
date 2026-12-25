@@ -16,6 +16,55 @@ const NODE_TIP = {
   unknown: '不可判：今日涨停池数据缺失' };
 const NODE_STATE_CN = { sealed: '续板', broken: '断板', suspended: '停牌',
                         unknown: '不可考', none: '昨日无龙头' };
+// v13 分层角色（2026-12-24 用户裁决，预登记 space-leader-height-primary-preregistration-20261224）:
+// 龙一=现役旗帜，空间锚=板块天花板（区间高度最高，含断板股），反包候选=昨日高标今日断板
+// 观察位。数据=龙一台账行 spaceAnchor/reboundCandidates（读口已透传）；缺省不伪造不渲染。
+function tlRangeTxtOf(x){
+  if (!x || x.boards == null) return '';   // 高度不可考：返回空由调用方落「高度不可考」，不伪装首板
+  if (x.boards > 1)
+    return (x.days != null ? x.days + '天' : '') + x.boards + '板';
+  return '首板';
+}
+function layerBadges(anchor, rebound, leaderCode){
+  let out = '';
+  if (anchor && anchor.code && String(anchor.code) !== String(leaderCode || '')){
+    const rt = tlRangeTxtOf(anchor) || '高度不可考';
+    const txt = '👑锚·' + (anchor.name || anchor.code) + ' ' + rt;
+    const tip = '空间锚＝板块内区间高度（N天M板）最高股（含今日断板股）——板块天花板/空间记忆观察位，'
+      + '非当日旗帜；排序独立于龙一（现役连板主键）'
+      + (anchor.gain10 != null ? '；10日涨幅 ' + anchor.gain10 + '%' : '');
+    out += ' <span class="badge b-purple" title="' + esc(tip) + '">' + esc(txt) + '</span>';
+  }
+  const rb = rebound || [];
+  if (rb.length){
+    const names = rb.map(c => (c.name || c.code)
+      + ((tlRangeTxtOf(c) || '高度不可考') !== '首板' ? ' ' + (tlRangeTxtOf(c) || '高度不可考') : ''));
+    const show = names[0] + (names.length > 1 ? '+' + (names.length - 1) : '');
+    const tip = '反包候选＝昨日高标今日断板未跌停（高度≥2 保留，cap3）——观察位，非当日旗帜；'
+      + rb.map(c => (c.name || c.code)
+        + (c.poolDay ? '（最近封板 ' + String(c.poolDay).slice(5) + '）' : '')).join('、');
+    out += ' <span class="badge b-amber" title="' + esc(tip) + '">🔁反包·' + esc(show) + '</span>';
+  }
+  return out;
+}
+function layerRolesLine(leader, anchor, rebound, leaderCode){
+  const parts = [];
+  if (leader && (leader.name || leader.code)){
+    parts.push('龙一: ' + (leader.name || leader.code) + '（' + (tlRangeTxtOf(leader) || '高度不可考')
+      + (leader.gain10 != null ? '·gain10 ' + leader.gain10 + '%' : '') + '）');
+  }
+  if (anchor && anchor.code && String(anchor.code) !== String(leaderCode || '')){
+    parts.push('空间锚: ' + (anchor.name || anchor.code) + '（' + tlRangeTxtOf(anchor)
+      + (anchor.gain10 != null ? '·gain10 ' + anchor.gain10 + '%' : '') + '）');
+  }
+  const rb = rebound || [];
+  if (rb.length){
+    parts.push('反包候选: ' + rb.map(c => (c.name || c.code) + '（' + tlRangeTxtOf(c)
+      + (c.poolDay ? '·最近封板' + String(c.poolDay).slice(5) : '') + '）').join('、'));
+  }
+  if (parts.length <= 1) return '';   // 无锚无反包：龙一即天花板，不渲染该行
+  return '<div class="prov" style="margin:8px 0 0">分层角色（v13） — ' + parts.map(esc).join(' · ') + '</div>';
+}
 let _nodesSeq = 0;
 const CYCLE_EV_MARK = { spaceBreakthrough: '↑突破', spaceCompress: '↓压缩',
                         highCollapse: '✗崩塌', highTolerance: '✓宽容' };
@@ -213,7 +262,7 @@ function renderNodes(){
       <td class="num">${r.count ?? '-'}</td>
       <td class="num" style="color:${dcol}">${dtxt}</td>
       <td class="num" style="color:var(--muted)">${shTxt}</td>
-      <td>${ldTxt}${ls}</td>
+      <td>${ldTxt}${ls}${layerBadges(ld && ld.spaceAnchor, ld && ld.reboundCandidates, ld && ld.code)}</td>
       <td class="num" style="color:var(--muted)">${ztxt}</td>
       <td class="num">${prom}</td>
       <td class="num" style="color:${aggCol}" title="${esc(aggTip)}">${aggTxt}</td>
@@ -225,6 +274,7 @@ function renderNodes(){
           <div style="font-size:12px;color:var(--muted)">近 ${((r.countSeries || []).length)} 日封板家数（蓝，旧→新，末根=今日）· 成员量比中位（红，对比昨日，柱高以 2.0 封顶，灰点=无数据）——量能观察位，不进判据</div>
           ${nodesSpark(r.countSeries, maxN, r.volSeries)}
           <div style="margin-top:8px">依据：${(r.basis || []).map(b => esc(bizTip(b))).join('；')}</div>
+          ${layerRolesLine(ld, ld && ld.spaceAnchor, ld && ld.reboundCandidates, ld && ld.code)}
           ${((r.notes || []).length) ? '<div style="margin-top:4px;color:#b45309">注记：' + (r.notes || []).map(esc).join('；') + '</div>' : ''}
           ${nodesAggCard(r)}
           <div style="margin-top:4px;color:var(--muted)">昨日节点：${r.prevNode ? esc(NODE_CN[r.prevNode]) : '—'}
@@ -501,11 +551,11 @@ function tlRowHtml(r, f){
       + ' onclick="event.stopPropagation(); tlToggle(\'' + js(tlKey(r)) + '\')">▶</span>'
       + esc((r.tradingDate || '').slice(5)) + '</td>'
     + '<td>' + esc(r.code) + '</td>'
-    + '<td>' + esc(r.name || '') + '</td>'
+    + '<td>' + esc(r.name || '') + layerBadges(r.spaceAnchor, r.reboundCandidates, r.code) + '</td>'
     + '<td>' + esc(r.board || '-') + tlSegBadge(r) + '</td>'
     + '<td>' + tlCycleBadge(r) + '</td>'
     + '<td class="num"' + (r.leaderSealedToday === false
-        ? ' title="当日未封板（断板反包候选），连板数留空。龙一排序：2 板以上优先高度、同高度取 10 日涨幅最高；全首板按首封时间最早。反包候选须此前高度≥2 且当日未跌停；10日涨幅 '
+        ? ' title="v13 龙一排序：当日封板独占旗位；现役连板最高 → 区间高度（N天M板）→ 首封最早 → 10日涨幅。反包候选须此前高度≥2 且当日未跌停；10日涨幅 '
           + (r.gain10 != null ? esc(r.gain10) + '%' : '无数据') + '"'
         : r.dayStatus === 'suspended'
           ? ' title="今日停牌（无交易），连板数不适用；区间高度见题材梯队表"'
@@ -677,7 +727,9 @@ function tlDetailHtml(r){
     + esc(TL_ORIGIN_CN[r.sampleOrigin] || r.sampleOrigin || '-') + '</code></span>'
     + '<span><span class="k">题集版本</span> <code>' + esc(r.questionSetVersion || '-') + '</code></span>'
     + '</div>';
-  return '<div class="lg-card" onclick="event.stopPropagation()">' + head + meta + rm + warn + err
+  return '<div class="lg-card" onclick="event.stopPropagation()">' + head + layerRolesLine(
+    { name: r.name, code: r.code, days: r.days, boards: r.boards, gain10: r.gain10 },
+    r.spaceAnchor, r.reboundCandidates, r.code) + meta + rm + warn + err
     + body + foot + '</div>';
 }
 function tlRow(date){

@@ -19,6 +19,7 @@ from backend.analysis.hotlist.jev_driver_ammo import DEFAULT_DATASET_ID
 from backend.core.limit_rules import is_limit_down_pct
 from backend.analysis.hotlist.theme_leader_ammo import (rank_board_stocks,
                                                         segment_of,
+                                                        space_anchor_and_rebound,
                                                         space_leaders_by_segment)
 from backend.operations.tdx_daily_bars import fetch_gains10 as _fetch_gains10
 
@@ -53,12 +54,17 @@ def sealed_and_info(db: Any, date: str,
 def _space_pick_leaders(cands: list[dict], board: str, today_codes: set,
                         date: str, pool_prev_board: list[dict], meta: dict, *,
                         gain_fetcher=None,
-                        day_change_fetcher=None) -> list[tuple[str, dict]]:
+                        day_change_fetcher=None) -> tuple[list[tuple[str, dict]], dict]:
     """space_mode 候选筛选与分轨龙一选取（board 内共享单源，成员源无关）。
 
-    gain10 拉取 → 高度合成（当日 streak 与近 3 日历史高度取大）→ 断板不反包跌停
-    剔除 → 低高度断板候选剔除 → `space_leaders_by_segment` 分轨取首。整板块
-    10日涨幅不可算 → 空表并记 meta["spaceErrors"]（fail-visible，调用方跳行）。
+    gain10 拉取 → 高度合成（当日 streak 与近 3 日历史高度取大，供断板候选
+    高度≥2 剔除）→ 断板不反包跌停剔除 → 低高度断板候选剔除 →
+    `space_leaders_by_segment` 分轨取首位（v13：仅当日封板候选参与旗位）→
+    `space_anchor_and_rebound` 空间锚/反包候选披露。整板块 10日涨幅不可算 →
+    空表并记 meta["spaceErrors"]（fail-visible，调用方跳行）。
+    返回 (picked, extras)；extras={spaceAnchor, reboundCandidates}，随龙一行落库
+    （v13 分层披露，2026-12-24 用户裁决；候选 sealed_today 标志由本函数按
+    today_codes 打，排序单源消费）。
     """
     gains = (gain_fetcher or _fetch_gains10)([c["code"] for c in cands], date)
     for c in cands:
@@ -66,7 +72,7 @@ def _space_pick_leaders(cands: list[dict], board: str, today_codes: set,
     if not any(isinstance(c.get("gain10"), (int, float)) for c in cands):
         meta.setdefault("spaceErrors", {})[board] = (
             "10日涨幅不可算（TDX 日线不可用），板块跳过（fail-visible 裁决）")
-        return []
+        return [], {"spaceAnchor": None, "reboundCandidates": []}
     # P2-6（review）：整轨全缺 gain10 → 该轨龙一按首封时间降级选出，按轨披露
     for _seg in ("main", "growth"):
         _seg_c = [c for c in cands if segment_of(c["code"]) == _seg]
@@ -77,7 +83,8 @@ def _space_pick_leaders(cands: list[dict], board: str, today_codes: set,
     # v12 定稿：height=当日 streak 与近 3 日历史高度取大
     # （真连板/断板反包/断板不反包三种情况均参与空间板判定）；断板不反包且今日
     # 跌停剔除（「未跌停」条件，fail-visible 披露）；阈值单源 limit_rules
-    # （tolerance 0.1pp：主板 -9.9%/双创 -19.9%/北交 -29.9%）
+    # （tolerance 0.1pp：主板 -9.9%/双创 -19.9%/北交 -29.9%）；height 自 v13 起
+    # 不再是排序键（现役 streak 主键），仅保留断板候选高度≥2 剔除用途
     hist_by_code: dict[str, int] = {}
     for c in pool_prev_board:
         h = c.get("histStreak")
@@ -124,8 +131,14 @@ def _space_pick_leaders(cands: list[dict], board: str, today_codes: set,
     if low_height_broken:
         meta.setdefault("lowHeightBrokenExcluded", {})[board] = low_height_broken
     cands = kept_cands
-    # v12 分轨：主板/双创各取龙一（同一排序键，space_leaders_by_segment 单一实现）
-    return space_leaders_by_segment(cands)
+    # v13 分层（2026-12-24 用户裁决）：候选打当日封板标志（排序单源分组键），
+    # 旗位仅封板组参与；空间锚/反包候选随行披露（space_anchor_and_rebound 单源）
+    for c in cands:
+        c["sealed_today"] = c["code"] in today_codes
+    picked = space_leaders_by_segment(cands)
+    extras = space_anchor_and_rebound(
+        cands, picked[0][1]["code"] if picked else None)
+    return picked, extras
 
 
 def day_leader_rows(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID,
@@ -142,13 +155,14 @@ def day_leader_rows(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID,
     断板 = prevTotal − prevStill 用它算；prevBoardN 是今日成员交集（含昨日他板块迁入股），
     迁移场景下 prevTotal−prevBoardN 会出负数（2026-10-24 review 处置）。
 
-    **space_mode（2026-10-27 用户裁决：龙一=10日涨幅最高，非真连板）**：候选池=当日封板池
-    ∪ `pool_dates`（近 3 个交易日）封板池（同板块，覆盖断板反包——空间龙一断板日仍须在列），
-    排序=当日首封最早→真连板高度→10日涨幅（v12，2026-10-28 用户再裁决）；行另带
-    `gain10`（龙一 10 日涨幅，次级排序键/身位披露）与
-    `leaderSealedToday`（False=断板反包候选，streak/time 如实 None，ladderFollowers 不可算）、
-    `days`/`boards`（区间高度 N天M板：封板龙一=当日韭研 num，断板龙一=最近封板日 num；
-    2026-11-12 用户修复节点龙头列未封板高度展示）。
+    **space_mode（排序 v13 换代，2026-12-24 用户裁决，预登记
+    space-leader-height-primary-preregistration-20261224；候选池结构沿用 2026-10-27
+    裁决）**：候选池=当日封板池 ∪ `pool_dates`（近 3 个交易日）封板池（同板块，覆盖
+    断板反包——空间锚/反包候选仍须在列），排序=现役连板最高→区间高度→首封最早→
+    gain10（封板组独占旗位；断板组仅作披露，永不回流，v12「空间板组 gain10 优先」
+    随之淘汰）；行另带 `gain10`、`leaderSealedToday`（v13 恒 True——断板股不占旗位）、
+    `days`/`boards`（区间高度 N天M板）与 v13 分层披露 `spaceAnchor`（板块天花板，
+    ≠龙一时单列）/`reboundCandidates`（断板观察位，cap 3）；
     **仅当日标注链启用**（leaders_for）；基线/历史窗口（build_rows/board_count_history/
     sector_nodes 等）维持 streak 口径——历史样本人群定义不随规则换代漂移，断板反包龙一
     无同构历史锚属如实缺位（预登记 §21.6）。TDX 拉不到涨幅（全候选 None）→ 该板块跳过
@@ -299,14 +313,16 @@ def day_leader_rows(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID,
             today_codes = {s["code"] for s in stocks}
             cands = list(stocks) + [c for c in pool_prev.get(board, [])
                                     if c["code"] not in today_codes]
-            picked = _space_pick_leaders(cands, board, today_codes, date,
-                                         pool_prev.get(board, []), meta,
-                                         gain_fetcher=gain_fetcher,
-                                         day_change_fetcher=day_change_fetcher)
+            picked, extras = _space_pick_leaders(
+                cands, board, today_codes, date,
+                pool_prev.get(board, []), meta,
+                gain_fetcher=gain_fetcher,
+                day_change_fetcher=day_change_fetcher)
             if not picked:
                 continue
             leaders_iter = [(seg, ld, ld["code"] in sealed) for seg, ld in picked]
         else:
+            extras = {"spaceAnchor": None, "reboundCandidates": []}
             leaders_iter = [(None, rank_board_stocks(stocks)[0], True)]
         for seg, leader, sealed_today in leaders_iter:
             leader_streak = leader["streak"] if sealed_today else None
@@ -372,6 +388,11 @@ def day_leader_rows(db: Any, date: str, dataset_id: str = DEFAULT_DATASET_ID,
                 "leaderSealedToday": sealed_today,
                 # v5 预登记 P1：断板龙一最近封板日（窗位由消费侧算）；续板/默认口径为 None
                 "poolDay": (leader.get("poolDay") if space_mode else None),
+                # v13 分层披露（2026-12-24 用户裁决）：空间锚（板块天花板，≠龙一时
+                # 单列）与反包候选（断板观察位）；legacy streak 口径恒空（不伪造）
+                "spaceAnchor": (extras.get("spaceAnchor") if space_mode else None),
+                "reboundCandidates": (extras.get("reboundCandidates")
+                                      if space_mode else []),
             })
     if space_mode:
         meta["leaderMode"] = "space"
@@ -449,6 +470,3 @@ def trading_dates(db: Any, start: str, end: str) -> list[str]:
     return sorted({str(d["tradingDate"]) for d in db["jiuyan_action"].find(
         {"kind": "jiuyan_action", "tradingDate": {"$gte": start, "$lte": end},
          "_id": {"$regex": ":final$"}}, {"tradingDate": 1}) if d.get("tradingDate")})
-
-
-    return out

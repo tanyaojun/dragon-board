@@ -124,7 +124,8 @@ def test_replay_window_full_ice_terminal():
     """重放场景：主升→龙一断板转弱开窗→池在位三日→池空+ice→终结。"""
     ld = {"board": "机器人", "segment": "main", "code": "600111",
           "name": "沪工", "leaderSealedToday": True, "streak": 3}
-    broken = dict(ld, leaderSealedToday=False)
+    broken = dict(ld, leaderSealedToday=False, prevLeaderCode="600111",
+                  reboundCodes=["600111"])
     days = [
         _day("2026-10-27", nodes={"机器人": "mainline"}, leaders=[ld]),
         _day("2026-10-28", nodes={"机器人": "normal"},
@@ -155,7 +156,8 @@ def test_replay_rebound_within_window():
     days = [
         _day("d1", nodes={"机器人": "mainline"}, leaders=[ld]),
         _day("d2", nodes={"机器人": "normal"},
-             leaders=[dict(ld, leaderSealedToday=False, streak=None)],
+             leaders=[dict(ld, leaderSealedToday=False, streak=None,
+                           prevLeaderCode="600111", reboundCodes=["600111"])],
              pool={("机器人", "main")}),
         _day("d3", nodes={"机器人": "weakening"},
              events=[{"board": "机器人", "segment": "main",
@@ -163,7 +165,8 @@ def test_replay_rebound_within_window():
              leaders=[dict(ld, streak=4)],
              pool={("机器人", "main")}),
         _day("d4", nodes={"机器人": "weakening"},
-             leaders=[dict(ld, leaderSealedToday=False, streak=None)],
+             leaders=[dict(ld, leaderSealedToday=False, streak=None,
+                           prevLeaderCode="600111", reboundCodes=["600111"])],
              pool={("机器人", "main")}),
     ]
     out = replay(days)
@@ -347,7 +350,8 @@ def test_replay_restart_rounds_and_fresh_window():
                       "leaderSealedToday": True, "streak": 2}]},
         {"date": "D2", "nodes": {"甲": "weakening"}, "events": [],
          "leaders": [{"board": "甲", "segment": "main", "code": "1",
-                      "leaderSealedToday": False, "streak": 2}]},
+                      "leaderSealedToday": False, "streak": 2,
+                      "prevLeaderCode": "1", "reboundCodes": ["1"]}]},
         {"date": "D3", "nodes": {"甲": "ice"}, "events": [], "leaders": []},
         {"date": "D4", "nodes": {"甲": "ice"}, "events": [], "leaders": []},
         {"date": "D5", "nodes": {"甲": "ice"}, "events": [], "leaders": []},
@@ -521,7 +525,8 @@ def test_ops_master_inputs_bind_by_name_state_by_entity(monkeypatch):
         "pool_boards": set(), "reconcile_gaps": [],
         "leaders": [{"board": "存储芯片", "segment": "main", "code": "600101",
                      "leaderSealedToday": False, "streak": None,
-                     "gain10NewHigh": False}]})
+                     "gain10NewHigh": False, "prevLeaderCode": "600101",
+                     "reboundCodes": ["600101"]}]})
     monkeypatch.setattr("backend.services.theme.sector_master.mode.master_mode",
                         lambda settings=None: True)
     try:
@@ -682,7 +687,8 @@ def test_ops_master_alias_node_standard_leader_one_step(monkeypatch):
         "events": [], "pool_boards": set(), "reconcile_gaps": [],
         "leaders": [{"board": "存储芯片", "segment": "main", "code": "600101",
                      "leaderSealedToday": False, "streak": None,
-                     "gain10NewHigh": False}]})
+                     "gain10NewHigh": False, "prevLeaderCode": "600101",
+                     "reboundCodes": ["600101"]}]})
     _patch_master_on(monkeypatch)
     try:
         summary = ops.build_and_save_theme_cycle(db, ["2026-11-05"])

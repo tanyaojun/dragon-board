@@ -17,7 +17,7 @@ from typing import Any
 
 from backend.analysis.hotlist.jev_driver_ammo import percentile_fraction
 
-SECTOR_NODE_VERSION = "v5"   # v5=板块龙一统一空间龙一口径（2026-11-09 用户裁决：与涨停打标/题材龙头链同参 space_mode+3日池，分轨折叠主板轨优先）；v4=池外晋级并入 promN（V4 条款 1，用户批准进判据）+ 量能候选待批（sector-nodes-v4-criteria-preregistration）；v3=首板收紧（V2d 条款 3）
+SECTOR_NODE_VERSION = "v6"   # v6=龙一排序 v13 换代（2026-12-24 用户裁决：现役连板主键、当日封板独占旗位、候选池分组同源，预登记 space-leader-height-primary-preregistration-20261224；leader dict 增 spaceAnchor/reboundCandidates 分层披露；判据表零改动）；v5=板块龙一统一空间龙一口径（2026-11-09 用户裁决：与涨停打标/题材龙头链同参 space_mode+3日池，分轨折叠主板轨优先）；v4=池外晋级并入 promN（V4 条款 1，用户批准进判据）+ 量能候选待批（sector-nodes-v4-criteria-preregistration）；v3=首板收紧（V2d 条款 3）
 
 # 节点枚举与优先级（预登记 §三：从高到低，命中即定档；改动须新代际）
 NODE_ORDER = ("wzs", "collapse", "ice", "weakening",
@@ -264,7 +264,10 @@ def assemble_rows(*, date: str, today_rows: list[dict[str, Any]] | None,
         # 算一次落一次库，题材龙头打标/涨停打标叙事/梯队表/下游 advisory 全部消费本档，
         # 不再各自重推（缺省键不伪造，消费方自行 fail-visible）。
         _LEADER_LEDGER_KEYS = ("gain10", "leaderSealedToday", "segment",
-                               "poolDay", "days", "boards", "dayStatus")
+                               "poolDay", "days", "boards", "dayStatus",
+                               # v13 分层披露（2026-12-24 用户裁决）：空间锚（板块
+                               # 天花板）与反包候选（断板观察位）随台账携带
+                               "spaceAnchor", "reboundCandidates")
 
         def _leader_of(row: dict[str, Any] | None) -> dict[str, Any] | None:
             if row and row.get("code"):
@@ -299,7 +302,7 @@ def assemble_rows(*, date: str, today_rows: list[dict[str, Any]] | None,
                 and trow.get("masterMemberN") is not None \
                 and int(trow["masterMemberN"]) != int(trow.get("boardN") or 0):
             notes.append(f"家数（含判据）=韭研分组口径 {trow['boardN']}；"
-                         f"主数据实体成员口径 {trow['masterMemberN']}（龙头/梯队）")
+                         f"候选池口径（实体∪当日分组封板） {trow['masterMemberN']}（龙头/梯队输入）")
         if prev_rows is None and prev_date is not None:
             notes.append("昨日 THS 池缺失，昨日家数不可考")
         elif prev2_rows is None and prev2_date is not None:

@@ -3,7 +3,7 @@
 
 四态词表（每板块×轨一个当前态）：主升 mainrise / 转弱 weakening / 弱转强 wzs /
 终结 terminal。输入=sector_nodes 节点 + P1 事件流（hotlist_jev_leader_wzs）+
-龙一结构事实（day_leader_rows space_mode，`rank_board_stocks_seal` v12 复合键，
+龙一结构事实（day_leader_rows space_mode，`rank_board_stocks_seal` v13 复合键（2026-12-24 换代：现役连板主键），
 与【题材龙头】打标链同源——P2 立项 §三.1 零新增口径）+ P1 观察池在位（Q4:A
 窗满复用 P1 池窗）。确定性、零 token、全历史可重放。
 
@@ -165,7 +165,8 @@ def replay(days: list[dict[str, Any]]) -> list[dict[str, Any]]:
     {"date": str,
      "nodes": {board: node},                       # sector_nodes 当日 rows
      "events": [{"board","segment","type"}],       # P1 事件流
-     "leaders": [{"board","segment","code","name","leaderSealedToday","streak"}],
+     "leaders": [{"board","segment","code","name","prevLeaderCode","reboundCodes",
+                   "leaderSealedToday","streak"}],
      "pool_boards": set[(board, segment)]}         # 当日观察池在位的板块×轨（k∈{0,1,2}）
 
     返回逐日记录列表（升序）：每元素 {"date", "rows": [逐板块×轨行]}。
@@ -205,7 +206,11 @@ def replay(days: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 key = (board, segment)
                 ev_types = ev_by_key.get(key) or []
                 ld = ld_by_key.get(key)
-                leader_broken = bool(ld) and ld.get("leaderSealedToday") is False
+                # v13 弱转强事件门（2026-12-24 换代，与 ops 层单源）：龙一恒当日封板股，
+                # 「断板」改判昨日龙一今日断板（prevLeaderCode ∈ reboundCodes）——
+                # leaderSealedToday=False 不再是断板信号（旗位恒封板）
+                leader_broken = bool(ld) and str(ld.get("prevLeaderCode") or "") \
+                    in (ld.get("reboundCodes") or [])
                 leader_advanced = bool(ld) and ld.get("leaderSealedToday") is True \
                     and isinstance(ld.get("streak"), int) and ld["streak"] >= 2
                 gain10_high = bool(ld and ld.get("gain10NewHigh"))

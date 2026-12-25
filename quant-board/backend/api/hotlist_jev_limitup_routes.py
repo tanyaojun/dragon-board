@@ -466,6 +466,8 @@ def get_theme_leaders(date: str | None = None, start: str | None = None,
                        "questionSetVersion": None, "ammoVersion": None,
                        "gate": None, "evidenceMissing": False}
             # 台账身份列以节点行单源（清单来自板块节点）；label 只供模型判定/结局/证据列。
+            # v13 分层事实键 additive 透传（2026-12-24 换代）：区间高度/10日涨幅/封板
+            # 三态/轨别与空间锚·反包候选披露，label 旧档 structure 值以节点行为准
             row.update({
                 "tradingDate": nd_date,
                 "code": leader.get("code"),
@@ -476,6 +478,13 @@ def get_theme_leaders(date: str | None = None, start: str | None = None,
                 "node": sr.get("node"), "prevNode": sr.get("prevNode"),
                 "nodeBasis": sr.get("basis"), "nodeNotes": sr.get("notes"),
                 "leaderState": sr.get("leaderState"),
+                "days": leader.get("days"), "boards": leader.get("boards"),
+                "gain10": leader.get("gain10"),
+                "dayStatus": leader.get("dayStatus"),
+                "leaderSealedToday": leader.get("leaderSealedToday"),
+                "segment": leader.get("segment"),
+                "spaceAnchor": leader.get("spaceAnchor"),
+                "reboundCandidates": leader.get("reboundCandidates"),
                 "rowSource": "sector_nodes",
                 "labelMatched": lr is not None,
             })

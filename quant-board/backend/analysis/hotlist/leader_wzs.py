@@ -65,6 +65,7 @@ def build_leader_wzs(
     bars_by_code: dict[str, dict[str, dict] | None],
     segment_fn: Callable[[Any], str | None],
     member_states: dict[str, str] | None = None,
+    prev_leader_codes: set[str] | None = None,
 ) -> tuple[list[dict], list[dict], dict]:
     """观察池 + 形式①/②事件流（盘后口径）。
 
@@ -75,8 +76,12 @@ def build_leader_wzs(
       streaks_by_day {S: {code6: streak}}——回溯日真连板高度（最近封板日口径）
       streaks_today  {code6: streak}——当日真连板
       leader_rows    day_leader_rows(T, space_mode, pool_dates=pool_days) 事实行
+                     （v13：龙一恒当日封板股，断板候选走 reboundCandidates 披露）
       bars_by_code   {code6: bars|None}——覆盖窗内逐日收盘（逆势表现 + D0 跌停判定）
       segment_fn     轨别纯函数（main/growth）
+      member_states  成员三态（停牌≠未封板）
+      prev_leader_codes 昨日龙一码集（T-1 台账；v13 反包事件门单源。None=旧调用
+                     回落今日龙一行内判定，如实降级）
 
     返回 (pool_rows, events, meta)；meta.status="degraded" 时前两者为空。
     """
@@ -95,6 +100,14 @@ def build_leader_wzs(
         gaps.append("当日真连板映射缺失：续板/标杆高度不可考（fail-visible）")
 
     leader_by_code = {str(r["code"]): r for r in leader_rows}
+    # v13 反包事件门（2026-12-24 用户裁决）：龙一恒封板后，「龙一反包」改判昨日龙一
+    # 今日回封；昨日龙一码集由 operations 层读 T-1 台账传入，缺省回落今日龙一行
+    # （旧调用/深历史回填，如实降级并在 meta 注记）
+    rebound_leader_codes = prev_leader_codes
+    if rebound_leader_codes is None:
+        rebound_leader_codes = set(leader_by_code)
+        meta.setdefault("notes", []).append(
+            "昨日龙一码集不可得：反包事件回落今日龙一行内判定（旧口径降级）")
     low_height: list[str] = []
     limit_down: list[str] = []
     no_bars = 0
@@ -164,7 +177,7 @@ def build_leader_wzs(
                     if s == pool_days[-1]:
                         # 连续封板（未断板）：只在龙一行呈现（标杆晋级候选），此处跳过
                         continue
-                    was_leader = code6 in leader_by_code
+                    was_leader = code6 in rebound_leader_codes
                     pool_by_code[code6] = {
                         "code": code6, "name": name, "board": board,
                         "segment": (ld or {}).get("segment") or seg,
@@ -218,17 +231,18 @@ def build_leader_wzs(
         }
         pool_by_code[code6] = row
 
-    # 3) 事件（裁决 5/6：完成态=收盘封板；新龙只认当日分轨空间龙一）
+    # 3) 事件（裁决 5/6：完成态=收盘封板；v13 反包=昨日龙一今日回封，不再要求
+    # 反包股同时是今日龙一——现役旗帜与存量旗臶分属两角色后，反包股通常是观察位）
     events: list[dict] = []
     for row in pool_by_code.values():
+        if row["reboundState"] == "leader" and row["leaderSealedToday"]:
+            events.append({
+                "type": "leaderRebound", "date": date,
+                "board": row["board"], "segment": row["segment"],
+                "code": row["code"], "name": row["name"],
+                "windowK": row["windowK"], "height": row["height"],
+                "gain10": row["gain10"]})
         if row["isLeader"] and row["leaderSealedToday"]:
-            if row["reboundState"] == "leader":
-                events.append({
-                    "type": "leaderRebound", "date": date,
-                    "board": row["board"], "segment": row["segment"],
-                    "code": row["code"], "name": row["name"],
-                    "windowK": row["windowK"], "height": row["height"],
-                    "gain10": row["gain10"]})
             ystreak = (row.get("streak") or 0) - 1
             if isinstance(row.get("streak"), int) and ystreak >= 3:
                 # 裁决 2：标杆=真连板≥3；晋级=标杆续板（昨日≥3 → 今日 streak+1）

@@ -539,8 +539,10 @@ def test_segment_badge_and_seal_tooltip_audit_display_removed(html: str) -> None
     detail = _fn(html, "tlDetailHtml")
     assert "复盘标记" not in detail and "auditFlag" not in detail \
         and "auditNote" not in detail, "详情卡不得展示复盘标记（2026-11-07 用户裁决）"
-    assert "优先高度、同高度取 10 日涨幅最高" in row, "未封板 tooltip 必须写排序真实规则（P2-7 矛盾修复，2026-11-07 业务语言化）"
+    assert "当日封板独占旗位" in row and "现役连板最高" in row, \
+        "未封板 tooltip 必须写排序真实规则（随 v13 换代同轮更新，2026-12-24）"
     assert "仅当轨内无当日封板候选时成龙一" not in row, "旧 tooltip 矛盾描述不得残留"
+    assert "优先高度、同高度取 10 日涨幅最高" not in row, "v12 gain10 主键旧文案不得残留"
 
 
 def test_seal_tooltip_mentions_limit_down_rule(html: str) -> None:

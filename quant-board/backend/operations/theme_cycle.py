@@ -2,8 +2,9 @@
 """题材周期状态机操作层（P2 立项 v2，2026-11-02 九裁决）。
 
 取料（Q7:A 双轨）：
-- 主算：day_leader_rows(space_mode) 重算（rank_board_stocks_seal v12 复合键，
-  与【题材龙头】打标链同源，零 token）；
+- 主算：day_leader_rows(space_mode) 重算（rank_board_stocks_seal v13 复合键
+  2026-12-24 换代：现役连板主键、当日封板独占旗位，与【题材龙头】打标链同源，
+  零 token）；
 - 对账：增量日读台账 hotlist_jev_theme_leader_labels 行内结构事实
   （唯一键 (tradingDate, board, segment)，v12 §2.2），code/streak/
   leaderSealedToday 与重算不一致 → cycleReconcileGaps 披露（不静默不覆盖）。
@@ -162,8 +163,8 @@ def collect_day_inputs(db: Any, date: str, dataset_id: str,
               for e in (wzs_doc or {}).get("events") or []]
     # 深历史回填必传覆盖式 fetcher（默认实现只拉最近 15 根日线，老日期 gain10
     # 全不可算 → 整板块跳过，实证 10-27 前全空）；pool_dates 同 P1 判定链
-    # leaders_for 同参（近 3 个封板日）：断板龙一进候选池才能产出
-    # leaderSealedToday=False 行（观察窗开启的前提，缺则窗永不开启）
+    # leaders_for 同参（近 3 个封板日）：断板候选进池才能产出 reboundCandidates
+    # 披露（v13 弱转强事件门的原料，缺则门如实不判）
     prev_dates = trading_dates_before(db, date, 3, dataset_id)
     rows, _meta = day_leader_rows(
         db, date, dataset_id, space_mode=True,
@@ -174,7 +175,7 @@ def collect_day_inputs(db: Any, date: str, dataset_id: str,
         day_change_fetcher=covering_day_change_fetcher)
     if rows is None:
         rows = []
-    # v5.1 三链合一锚定（2026-11-09 用户裁决）：有当日节点档（v5）时龙一行按档过滤
+    # v5.1 三链合一锚定（2026-11-09 用户裁决）：有当日节点档（v6）时龙一行按档过滤
     # （单龙口径全站一致）；无档（深历史回填）保持原推导，anchored=False 如实随行
     from backend.operations.sector_nodes import ledger_leaders, anchor_rows_to_ledger
     _ledger_err = None
@@ -187,11 +188,29 @@ def collect_day_inputs(db: Any, date: str, dataset_id: str,
     if _ledger_err:
         anchor_info = {"anchored": False, "error": _ledger_err}
     high_codes = _gain10_new_high_codes(db, date, rows)
+    # v13 弱转强事件门原料（2026-12-24 用户裁决，预登记
+    # space-leader-height-primary-preregistration-20261224）：龙一恒封板后，
+    # 「龙头断板」改判昨日龙一今日断板——昨日龙一读节点台账（同名对位，改名板块
+    # 如实缺位不判门）；今日断板证据=行内 reboundCandidates（高度≥2 未跌停保留集）
+    prev_date_1 = prev_dates[-1] if prev_dates else None
+    prev_leader_by_board: dict[str, str] = {}
+    if prev_date_1:
+        try:
+            for _b, _lead in (ledger_leaders(db, prev_date_1) or {}).items():
+                _pc = str((_lead or {}).get("code") or "")[-6:]
+                if _pc:
+                    prev_leader_by_board[str(_b)] = _pc
+        except Exception:
+            prev_leader_by_board = {}   # 台账不可得：门不判，不猜
     leaders = [{"board": r["board"], "segment": r.get("segment") or "main",
                 "code": r["code"], "name": r.get("name"),
                 "leaderSealedToday": r.get("leaderSealedToday"),
                 "streak": r.get("streak"),
-                "gain10NewHigh": r["code"] in high_codes}
+                "gain10NewHigh": r["code"] in high_codes,
+                "prevLeaderCode": prev_leader_by_board.get(r["board"]),
+                "reboundCodes": sorted({str((c or {}).get("code") or "")[-6:]
+                                        for c in (r.get("reboundCandidates") or [])
+                                        if (c or {}).get("code")})}
                for r in rows]
     return {"date": date, "nodes": nodes, "events": events,
             "leaders": leaders, "pool_boards": _pool_boards(wzs_doc),
@@ -300,14 +319,17 @@ def build_and_save_theme_cycle(db: Any, dates: list[str],
                 new_state, transition = step_day(
                     states.get(key), node=node,
                     event_types=merged_events,
-                    leader_broken=bool(ld) and ld.get("leaderSealedToday") is False,
+                    leader_broken=bool(ld) and bool(ld.get("prevLeaderCode"))
+                    and ld["prevLeaderCode"] in (ld.get("reboundCodes") or []),
                     leader_advanced=bool(ld) and ld.get("leaderSealedToday") is True
                     and isinstance(ld.get("streak"), int) and ld["streak"] >= 2,
                     gain10_new_high=bool(ld and ld.get("gain10NewHigh")),
                     window_open=window_open, window_full=window_full,
                     board_present=bool(ld) or in_pool)
-                if (bool(ld) and ld.get("leaderSealedToday") is False)                         and new_state == "weakening":
-                    windows[key] = day    # 断板开窗（含已在转弱态的再断板）
+                if (bool(ld) and bool(ld.get("prevLeaderCode"))
+                        and ld["prevLeaderCode"] in (ld.get("reboundCodes") or [])) \
+                        and new_state == "weakening":
+                    windows[key] = day    # 昨日龙一断板开窗（含已在转弱态的再断板）
                 if new_state in ("wzs", "mainrise"):
                     windows.pop(key, None)
                 # Q3:A 吸收态：终结后窗失效（不再参与窗满判定）；终结日随行落痕，
@@ -322,6 +344,8 @@ def build_and_save_theme_cycle(db: Any, dates: list[str],
                             "events": merged_events,
                             "leaderSealedToday": (ld or {}).get("leaderSealedToday"),
                             "streak": (ld or {}).get("streak"),
+                            "prevLeaderCode": (ld or {}).get("prevLeaderCode"),
+                            "reboundCodes": (ld or {}).get("reboundCodes"),
                             "gain10NewHigh": bool(ld and ld.get("gain10NewHigh")) or None,
                             "inPool": in_pool or None,
                             "windowFull": window_full or None}

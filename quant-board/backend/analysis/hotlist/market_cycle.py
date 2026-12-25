@@ -10,7 +10,7 @@
 锚点（裁决 2；v13 改门 2026-11-12 用户裁决方案B）：市场空间龙一 = **市场接力口径**作用
 于**全市场**候选池（今日封板 ∪ 近 3 日封板，断板高高度龙头在锚内）。排序单源 =
 `rank_market_space`（本模块，连板空间高度 height 主键）；与题材龙头口径
-（`theme_leader_ammo.rank_board_stocks_seal` v12 gain10 主键）**分口径**——后者原样保留
+（`theme_leader_ammo.rank_board_stocks_seal` v13 现役连板主键）**分口径**——后者原样保留
 供题材链/sector_nodes/kpl 消费。候选 enrichment 镜像
 `theme_leader_baseline.day_leader_rows(space_mode=True)` 的构建步骤（height/跌停剔除/
 低高度断板剔除），作用域从板块扩到全市场。
@@ -113,12 +113,12 @@ def prepare_market_candidates(cands: list[dict], today_codes: set[str],
 def rank_market_space(cands: list[dict]) -> list[dict]:
     """市场接力口径排序（v13，2026-11-12 用户裁决方案B；本函数=该口径唯一权威源）。
 
-    与题材龙头口径（`theme_leader_ammo.rank_board_stocks_seal` v12 gain10 主键）**分口径**：
+    与题材龙头口径（`theme_leader_ammo.rank_board_stocks_seal` v13 现役连板主键）**分口径**：
     市场级接力情绪以**连板空间高度**定最高——空间板组（height≥2）按 `-height → 首封时间
     → -gain10`；首板组按 `首封时间 → -gain10 → -height`。height=max(当日 streak, 最近封板日
     真连板)，**断板高高度龙头在锚内**（用户裁决：龙头往往高高在上不封板，如
     闽发铝业；不收紧到当日封板——甲口径；真连板含尾盘回封补证，回封日不误断链）。gain10 仅作可忽略次级键（首封时间已唯一）+ 锚展示，选取与 gain10
-    无关。共享原语 segment_of/_time_key 只 import 不复制；题材口径 v12 原样保留供题材链/
+    无关。共享原语 segment_of/_time_key 只 import 不复制；题材口径 v13 原样保留供题材链/
     sector_nodes/kpl 消费（预登记 §3.1/3.2 v13）。纯排序不改输入。
     """
     def _h(s: dict) -> int:
